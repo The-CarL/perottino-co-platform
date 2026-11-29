@@ -15,7 +15,7 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
     running: company.enabled && !company.suspended, epoch: company.epoch, version: company.version } } });
   return {
     company: () => get('COMPANY'),
-    async configure({ stackId, requestId, enabled, deployment, employeeLimit, residentLimit, create }) {
+    async configure({ stackId, requestId, enabled, deployment, employeeLimit, residentLimit, create, bootstrapCeo }) {
       for (let i = 0; i < 4; i++) {
         if (await get('CF#' + requestId)) return get('COMPANY');
         const old = await get('COMPANY');
@@ -27,6 +27,9 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
         if (create && old && !old.enabled) throw new Error('Company shutdown is already committed');
         const company = { ...key('COMPANY'), stackId, version: (old?.version ?? 0) + 1, enabled, suspended: old?.suspended ?? false,
           epoch: (old?.epoch ?? 1) + Number(Boolean(old && old.enabled !== enabled)) };
+        // Issued only for the installation's first Create. A later lifecycle update
+        // owns its own configuration and cannot replay an abandoned recruitment.
+        if (!old && create && bootstrapCeo && !await get('WORKFORCE_RETIRED')) company.bootstrapRequestId = requestId;
         if (deployment ?? old?.deployment) company.deployment = deployment ?? old.deployment;
         if (employeeLimit ?? old?.employeeLimit) company.employeeLimit = employeeLimit ?? old.employeeLimit;
         const previousLimit = old?.residentLimit ?? old?.employeeLimit;
@@ -68,7 +71,7 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
         try {
           await db.send(new TransactWriteCommand({ TransactItems: [
             { Update: { TableName: tableName, Key: key('COMPANY'), ConditionExpression: '#v=:old',
-              UpdateExpression: 'SET suspended=:s, #v=:next, #e=:e', ExpressionAttributeNames: { '#v': 'version', '#e':'epoch' },
+              UpdateExpression: 'SET suspended=:s, #v=:next, #e=:e'+(suspended?' REMOVE bootstrapRequestId':''), ExpressionAttributeNames: { '#v': 'version', '#e':'epoch' },
               ExpressionAttributeValues: { ':s': suspended, ':old': company.version, ':next': next.version, ':e':next.epoch } } },
             { Put: { TableName: tableName, Item: { ...receipt, suspended }, ConditionExpression: 'attribute_not_exists(pk)' } },
             gate(next),

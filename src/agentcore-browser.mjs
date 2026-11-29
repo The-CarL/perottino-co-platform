@@ -1,7 +1,6 @@
-import {browserSessionSeconds} from './company-browser-budget.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { makeBrowser } from './browser.mjs';
+import { browserSessionSeconds, makeBrowser } from './browser.mjs';
 import { withSpan } from './telemetry.mjs';
 import { readBrowserDocument } from './renderer.mjs';
 
@@ -52,7 +51,7 @@ export async function browserControl(region, browserIdentifier, { client: provid
 
 export function makeAgentCoreBrowser({
   region = process.env.AWS_REGION || 'us-east-1', browserIdentifier = process.env.PEROTTINO_BROWSER_ID || 'aws.browser.v1',
-  control = browserControl, read = readBrowserDocument, fixtureOrigin, admit,
+  control = browserControl, read = readBrowserDocument, fixtureOrigin, authorizeStart,
 } = {}) {
   if (!/^[a-z]{2}(?:-[a-z]+)+-\d$/.test(region)) throw new Error('Invalid browser Region.');
   // This release uses the isolated, public, built-in browser only. No owner profile or VPC browser.
@@ -64,8 +63,7 @@ export function makeAgentCoreBrowser({
     let connection;
     const disconnect = () => { connection?.close().catch(() => {}); };
     try {
-      const permit = admit && await admit();
-      const clientToken = permit?.startToken();
+      const clientToken = await authorizeStart?.();
       signal.throwIfAborted();
       sessionId = await service.start(signal, clientToken ? {clientToken,timeoutSeconds:sessionSeconds} : undefined);
       if (!sessionId) throw new Error('AgentCore did not return a browser session.');
@@ -84,4 +82,19 @@ export function makeAgentCoreBrowser({
   }
   const browse = makeBrowser({ render, fixtureOrigin });
   return (url, options) => withSpan('browser.read', {}, () => browse(url, options));
+}
+
+
+// Keep the durable request receipt and the current employee/epoch condition checks next to
+// the external start. A duplicate delivery cannot start a second document session.
+export function brokerDocumentReader({records,actor,input, ...options}) {
+  if (typeof input.requestId !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(input.requestId))
+    throw Object.assign(new Error('A unique browser request ID is required.'),{status:400});
+  const token = createHash('sha256').update(JSON.stringify([actor,'document',input.requestId])).digest('hex');
+  const authorizeStart = async () => {
+    if (!await records.transact([{pk:'browser:start-permits',sk:token,expect:null,value:{kind:'document'}}]))
+      throw Object.assign(new Error('This browser read already started.'),{code:'BROWSER_START_REPLAY',status:409});
+    return token;
+  };
+  return makeAgentCoreBrowser({...options,authorizeStart})(input.url);
 }

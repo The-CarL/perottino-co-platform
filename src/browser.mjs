@@ -6,6 +6,7 @@ import tls from 'node:tls';
 import { checkedRenderResult, renderDocument, maxDocumentBytes } from './renderer.mjs';
 import path from 'node:path';
 
+export const browserSessionSeconds = Object.freeze({document:90,interactive:900});
 const deadlineMs = 30_000;
 const deniedIPv4 = new BlockList();
 for (const [ip, prefix] of [
@@ -196,7 +197,7 @@ export async function browse(input, { signal: externalSignal, fixtureOrigin, ren
         return { url: url.href, ...result };
       } catch (cause) {
         signal.throwIfAborted();
-        if (['BROWSER_ALLOWANCE_EXHAUSTED','BROWSER_ADMISSION_USED','BROWSER_ADMISSION_EXPIRED','BROWSER_ADMISSION_BUSY'].includes(cause?.code)) throw cause;
+        if (cause?.code === 'BROWSER_START_REPLAY' || cause?.code === 'FOUNDATION_GUARD_DENIED') throw cause;
         const failure = new Error('Browser could not render this page. Check the Chromium worker configuration.', { cause });
         failure.code = 'BROWSER_RENDER_FAILED';
         throw failure;

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { checkCompanyDecision, companySdkDecision, localCompanyDecision } from './company-decisions.mjs';
 import { capabilitiesFor, useCapability, capabilityFields } from './company-capabilities.mjs';
-import { withSpan } from './telemetry.mjs';
+import { withSpan, operationEvent } from './telemetry.mjs';
 
 const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const leaseMs = 150_000;
@@ -120,9 +120,9 @@ async function contextFor(actor, unit, execute) {
     const ctx={kind:'mail',agent:employee(actor),trustedOwner:false,message:pick(unit.mail,['subject','text','canReply'])};
     ctx.allowed=permitted(ctx);return ctx;
   }
-  const { agents } = await execute('directory.list', {});
+  const { agents,canReadAwsCosts } = await execute('directory.list', {});
   const people = agents.filter(person => person.desiredState !== 'fired').map(employee);
-  const ctx = { kind:unit.kind, agent:people.find(person => person.id === actor.id) ?? employee(actor), directory:people };
+  const ctx = { kind:unit.kind, canReadAwsCosts:canReadAwsCosts===true, agent:people.find(person => person.id === actor.id) ?? employee(actor), directory:people };
   if(unit.kind==='mail') {
     ctx.trustedOwner=true;
     ctx.message=pick(unit.mail,['threadId','messageId','subject','text','canReply']);
@@ -175,7 +175,7 @@ async function contextFor(actor, unit, execute) {
 function applyDecision({ unit, ctx, execute, browse, signal, requestId }, { op, input }) {
   const key = suffix => digest(requestId, suffix);
   const call = (name, args) => execute(name, { ...args,
-    ...(unit.task && /^(employee\.(hire|fire)|promotion\.|budget\.allocate|grant\.revoke)/.test(name) && {taskId:unit.task.id}),
+    ...(unit.task && /^(employee\.(hire|fire)|promotion\.|grant\.revoke)/.test(name) && {taskId:unit.task.id}),
     requestId: key(name) });
   const receipt = (result, finished = false) => ({ ...result, ...(finished && { finished:true }) });
   return withSpan('tool.execute', { action:op.split('.').at(-1),command:op }, async () => {
@@ -209,7 +209,7 @@ function applyDecision({ unit, ctx, execute, browse, signal, requestId }, { op, 
         if (unit.kind === 'plan' && !input.goalId) return { error:'Specify the linked first task while planning a goal.' };
         if (input.title?.length > 320 || input.acceptance?.length > 4000) return { error:'The proposed first task exceeds its size limit.' };
         if (input.goalId) await execute('goal.get',{goalId:input.goalId});
-        person = employee((await call(op, pick(input,['role','projectId','allocationCents']))).employee);
+        person = employee((await call(op, pick(input,['role','projectId']))).employee);
         if (!input.goalId) return { employee:person };
       }
       const args = { goalId:input.goalId, assigneeId:person?.id ?? input.assigneeId,
@@ -276,6 +276,7 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
   const id = unit.journalId ?? workId;
   const kind = ['plan','close'].includes(unit.kind) ? 'goal' : unit.kind;
   return withSpan('work.process', { work_id:workId, agent_id:actor.id, work_kind:kind,
+    taskId:unit.task?.id, goalId:unit.goal?.id ?? unit.task?.goalId, ecsTaskId:workerId.split('/').at(-1),
     attempt:unit.delivery?.attempts ?? unit.task?.attempt }, async () => {
     const attemptId = randomUUID();
     try {
@@ -293,22 +294,11 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
           const steps = entry.steps.map(step => ({ op:step.decision.op, input:step.decision.input, result:step.result }));
           const modelContext={...ctx,steps:review ? [...unit.priorSteps,...steps] : steps,remainingDecisions:end-index,
             ...(review && {reviewDecisionsRemaining:(maxReviewPages-unit.page)*maxSteps-index})};
-          let choice;
-          if(mode==='bedrock') {
-            const key=digest(id,index,entry.failures);
-            const {settings,version}=unit.runtime??{};
-            if(!settings?.modelId)throw new Error('Missing model configuration.');
-            const permit=await execute('budget.model.begin',{requestId:key,modelId:settings.modelId,settingsVersion:version,...(unit.task && {taskId:unit.task.id})});
-            let usage;
-            try {
-              if(!permit.permitted) throw new Error('This paid attempt has already been issued.');
-              // Only the trusted transport reads these settings on untrusted inbound mail.
-              const options={settings:{modelId:settings.modelId,reasoningEffort:settings.reasoningEffort}};
-              choice=checkCompanyDecision(await decide(modelContext,signal,value=>{usage=value;},options));
-            } finally {
-              if(!permit.settled) await command('budget.model.finish',{requestId:key,...(usage && {usage})});
-            }
-          } else choice=checkCompanyDecision(await decide(modelContext,signal));
+          const settings = unit.runtime?.settings;
+          if (mode === 'bedrock' && !settings?.modelId) throw new Error('Missing model configuration.');
+          // Use the authenticated settings even when inbound mail receives a restricted prompt.
+          const options = settings && { settings: { modelId:settings.modelId, reasoningEffort:settings.reasoningEffort } };
+          const choice = checkCompanyDecision(await decide(modelContext, signal, options));
           entry = (await execute('journal.stage',{ id,index,decision:choice })).entry;
         }
         let result;
@@ -317,7 +307,7 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
         } catch (error) {
           // Retry ambiguous writes using the staged input. A definitive policy or
           // validation denial can inform the next decision without a fake reply.
-          const declined = error.code === 'BROWSER_ALLOWANCE_EXHAUSTED' || [400,403,404,409,422].includes(error.status);
+          const declined = [400,403,404,409,422].includes(error.status);
           if (!declined || error.code === 'MANAGER_DENIED') throw error;
           result = { error:'The service declined this action (' + error.status + ').' };
         }
@@ -326,7 +316,7 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
       }
       if (review && (end < maxSteps || unit.page + 1 < maxReviewPages)) return 'worked';
       if(unit.kind==='task' && ctx.task.workStep<12) {
-        // A task can exceed a per-pulse decision budget. Persist only bounded
+        // A task can exceed the per-pulse decision limit. Persist only bounded
         // receipts; never copy file contents, email text or browser bodies.
         const receipts=entry.steps.filter(s=>s.result&&!s.result.error).map(s=>{
           const r=s.result;
@@ -371,6 +361,7 @@ export async function runCompanyResident({ actor, execute, workerId, browse, sig
       if (now() >= heartbeat) {
         const { active } = await execute('worker.heartbeat',{ summary:state,nextPulseAt:now()+delay },signal);
         if (!active) return;
+        operationEvent('resident.heartbeat',{agent_id:actor.id,ecsTaskId:workerId.split('/').at(-1),status:state});
         heartbeat = now()+120_000;
       }
       failures = 0;
@@ -381,7 +372,14 @@ export async function runCompanyResident({ actor, execute, workerId, browse, sig
       // during this short grace period; later revocation terminates immediately.
       if (error.code === 'MANAGER_DENIED' && (bound || now() >= startupDeadline)) return;
       failures++;
-      reportFailure({category:'company_worker',attempt:failures});
+      const status = error?.status ?? error?.$metadata?.httpStatusCode;
+      const reasons = { 403:'denied', 409:'conflict', 429:'throttled' };
+      let reason = reasons[status] ?? 'other';
+      if (error?.code === 'BINDING_PENDING') reason = 'binding';
+      else if (error instanceof SyntaxError) reason = 'decision_format';
+      else if (error?.name === 'TimeoutError') reason = 'timeout';
+      else if (status >= 500) reason = 'service_unavailable';
+      reportFailure({category:'company_worker',attempt:failures,reason,httpStatus:status});
       if (failures >= 8) throw new Error('Company worker could not reach a healthy pulse.');
       delay = Math.min(30_000,2 ** failures * 1000);
     }

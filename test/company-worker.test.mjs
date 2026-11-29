@@ -140,6 +140,25 @@ test('hosted command wraps business input with the bound identity and propagates
     command:{op:'directory.self',input:{}}});
 });
 
+test('a hosted pulse uses the configured model and journals a decision for a new employee without funding', async t => {
+  const { pulse, exec, send } = fixture(t, { modelIds:['us.openai.gpt-6.2-sol'] });
+  const conversation = await send('Please confirm receipt.');
+  let decisions = 0;
+  await pulse('ceo', (context, signal, options) => {
+    assert.equal(context.message.text, 'Please confirm receipt.');
+    signal.throwIfAborted();
+    assert.deepEqual(options.settings,{modelId:'us.openai.gpt-6.2-sol',reasoningEffort:'medium'});
+    decisions++;
+    return choice('reply', {text:'Received.'});
+  }, {mode:'bedrock', execute:(op,input) => {
+    assert.ok(!op.startsWith('budget.'), 'A model decision must not invoke the old spending service.');
+    return exec('ceo',op,input);
+  }});
+  assert.equal(decisions,1);
+  const {messages} = await exec('owner','messages.list',{conversationId:conversation.id});
+  assert.equal(messages.at(-1).text,'Received.');
+});
+
 test('isolated company sidecar authenticates and validates the company decision protocol', async t => {
   const settings = ['PEROTTINO_BEDROCK_WORKER_TOKEN','PEROTTINO_BEDROCK_WORKER_SOCKET','PEROTTINO_BEDROCK_WORKER_URL'];
   const previous = settings.map(key => process.env[key]);
@@ -288,8 +307,6 @@ test('a peer resident reviews the shipped source and merges a passing project re
   for (const [id,role] of [['author','Engineer'],['peer','Reviewer']]) {
     staff.set(id,{id,handle:id,name:id,role,managerId:'ceo',desiredState:'active'});
   }
-  await exec('owner','policy.set',{totalBudgetCents:10,maxAllocationCents:10,maxDirectReports:4,allowCeoPromotions:true,requestId:'policy'});
-  await exec('owner','budget.allocate',{employeeId:'author',amountCents:2,requestId:'allocate'});
   const {goal}=await exec('owner','goal.create',{accountableId:'ceo',outcome:'Greeting app',successCriteria:'Independently reviewed app on main',requestId:'goal'});
   const assign=async (id,title)=> (await exec('ceo','task.create',{goalId:goal.id,assigneeId:id,title,acceptance:title,requestId:'assign-'+id})).task;
   const authorTask=await assign('author','Publish the tested app');

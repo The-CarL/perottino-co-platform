@@ -15,9 +15,8 @@ function requireField(condition, key) {
 
 function validate(c) {
   const { account, region, ownerSecretArn, bedrockModel } = c;
+  requireField(c.bootstrapCeo===undefined || typeof c.bootstrapCeo==='boolean', 'boolean bootstrapCeo');
   const employeeLimit = c.employeeLimit ?? maxCompanyEmployees;
-  requireField(c.browserMinutesPerMonth===undefined || (Number.isSafeInteger(c.browserMinutesPerMonth) &&
-    c.browserMinutesPerMonth>=0 && c.browserMinutesPerMonth<=1_000_000),'browserMinutesPerMonth (0 to 1000000)');
   requireField(isValidEmployeeLimit(employeeLimit), `employeeLimit (1 to ${maxCompanyEmployees})`);
   requireField(c.residentLimit === undefined || (isValidEmployeeLimit(c.residentLimit) && c.residentLimit <= employeeLimit),
     'residentLimit (1 to employeeLimit)');
@@ -72,6 +71,7 @@ export function synthHosted(config, provenance, outdir) {
   const { repo, profile,models,resources } = validate(config);
   const tags = resourceTags(provenance, taggedIds);
   const scope = tags.Hosted['factory:s'];
+  for (const values of Object.values(tags)) values['perottino:assessment']=scope;
   const prefix = 'factory-' + scope + '-r-';
   requireField(prefix.length + 1 <= 64, 'project scope exceeds the Lambda function-name limit');
   const sampleRate = config.traceSampleRate ?? 1;
@@ -141,9 +141,7 @@ export function synthHosted(config, provenance, outdir) {
     allow('lambda:InvokeFunction', functionArn('m')),
     allow(['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'], resources),
     { ...allow('bedrock:InvokeModel', 'arn:aws:bedrock:' + region + ':' + account + ':project/default'),
-      Condition: { ArnEquals: { 'bedrock:ModelArn': profile } } },
-    ...(config.browserMinutesPerMonth===undefined ? [allow(['bedrock-agentcore:StartBrowserSession', 'bedrock-agentcore:StopBrowserSession',
-      'bedrock-agentcore:ConnectBrowserAutomationStream'], browser)] : [])], ecsArn + '*');
+      Condition: { ArnEquals: { 'bedrock:ModelArn': profile } } }], ecsArn + '*');
   const [cpu, memory] = workerSizes[config.workerSize ?? 'small'];
   const workerTask = retain(resource('WorkerTask', 'ECS::TaskDefinition', { Family: prefix + 'worker', NetworkMode: 'awsvpc',
     RequiresCompatibilities: ['FARGATE'], Cpu: cpu, Memory: memory, RuntimePlatform: { OperatingSystemFamily: 'LINUX', CpuArchitecture: 'X86_64' },
@@ -152,8 +150,7 @@ export function synthHosted(config, provenance, outdir) {
       Essential: true, StopTimeout: 30, LinuxParameters: { InitProcessEnabled: true, Capabilities: { Drop: ['ALL'] } },
       Environment: Object.entries({ NODE_ENV: 'production', ...telemetryEnv, PEROTTINO_SERVICE: 'resident', PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1',
         PEROTTINO_FACTORY_MANAGER_ARN: functionArn('m'), PEROTTINO_BEDROCK_MODEL: config.bedrockModel,
-        PEROTTINO_BEDROCK_MODELS:models.map(m=>m.id).join(','),PEROTTINO_BROWSER_ID: 'aws.browser.v1',
-        ...(config.browserMinutesPerMonth!==undefined && {PEROTTINO_BROWSER_VIA_BROKER:'1'}) }).map(([Name, Value]) => ({ Name, Value })),
+        PEROTTINO_BEDROCK_MODELS:models.map(m=>m.id).join(','),PEROTTINO_BROWSER_VIA_BROKER:'1' }).map(([Name, Value]) => ({ Name, Value })),
       LogConfiguration: { LogDriver: 'awslogs', Options: { 'awslogs-region': region, 'awslogs-group': logs.ref, 'awslogs-stream-prefix': 'employee' } },
     }] }));
   function fn(id, suffix, handler, functionRole, variables, timeout = 30) {
@@ -186,6 +183,7 @@ export function synthHosted(config, provenance, outdir) {
     ...(reviewerSecret ? [allow('secretsmanager:GetSecretValue',reviewerSecret)] : []),
   ]);
   const gitWorker = fn('GitFn','g','src/project-git.handler',gitRole,{
+    PEROTTINO_TELEMETRY:'logs',PEROTTINO_SERVICE:'git',
     PEROTTINO_PROJECTS_REPOSITORY:projectsRepo,
     ...(gitSecret && {PEROTTINO_PROJECTS_GIT_SECRET_ARN:gitSecret}),
     ...(reviewerSecret && {PEROTTINO_PROJECTS_GIT_REVIEWER_SECRET_ARN:reviewerSecret}),
@@ -195,7 +193,16 @@ export function synthHosted(config, provenance, outdir) {
   const sandbox=config.sandboxProvisioner;
   if(sandbox) requireField(/^[0-9]{12}$/.test(sandbox.account) && /^[a-z]{2}-[a-z]+-\d$/.test(sandbox.region) &&
     /^[a-z0-9]{10}$/.test(sandbox.apiId),'scoped sandboxProvisioner account/region/apiId');
-  const factoryRole = role('FactoryRole', lambda, [logWrite, traceWrite, delivery.invokeStatement,allow('lambda:InvokeFunction',arn(gitWorker)),
+  const paymentSecretArn='arn:aws:secretsmanager:'+region+':'+account+':secret:/factory/'+scope+'/payment-methods/';
+  const paymentSecrets=[paymentSecretArn+'company/pm-*',paymentSecretArn+'p-*/pm-*'];
+  const paymentSetupTags={StringEquals:{'aws:RequestTag/factory:s':scope,'aws:RequestTag/perottino:assessment':scope,'aws:RequestTag/perottino:purpose':'employee-payment-method'},
+    'ForAllValues:StringEquals':{'aws:TagKeys':['factory:s','perottino:assessment','perottino:purpose']}};
+  // The report supplies its account and tag filters server-side. Tag status has no IAM resource type.
+  const costRead=allow('ce:GetCostAndUsage','arn:aws:billing::'+account+':billingview/primary');
+  const costTagStatus=allow('ce:ListCostAllocationTags','*');
+  const factoryRole = role('FactoryRole', lambda, [costRead,costTagStatus,logWrite, traceWrite, delivery.invokeStatement,allow('lambda:InvokeFunction',arn(gitWorker)),
+    {...allow(['secretsmanager:CreateSecret','secretsmanager:TagResource'],paymentSecrets),Condition:paymentSetupTags},
+    allow('secretsmanager:DescribeSecret',paymentSecrets),
     ...(sandbox?[allow('execute-api:Invoke','arn:aws:execute-api:'+sandbox.region+':'+sandbox.account+':'+sandbox.apiId+'/sandbox/POST/resources')]:[]),
     allow('s3:ListBucket',arn(files)),allow(['s3:GetObject','s3:PutObject'],[arn(files)+'/objects/*',arn(files)+'/company/*']),allow(browserActions,browser),
     ...(config.browserProfiles?.length?[allow(['bedrock-agentcore:StartBrowserSession','bedrock-agentcore:SaveBrowserSessionProfile'],
@@ -210,7 +217,7 @@ export function synthHosted(config, provenance, outdir) {
   const employeeLimit = String(config.employeeLimit ?? maxCompanyEmployees);
   const residentLimit = String(config.residentLimit ?? employeeLimit);
   const groupId = sg.getAtt('GroupId').toString();
-  const factoryConfig = { PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1', PEROTTINO_STATE_TABLE: state.ref,
+  const factoryConfig = { PEROTTINO_COST_ACCOUNT:account, PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1', PEROTTINO_STATE_TABLE: state.ref,
     ...(sandbox&&{PEROTTINO_SANDBOX_API_ORIGIN:'https://'+sandbox.apiId+'.execute-api.'+sandbox.region+'.amazonaws.com',PEROTTINO_SANDBOX_API_REGION:sandbox.region}),
     PEROTTINO_PROJECTS_REPOSITORY:projectsRepo, PEROTTINO_FILES_BUCKET:files.ref, PEROTTINO_PROJECTS_GIT_ARN:arn(gitWorker),
     PEROTTINO_DELIVERY_EXECUTOR_ARN:delivery.executorArn,PEROTTINO_DELIVERY_ORIGIN:delivery.origin,
@@ -219,8 +226,6 @@ export function synthHosted(config, provenance, outdir) {
     ...(config.mailDomain && {PEROTTINO_MAIL_DOMAIN:config.mailDomain}),
     ...(config.mailOutbound===true && config.mailDomain && {PEROTTINO_MAIL_OUTBOUND:'1'}),
     ...(config.deliveryPolicy && {PEROTTINO_DELIVERY_POLICY:JSON.stringify(config.deliveryPolicy)}),
-    ...(config.modelTariffs && {PEROTTINO_MODEL_TARIFFS:JSON.stringify(config.modelTariffs)}),
-    ...(config.browserMinutesPerMonth!==undefined && {PEROTTINO_BROWSER_MONTHLY_MINUTES:String(config.browserMinutesPerMonth)}),
     PEROTTINO_CLUSTER_ARN: arn(cluster), PEROTTINO_TASK_DEFINITION_ARN: workerTask.ref,
     PEROTTINO_PUBLIC_SUBNET_IDS: config.publicSubnetIds.join(','), PEROTTINO_SECURITY_GROUP_ID: groupId,
     PEROTTINO_EMPLOYEE_LIMIT: employeeLimit, PEROTTINO_RESIDENT_LIMIT: residentLimit };
@@ -248,7 +253,7 @@ export function synthHosted(config, provenance, outdir) {
   // and the task definition still exist. Late events must check the durable stop.
   const bootstrap = resource('ResidentCompany', 'Custom::ResidentCompany', {
     ServiceToken: arn(factory), ServiceTimeout: 300, EmployeeLimit: employeeLimit, ResidentLimit: residentLimit,
-    TaskDefinitionArn: workerTask.ref,
+    TaskDefinitionArn: workerTask.ref, BootstrapCEO:String(config.bootstrapCeo ?? true),
     SecurityGroupId: groupId, PublicSubnetIds: config.publicSubnetIds, WorkerImage: config.workerImage, ReleaseImage: config.lambdaImage,
   });
   for (const dependency of [invokePermission('StoppedInvoke', stopped), invokePermission('RepairInvoke', repair), manager, owner]) {
@@ -286,6 +291,10 @@ export function synthHosted(config, provenance, outdir) {
       widget('Model usage reported by the worker', 12, 0, ['inputTokens', 'outputTokens', 'cachedInputTokens'].map(field => metric(field, 'resident'))),
       widget('Owner API errors', 0, 6, ['4xx', '5xx'].map(name => ['AWS/ApiGateway', name, 'ApiId', api.ref])),
       widget('Function errors', 12, 6, [web, factory, owner, manager].map(fn => ['AWS/Lambda', 'Errors', 'FunctionName', fn.ref])),
+      {type:'log', x:0, y:12, width:24, height:7, properties:{region, title:'Employee lifecycle and recent work', view:'table',
+        query:"SOURCE '/factory/" + scope + "/events' | fields @timestamp, agent_id, ecsTaskId, operation, status, outcome, command, work_kind, taskId, goalId, DurationMs, traceId | filter @logStream like /^employee/ | sort @timestamp desc | limit 50"}},
+      {type:'log', x:0, y:19, width:24, height:5, properties:{region, title:'Employee failures', view:'table',
+        query:"SOURCE '/factory/" + scope + "/events' | fields @timestamp, agent_id, ecsTaskId, operation, command, httpStatus, reason, attempt, traceId | filter @logStream like /^employee/ and (outcome = 'error' or operation = 'work.failure') | sort @timestamp desc | limit 30"}},
     ] }),
   });
   const alarm = resource('ResidentFailureAlarm', 'CloudWatch::Alarm', {
@@ -295,6 +304,7 @@ export function synthHosted(config, provenance, outdir) {
     Statistic: 'Sum', Period: 300, EvaluationPeriods: 1, Threshold: 3,
     ComparisonOperator: 'GreaterThanOrEqualToThreshold', TreatMissingData: 'notBreaching',
   });
+  new CfnOutput(stack, 'CompanyLogGroup', { value: logs.ref });
   new CfnOutput(stack, 'OperationsDashboard', { value: dashboard.ref });
   new CfnOutput(stack, 'ResidentFailureAlarmName', { value: alarm.ref });
   for (const [id, value] of Object.entries({ Url: publicOrigin + '/chat', HostedBrokerRoleArn:arn(factoryRole), CorporateFilesBucketName:files.ref, StateTableName: state.ref, ClusterName: cluster.ref,

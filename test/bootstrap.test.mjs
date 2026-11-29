@@ -19,7 +19,10 @@ test('runtime bootstrap allocates an account-local registry, owner slot and scop
     assert.equal(Resources.Images.Properties.RepositoryName, undefined);
     assert.deepEqual(Object.keys(Resources.ConsoleOwner.Properties).sort(), ['Description', 'Tags']);
     for (const [id, purpose] of Object.entries({ ConsoleOwner: 'owner-verifier', Images: 'runtime-images' })) {
-      assert.deepEqual(Resources[id].Properties.Tags, [{ Key: 'perottino:purpose', Value: purpose }]);
+      assert.deepEqual(Resources[id].Properties.Tags, [
+        { Key: 'perottino:assessment', Value: { Ref: 'ProjectScope' } },
+        { Key: 'perottino:purpose', Value: purpose },
+      ]);
     }
     const [pull] = Resources.Images.Properties.RepositoryPolicyText.Statement;
     assert.deepEqual(pull.Principal, { Service: 'lambda.amazonaws.com' });

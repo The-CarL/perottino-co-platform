@@ -10,7 +10,9 @@ export function addProjectDelivery({stack,resource,role,fn,arn,allow,logWrite,st
     ...allow('dynamodb:GetItem',arn(state)),Condition:{'ForAllValues:StringEquals':{
       'dynamodb:LeadingKeys':['V2#PUBLICSITE#PREVIEW','V2#PUBLICSITE#PRODUCTION']},Null:{'dynamodb:LeadingKeys':'false'}},
   }]);
-  const executor=fn('DeliveryExecutor','b','src/delivery-executor.handler',execRole,{},6);
+  const executor=fn('DeliveryExecutor','b','src/build-lambda.handler',execRole,{
+    PEROTTINO_TELEMETRY:'logs',PEROTTINO_SERVICE:'build',
+  },6);
   const reader=fn('DeliveryReader','u','src/company-deployments.publicHandler',readerRole,{PEROTTINO_STATE_TABLE:state.ref},6);
   const api=resource('DeliveryApi','ApiGatewayV2::Api',{Name:prefix+'sites',ProtocolType:'HTTP'},true);
   const integration=resource('DeliveryIntegration','ApiGatewayV2::Integration',{ApiId:api.ref,IntegrationType:'AWS_PROXY',

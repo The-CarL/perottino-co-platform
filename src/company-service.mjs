@@ -5,12 +5,14 @@ import { makeCompanyJournal } from './company-journal.mjs';
 import { deliverNextGoalNotice } from './company-notifications.mjs';
 import { eventRows } from './company-events.mjs';
 
+import { createCompanyCosts } from './company-costs.mjs';
 import { createCompanyFiles } from './company-files.mjs';
 import { createSettings } from './company-settings.mjs';
 import { createKnowledge } from './company-knowledge.mjs';
 import { createGovernance } from './company-governance.mjs';
 import { createCompanyMail } from './company-mail.mjs';
 import { createInfrastructure } from './company-infrastructure.mjs';
+import { createPayments } from './company-payments.mjs';
 import { createProjects } from './company-projects.mjs';
 
 function problem(status, message) { return Object.assign(new Error(message), { status }); }
@@ -37,6 +39,7 @@ function profile(row) {
 
 export function createCompanyService({ records, store, control, heartbeat, adapters = {} }) {
   const employee = id => store.employee(id);
+  const costs = createCompanyCosts({ records, employee, report:adapters.costReport });
   const conversations = createConversations({ records, employee });
   async function canReadSource(actor, source) {
     try { await conversations.execute(actor,'messages.get',source); return true; }
@@ -49,11 +52,11 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
   const work = createWork({ records, employee, canReadSource, canUseMailSource:mail.canUseSource });
   const projects = createProjects({records,store,work,git:adapters.git,
     getBuild:async (actor,input)=>(await deployments()?.status(actor,input))?.build});
+  const payments=createPayments({records,projects,slots:adapters.paymentSlots});
   const infrastructure=createInfrastructure({records,projects,provider:adapters.infrastructure});
   const knowledge = createKnowledge({records,employee,files,conversations,projects});
   const browser = adapters.browser?.({records,employee,files});
-  const deployments = () => adapters.deployments?.({records,projects,governance});
-  const meter = adapters.meter?.({records,governance,settings});
+  const deployments = () => adapters.deployments?.({records,projects});
   async function directoryProfile(row) {
     const person=profile(row);
     return {...person,canHire:await governance.canHire(person.id),soulPath:'agents/'+person.handle+'/SOUL.md',
@@ -107,12 +110,23 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
         ['actor','callerId','capability','binding','__proto__','constructor','prototype'].some(key => Object.hasOwn(input,key)))
       throw problem(400,'Invalid company command.');
     if (actor !== 'owner' && (await employee(actor))?.desiredState !== 'active') throw problem(403,'Employee access denied.');
-    if (op === 'directory' || op === 'directory.list') return directory(actor === 'owner');
+    if (op === 'telemetry.links') {
+      requireOwner(actor);
+      return {links:adapters.observability ?? null};
+    }
+    if (op.startsWith('cost.')) return costs.execute(actor,op,input);
+    if (op === 'directory' || op === 'directory.list') {
+      const roster=await directory(actor === 'owner');
+      // Directory discovery is optional. The report checks the grant again before reading AWS.
+      if(actor!=='owner') roster.canReadAwsCosts=await costs.canRead(actor).catch(()=>false);
+      return roster;
+    }
     if (op === 'directory.self') { requireAgent(actor); const row = await employee(actor); if(files) await files.ensureSoul(row); return { employee: await directoryProfile(row) }; }
     if (op.startsWith('files.') || op==='soul.get') {
       if(!files) throw problem(503,'Corporate files storage unavailable.');
       return files.execute(actor,op,input);
     }
+    if(op.startsWith('payment.')) return payments.execute(actor,op,input);
     if(op.startsWith('settings.')) return settings.execute(actor,op,input);
     if(op.startsWith('knowledge.')) return knowledge.execute(actor,op,input);
     if(op.startsWith('mail.')) return mail.execute(actor,op,input);
@@ -125,9 +139,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
     if(op.startsWith('infra.') && ['provision','status','list','remove'].includes(op.slice(6))) return infrastructure[op.slice(6)](actor,input);
     if(op.startsWith('delivery.') && adapters.deployments && ['build','preview','release','rollback','status','withdraw','expire'].includes(op.slice(9)))
       return deployments()[op.slice(9)](actor,input);
-    if(op.startsWith('budget.model.') && meter) { requireAgent(actor);return meter.execute(actor,op,input); }
-    if(['budget.settle','budget.reserve','budget.release'].includes(op)) throw problem(403,'Trusted metering required.');
-    if(/^(policy|promotion|grant|budget|governance)\./.test(op)) return governance.execute(actor,op,input);
+    if(/^(policy|promotion|grant|governance)\./.test(op)) return governance.execute(actor,op,input);
     if (op === 'company.overview') {
       requireOwner(actor);
       const [roster, goals, tasks, feed] = await Promise.all([directory(true), work.execute(actor,'goal.list',{limit:100}),

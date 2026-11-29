@@ -67,7 +67,7 @@ async function server(dataDir,offset=0) {
   return {api,email,completion,close,pid:child.pid,until};
 }
 
-test('founder email funds and delegates a tested preview, then a fresh company maintains it a week later',
+test('founder email triggers delegation and a tested preview, then a fresh company maintains it a week later',
   {skip:process.env.PEROTTINO_DELIVERY_E2E!=='1',timeout:150_000},async t=>{
     const dataDir=await mkdtemp(join(tmpdir(),'company-delivery-acceptance-'));
     let app;
@@ -75,7 +75,7 @@ test('founder email funds and delegates a tested preview, then a fresh company m
     app=await server(dataDir);
     const firstPid=app.pid;
     assert.equal((await app.api('directory')).agents.length,1);
-    await app.api('policy.set',{requestId:'founder-policy',totalBudgetCents:20,allowCeoPromotions:true,maxDirectReports:3,maxAllocationCents:20});
+    await app.api('policy.set',{requestId:'founder-policy',allowCeoPromotions:true,maxDirectReports:3});
     const brief={number:1,text:'Build a small public reference app showing the ISO country codes for Canada and the United States.'};
     await app.email(brief); await app.email(brief);
     const first=await app.completion(1);
@@ -129,9 +129,8 @@ test('founder email funds and delegates a tested preview, then a fresh company m
     const {versions}=await app.api('files.versions',{path:'projects/country-sample/release.json'});
     assert.deepEqual(versions.map(v=>v.version).sort(),[1,2]);
     assert.equal((await app.api('knowledge.list',{projectId:project.id})).memories.length,1);
-    assert.equal((await app.api('governance.get',{employeeId:engineer.id})).budget.spentCents,2);
     const goals=(await app.api('goal.list')).goals;
     assert.equal(goals.length,2);assert.ok(goals.every(g=>g.status==='done'));
-    t.diagnostic('Two verified deliveries, two captured founder replies, and two one-cent build charges in the test ledger. '+
+    t.diagnostic('Two verified deliveries and two captured founder replies. '+
       'The first and second real local Git review refs ended at '+v1.sha.slice(0,12)+' and '+v2.sha.slice(0,12)+'.');
 });

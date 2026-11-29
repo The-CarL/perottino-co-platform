@@ -93,22 +93,26 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
     .waitFor();
   await dialog(page).getByText(/^high/).waitFor();
   await close(page);
-  await button(page, 'Policy and budget').click();
+  await button(page, 'Hiring policy').click();
   await button(page, 'Edit policy').click();
-  await page.getByLabel('Company budget (USD)').fill('12.50');
-  await page.getByLabel('Allocation ceiling (USD)').fill('3.00');
   await page.getByLabel('Maximum direct reports').fill('3');
   await button(page, 'Save policy').click();
-  await page.getByText('$12.50', { exact: true }).waitFor();
-  await page
-    .locator('#content')
-    .getByRole('button', { name: /Engineer/i })
-    .click();
-  await button(page, 'Allocate budget').click();
-  await page.getByLabel('Amount (USD)').fill('2.50');
-  await button(page, 'Allocate').click();
-  await dialog(page).getByText('$2.50', { exact: true }).first().waitFor();
+  await page.locator('#content').getByRole('button', { name: /Engineer/i }).click();
+  await dialog(page).getByRole('heading', {name:'Hiring authority'}).waitFor();
   await close(page);
+  await button(page, 'Payment methods').click();
+  await page.getByRole('heading', { name:'Payment method requests' }).waitFor();
+  await page.getByRole('button', {name:/provider subscription for the project audit/}).click();
+  await button(page, 'Approve request').click();
+  await dialog(page).getByRole('button', {name:'Approve request',exact:true}).click();
+  await button(page, 'Simulate enrollment').click();
+  await dialog(page).getByRole('button', {name:'Simulate enrollment',exact:true}).click();
+  await dialog(page).getByText('Simulated locally', {exact:true}).waitFor();
+  await button(page, 'Revoke access').click();
+  await dialog(page).getByRole('button', {name:'Revoke access',exact:true}).click();
+  await dialog(page).getByText('Revoked', {exact:true}).waitFor();
+  await close(page);
+  await page.locator('#content').getByText('Revoked', {exact:true}).waitFor();
   await nav(page, 'mail');
   await button(page, 'Compose email').click();
   await page.getByLabel('Send as').selectOption('ceo');
@@ -288,7 +292,6 @@ export async function checkHandoffAndPromotion({ page, nav, project, employeeId 
   await page.getByLabel('Project ID').fill(project.id);
   await page.getByLabel('Permitted roles, separated by commas').fill('QA engineer');
   await page.getByLabel('Direct report limit').fill('1');
-  await page.getByLabel('Allocation ceiling (USD)').fill('2.00');
   await button(page, 'Submit proposal').click();
   await page.getByRole('button', { name: /A QA engineer can verify/ }).click();
   await button(page, 'Approve promotion').click();

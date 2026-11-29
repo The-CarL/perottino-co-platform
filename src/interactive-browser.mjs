@@ -1,4 +1,3 @@
-import {browserSessionSeconds} from './company-browser-budget.mjs';
 import {mkdtemp,mkdir,readFile,rename,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -6,7 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {randomUUID} from 'node:crypto';
 import {browserControl} from './agentcore-browser.mjs';
 import {spanAttributes} from './telemetry.mjs';
-import {interactiveResource,validatePublicPage} from './browser.mjs';
+import {browserSessionSeconds,interactiveResource,validatePublicPage} from './browser.mjs';
 
 const viewport={width:1280,height:800};
 function deliveryPage(raw,deliveryOrigin) {
@@ -153,9 +152,9 @@ export function agentCoreInteractiveBrowser({region=process.env.AWS_REGION||'us-
     });
   }
   return {validate:async(url,origins)=>check(url,origins,undefined,await configured(deliveryOrigin)),action:act,
-    async start(s,permit) {
+    async start(s) {
       const signal=AbortSignal.timeout(10_000);
-      const sessionId=await service(api=>api.start(signal,{clientToken:permit?.startToken()??s.id,timeoutSeconds:browserSessionSeconds.interactive,guardNetwork:true,profileId:s.profileId}));
+      const sessionId=await service(api=>api.start(signal,{clientToken:s.id,timeoutSeconds:browserSessionSeconds.interactive,guardNetwork:true,profileId:s.profileId}));
       if(!sessionId)throw new Error('AgentCore browser failed to start.');
       if(s.url)await act(sessionId,'browser.navigate',{url:s.url},s.origins);
       return sessionId;

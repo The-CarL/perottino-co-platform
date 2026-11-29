@@ -1,5 +1,6 @@
-import {createBrowserBudget} from './company-browser-budget.mjs';
-import {makeAgentCoreBrowser} from './agentcore-browser.mjs';
+import {costExplorerReport,localCostReport} from './company-costs.mjs';
+import {brokerDocumentReader} from './agentcore-browser.mjs';
+import {hostedPaymentSlots,localPaymentSlots} from './payment-slots.mjs';
 import {join} from 'node:path';
 import {localBlobs,s3Blobs} from './company-files.mjs';
 import {createRemoteProjectGit} from './project-git.mjs';
@@ -11,44 +12,38 @@ import {createDeployments,createDockerExecutor,createLambdaExecutor,startLocalDe
 function configuration(env) {
   const modelIds=(env.PEROTTINO_BEDROCK_MODELS ?? env.PEROTTINO_BEDROCK_MODEL ?? 'us.openai.gpt-6-sol').split(',');
   const profiles=JSON.parse(env.PEROTTINO_BROWSER_PROFILES ?? '[]');
-  const tariffs=JSON.parse(env.PEROTTINO_MODEL_TARIFFS ?? '{}');
-  return {modelIds,profiles,deliveryPolicy:JSON.parse(env.PEROTTINO_DELIVERY_POLICY ?? '{}'),meter:args=>({async execute(actor,op,input){
-    const {makeModelMeter}=await import('./company-meter.mjs');
-    return makeModelMeter({...args,tariffs}).execute(actor,op,input);
-  }})};
+  return {modelIds,profiles,deliveryPolicy:JSON.parse(env.PEROTTINO_DELIVERY_POLICY ?? '{}')};
 }
-function browserAdapter(config,makeProvider,region) {
+function browserAdapter(config,makeProvider,readDocument) {
   let provider;
   return args=>({async execute(actor,op,input) {
-    const budget=config.browserMinutesPerMonth===undefined ? undefined :
-      createBrowserBudget({records:args.records,minutes:config.browserMinutesPerMonth});
-    if (budget && op==='browser.usage') {
-      if (actor!=='owner') throw Object.assign(new Error('Owner access required.'),{status:403});
-      return budget.usage();
-    }
-    if (budget && op==='browser.document') {
-      // Only the broker's role can start a paid session under a configured allowance.
-      const reader=makeAgentCoreBrowser({region,admit:()=>budget.reserve(actor,'document',input.requestId)});
-      return reader(input.url);
-    }
+    if (op==='browser.document' && readDocument) return readDocument({records:args.records,actor,input});
     const {createManagedBrowser}=await import('./company-browser.mjs');
     provider ??= Promise.resolve(makeProvider());
-    try {return await createManagedBrowser({...args,budget,profiles:config.profiles,provider:await provider}).execute(actor,op,input);}
+    try {return await createManagedBrowser({...args,profiles:config.profiles,provider:await provider}).execute(actor,op,input);}
     catch(error){if(!await provider.catch(()=>null))provider=undefined;throw error;}
   }});
 }
 export function hostedAdapters(env=process.env) {
   const config=configuration(env);
-  if(env.PEROTTINO_BROWSER_MONTHLY_MINUTES!==undefined) {
-    if(!/^\d{1,7}$/.test(env.PEROTTINO_BROWSER_MONTHLY_MINUTES)) throw Error('Invalid monthly browser allowance.');
-    config.browserMinutesPerMonth=Number(env.PEROTTINO_BROWSER_MONTHLY_MINUTES);
+  const region = env.AWS_REGION, scope = env.PEROTTINO_SCOPE;
+  if (/^[a-z]{2}-[a-z0-9-]+-\d+$/.test(region) && /^[a-z0-9-]{1,64}$/.test(scope)) {
+    const aws = 'https://' + region + '.console.aws.amazon.com';
+    const cw = aws + '/cloudwatch/home?region=' + region;
+    const prefix = 'factory-' + scope + '-r-';
+    config.observability = {
+      logs: cw + '#logsV2:log-groups/log-group/$252Ffactory$252F' + scope + '$252Fevents',
+      dashboard: cw + '#dashboards/dashboard/' + prefix + region + '-operations',
+      ecs: aws + '/ecs/v2/clusters/' + prefix + 'employees/tasks?region=' + region,
+    };
   }
-  return {...config,infrastructure:env.PEROTTINO_SANDBOX_API_ORIGIN ? createRemoteInfrastructure({origin:env.PEROTTINO_SANDBOX_API_ORIGIN,region:env.PEROTTINO_SANDBOX_API_REGION}) : null,
+  return {...config,costReport:costExplorerReport({scope:env.PEROTTINO_SCOPE,account:env.PEROTTINO_COST_ACCOUNT}),paymentSlots:env.PEROTTINO_SCOPE && env.AWS_REGION ? hostedPaymentSlots({scope:env.PEROTTINO_SCOPE,region:env.AWS_REGION}) : null,
+    infrastructure:env.PEROTTINO_SANDBOX_API_ORIGIN ? createRemoteInfrastructure({origin:env.PEROTTINO_SANDBOX_API_ORIGIN,region:env.PEROTTINO_SANDBOX_API_REGION}) : null,
     blobs:env.PEROTTINO_FILES_BUCKET && s3Blobs(env.PEROTTINO_FILES_BUCKET),
     git:createRemoteProjectGit({functionName:env.PEROTTINO_PROJECTS_GIT_ARN}),
     mail:{domain:env.PEROTTINO_MAIL_DOMAIN ?? 'company.invalid',externalEnabled:env.PEROTTINO_MAIL_OUTBOUND==='1'},
     browser:browserAdapter(config,async()=>{const {agentCoreInteractiveBrowser}=await import('./interactive-browser.mjs');
-      return agentCoreInteractiveBrowser({deliveryOrigin:env.PEROTTINO_DELIVERY_ORIGIN,region:env.AWS_REGION,browserIdentifier:'aws.browser.v1'});},env.AWS_REGION),
+      return agentCoreInteractiveBrowser({deliveryOrigin:env.PEROTTINO_DELIVERY_ORIGIN,region:env.AWS_REGION,browserIdentifier:'aws.browser.v1'});},args=>brokerDocumentReader({...args,region:env.AWS_REGION})),
     deployments:args=>createDeployments({...args,origin:env.PEROTTINO_DELIVERY_ORIGIN,policy:config.deliveryPolicy,execute:createLambdaExecutor(env.PEROTTINO_DELIVERY_EXECUTOR_ARN)})};
 }
 
@@ -65,7 +60,8 @@ export function localAdapters({dataDir,records,env=process.env}) {
   }
   const listen=()=>listener ??= start().catch(error=>{listener=undefined;throw error;});
   const executor=createDockerExecutor({image:env.PEROTTINO_DELIVERY_IMAGE || 'perottino-delivery:local'});
-  const adapters={...config,infrastructure:createLocalInfrastructure({directory:join(dataDir,'sandbox-resources')}),blobs:localBlobs(join(dataDir,'corporate-files')),git:createLocalProjectGit({directory:join(dataDir,'projects.git')}),
+  const adapters={...config,costReport:localCostReport(),paymentSlots:localPaymentSlots(join(dataDir,'payment-enrollments')),
+    infrastructure:createLocalInfrastructure({directory:join(dataDir,'sandbox-resources')}),blobs:localBlobs(join(dataDir,'corporate-files')),git:createLocalProjectGit({directory:join(dataDir,'projects.git')}),
     mail:{domain:env.PEROTTINO_MAIL_DOMAIN || 'company.invalid',externalEnabled:true},mailTransport:records=>createLocalMailTransport({records}),
     browser:browserAdapter(config,async()=>{const {localInteractiveBrowser}=await import('./interactive-browser.mjs');return localInteractiveBrowser({dataDir,deliveryOrigin:async()=>(await listen()).origin});}),
     deployments:args=>Object.fromEntries(['build','preview','release','rollback','status','withdraw','expire'].map(op=>[op,async(actor,input)=>{

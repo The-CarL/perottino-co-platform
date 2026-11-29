@@ -21,6 +21,6 @@ export function eventRows(kind, attributes, eventId) {
   return [
     { pk: 'event-id', sk: id, expect: null, value: { id } },
     { pk: 'company-events', sk, expect: null, value },
-    ...(/^(?:goal|task|employee|project|build|delivery|infra|promotion|budget|grant|policy|settings)\./.test(kind) ? [{ pk: 'work-events', sk, expect: null, value }] : []),
+    ...(/^(?:goal|task|employee|project|build|delivery|infra|payment|promotion|budget|grant|policy|settings)\./.test(kind) ? [{ pk: 'work-events', sk, expect: null, value }] : []),
   ];
 }

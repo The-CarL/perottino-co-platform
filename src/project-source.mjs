@@ -9,9 +9,9 @@ export function projectsRepository(value = repository) {
 export const shaFormat = /^[a-f0-9]{40}$/;
 export const projectFormat = /^p-[a-f0-9]{32}$/;
 const jobFormat = /^j-[a-f0-9]{32}$/;
-export const fault = (status, message) => Object.assign(new Error(message), { status });
-export function insist(condition, status, message) {
-  if (!condition) throw fault(status, message);
+export const fault = (status, message, reason) => Object.assign(new Error(message), { status, ...(reason && {reason}) });
+export function insist(condition, status, message, reason) {
+  if (!condition) throw fault(status, message, reason);
 }
 export function stableId(prefix, ...parts) {
   return prefix + '-' + createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);

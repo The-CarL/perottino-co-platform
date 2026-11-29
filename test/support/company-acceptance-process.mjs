@@ -36,7 +36,7 @@ function decide(ctx) {
       if (steps.length === 1) return action('files.read',{path:handoffPath});
       if (steps.length === 2) return action('project.attach',{goalId,projectId:JSON.parse(steps[1].result.file.text).projectId});
       if (steps.length === 3) return action('task.create',{goalId,assigneeId:engineer.id,title:taskTitle(true),acceptance:criteria});
-    } else if (steps.length === 1) return action('employee.hire',{role:'Engineer',goalId,allocationCents:8,
+    } else if (steps.length === 1) return action('employee.hire',{role:'Engineer',goalId,
       title:taskTitle(false),acceptance:criteria});
     return action('pass');
   }

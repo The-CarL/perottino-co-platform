@@ -33,7 +33,7 @@ function originOf(value) {
   return url.origin;
 }
 
-export function createDeployments({records,projects,execute,origin,governance,policy={},now=Date.now}) {
+export function createDeployments({records,projects,execute,origin,policy={},now=Date.now}) {
   const host = originOf(origin);
   const caps = {...limits};
   for(const key of Object.keys(limits)) {
@@ -64,12 +64,12 @@ export function createDeployments({records,projects,execute,origin,governance,po
       if(row && row.status!=='testing') return publicBuild(row);
       const stamp=now(), day=new Date(stamp).toISOString().slice(0,10);
       if(row && row.leaseUntil>stamp) return publicBuild(row);
-      const preparing=Boolean(row && row.actor===actor && !row.dispatched);
-      const attempt=preparing ? row.attempt : randomUUID();
       const lease=randomUUID();
-      const next={...binding,actor,attempt,lease,status:'testing',dispatched:false,leaseUntil:stamp+25_000};
+      const next={...binding,actor,lease,status:'testing',dispatched:true,leaseUntil:stamp+25_000};
       const changes=[write(pk,buildId,row,next)];
-      if(!preparing) {
+      // Earlier versions counted the attempt before marking it dispatched.
+      const alreadyCounted=row?.dispatched===false && row.actor===actor;
+      if(!alreadyCounted) {
         const [dayRow,projectRow]=await Promise.all([records.get('DELIVERY#QUOTA','daily'),records.get(pk,'quota')]);
         const daily=dayRow?.day===day ? dayRow.count : 0;
         insist(daily<caps.dailyBuilds,429,'Daily company build quota reached.');
@@ -79,24 +79,8 @@ export function createDeployments({records,projects,execute,origin,governance,po
       }
       if(!await records.transact(changes)) continue;
       row=await records.get(pk,buildId);
-      if(row?.lease!==lease) throw busy();
-      if(governance) {
-        // A debit is a policy unit per dispatch attempt. Both calls recover by
-        // the same ID if a process dies during admission. Only the subsequent
-        // fenced transition authorizes the expensive external invocation.
-        try {
-          const held=await governance.execute(actor,'budget.reserve',{requestId:'build.'+attempt,amountCents:1,purpose:'preview',taskId:snapshot.taskId,projectId:snapshot.projectId});
-          await governance.execute(actor,'budget.settle',{requestId:'settle.'+attempt,reservationId:held.reservation.id,actualCents:1});
-        } catch(err) {
-          await records.transact([write(pk,buildId,row,{...next,leaseUntil:0})]);
-          throw err;
-        }
-      }
-      const dispatched={...next,dispatched:true,leaseUntil:now()+25_000};
-      if(!await records.transact([write(pk,buildId,row,dispatched)])) throw busy();
-      row=await records.get(pk,buildId);
       if(row?.lease!==lease || row.leaseUntil<=now()) throw busy();
-      const report=validateReport(await execute({template:templateId,files:snapshot.files}));
+      const report=validateReport(await execute({template:templateId,files:snapshot.files,observation:{...binding,agentId:actor}}));
       const {files,...result}=report;
       const finished={...binding,actor,...result,...(files && {files})};
       if(!await records.transact([write(pk,buildId,row,finished),...eventRows('delivery.build',

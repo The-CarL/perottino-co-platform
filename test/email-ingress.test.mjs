@@ -81,6 +81,12 @@ test('optional receiving and sending roles isolate SES, event origins and founda
   assert.equal(r.Receipt.Properties.Rule.Actions[0].SNSAction.Encoding,'Base64');assert.equal(r.Receipt.Properties.Rule.ScanEnabled,true);
   assert.deepEqual(r.InvokePermission.Properties.SourceArn,{Ref:'Topic'});assert.deepEqual(r.EventPermission.Properties.SourceArn,{Ref:'EventsTopic'});
   assert.equal([r.ClockPermission.Properties.SourceArn['Fn::GetAtt']].flat().join('.'),'OutboxClock.Arn');
+  for(const [fn,service] of [[r.MailFunction,'mail-in'],[r.Sender,'mail-out']]) {
+    const env=fn.Properties.Environment.Variables;
+    assert.equal(env.PEROTTINO_TELEMETRY,'logs');
+    assert.equal(env.PEROTTINO_SERVICE,service);
+    assert.deepEqual(env.PEROTTINO_SCOPE,{Ref:'ProjectScope'});
+  }
   const inbound=JSON.stringify(r.MailRole.Properties.Policies);
   assert.match(inbound,/V2#mail-/);assert.doesNotMatch(inbound,/ses:Send|ses:GetEmailIdentity|ecs:RunTask|FACTORY#CONTROL|mail-outbox/);
   const sender=JSON.stringify(r.SenderRole.Properties.Policies);

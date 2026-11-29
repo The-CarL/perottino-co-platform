@@ -286,7 +286,11 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       if (!['Create', 'Update', 'Delete'].includes(event.RequestType)) throw new Error('Unknown CloudFormation operation');
       const enabled = event.RequestType !== 'Delete';
       if (enabled && event.ResourceProperties?.TaskDefinitionArn !== config.taskDefinitionArn) throw new Error('Task definition mismatch');
-      const company = await state.configure({ stackId: event.StackId, requestId: event.RequestId, enabled,
+      const bootstrapSetting=event.ResourceProperties?.BootstrapCEO;
+      if (enabled && bootstrapSetting!==undefined && ![true,false,'true','false'].includes(bootstrapSetting))
+        throw new Error('Invalid CEO bootstrap setting');
+      const bootstrapCeo=bootstrapSetting!==false && bootstrapSetting!=='false';
+      const company = await state.configure({ stackId: event.StackId, requestId: event.RequestId, enabled,bootstrapCeo,
         create: event.RequestType === 'Create', deployment: enabled ? deployment(config) : undefined,
         employeeLimit: enabled ? config.employeeLimit : undefined, residentLimit: enabled ? config.residentLimit : undefined });
       if (!enabled && company && !company.enabled) {
@@ -294,9 +298,11 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
         await drain({ confirm: true, deadline: Date.now() + Math.min(180_000, available - 25_000) });
       }
       if (enabled && allowed(company)) {
-        const ceo = await store.ensureCEO();
-        if(adapters?.blobs && recordsFor) await createCompanyFiles({records:recordsFor(),blobs:adapters.blobs,employee:id=>store.employee(id)}).ensureSoul(ceo);
-        if (event.RequestType === 'Create' && ceo.desiredState === 'active') {
+        const initialCreate=event.RequestType==='Create';
+        const ceo=initialCreate && company.bootstrapRequestId===event.RequestId
+          ? await store.ensureCEO({bootstrapRequestId:event.RequestId}) : await store.employee('ceo');
+        if(ceo && adapters?.blobs && recordsFor) await createCompanyFiles({records:recordsFor(),blobs:adapters.blobs,employee:id=>store.employee(id)}).ensureSoul(ceo);
+        if (initialCreate && ceo?.desiredState === 'active') {
           const status = await reconcile(ceo.id);
           if (!['starting', 'running'].includes(status)) throw new Error('CEO launch not accepted');
         } else await repair();
@@ -357,7 +363,8 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     const quiet = ['worker.poll','worker.heartbeat','directory','directory.self','company.overview','journal.get'].includes(op) ||
       (!op.startsWith('admin.') && /\.(?:list|get|status|history)$/.test(op));
     const result = quiet ? await run() : await withSpan(op.startsWith('admin.') ? 'company.admin_read' : 'company.command',
-      {command:op,agentId:actor},run,{parent:event.trace});
+      {command:op,agentId:actor,taskId:input.taskId,goalId:input.goalId,projectId:input.projectId,
+        conversationId:input.conversationId,buildId:input.buildId},run,{parent:event.trace});
     return {ok:true,result};
   }
   async function handleOwner(event) {
@@ -424,7 +431,7 @@ function factory() {
     const residentLimit = Number(PEROTTINO_RESIDENT_LIMIT ?? employeeLimit);
     if (!isValidEmployeeLimit(residentLimit) || residentLimit > employeeLimit) throw new Error('Invalid resident limit');
     const client = DynamoDBDocumentClient.from(new DynamoDBClient({maxAttempts:3}));
-    const store = createCloudStore({tableName,client});
+    const store = createCloudStore({tableName,client,resident:true});
     instance = createEmployeeFactory({ store, adapters:hostedAdapters(), state:createFactoryState({tableName}),
       ...(process.env.PEROTTINO_FOUNDATIONS === '1' && {recordsFor:(binding,version) =>
         makeDynamoRecords({tableName,client,conditions:binding ? store.foundationGuards(binding,version) : []})}),

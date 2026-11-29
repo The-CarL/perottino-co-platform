@@ -117,7 +117,8 @@ test('reconnected managed sessions use a company tab and leave the provider land
   const browser=await chromium.launch({chromiumSandbox:false});
   t.after(()=>browser.close());
   const context=await browser.newContext(),landing=await context.newPage();
-  await landing.goto('data:text/html,<title>private provider landing page</title>');
+  await landing.goto('about:blank#provider-landing');
+  await landing.setContent('<title>private provider landing page</title>');
   const provider=agentCoreInteractiveBrowser({region:'us-east-1',control:async()=>({
     connect:async()=>({contexts:()=>[context],close:async()=>{}}),close(){},
   })});

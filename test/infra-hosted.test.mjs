@@ -45,6 +45,8 @@ test('one explicitly bootstrapped CEO uses standalone employee tasks with durabl
   assert.equal(bootstrap.Properties.WorkerImage, sample().workerImage);
   assert.equal(bootstrap.Properties.ReleaseImage, sample().lambdaImage);
   assert.equal(bootstrap.Properties.EmployeeLimit, '100');
+  assert.equal(bootstrap.Properties.BootstrapCEO,'true');
+  assert.equal(render(t,{...sample(),bootstrapCeo:false}).template.Resources.ResidentCompany.Properties.BootstrapCEO,'false');
   assert.equal(bootstrap.Properties.ResidentLimit, '100');
   const { employeeLimit, ...configWithDefault } = sample();
   assert.equal(employeeLimit, 100);
@@ -73,6 +75,8 @@ test('one explicitly bootstrapped CEO uses standalone employee tasks with durabl
 
 test('two commercial accounts synthesize independently, including optional HTTPS custom domain and private inputs', t => {
   const from = render(t);
+  const legacyPricing = { ...sample(), modelTariffs: { [sample().bedrockModel]: { inputCentsPerMillion: 100 } } };
+  assert.deepEqual(render(t,legacyPricing).template,from.template);
   const config = JSON.parse(JSON.stringify(sample()).replaceAll('111111111111', '222222222222').replaceAll('us-east-1', 'us-east-2'));
   const host = 'chat.example.net';
   config.customDomain = { hostname: host, certificateArn: 'arn:aws:acm:us-east-2:222222222222:certificate/bbbbbbbb-aaaa-cccc-dddd-eeeeeeeeeeee',
@@ -107,6 +111,7 @@ test('invalid AWS bindings, PAT reuse, mutable image tags and a namespace too lo
     c => { c.employeeLimit = 101; },
     c => { c.employeeLimit = '2'; },
     c => { c.residentLimit = 0; },
+    c => { c.bootstrapCeo = 'false'; },
     c => { c.residentLimit = '3'; },
     c => { c.residentLimit = 1.5; },
     c => { c.employeeLimit = 2; c.residentLimit = 3; },
@@ -222,7 +227,7 @@ test('the owner, employees and trusted control code have disjoint entry points a
   const pass = factory.find(s => s.Action === 'iam:PassRole');
   assert.deepEqual(pass.Resource, [att('WorkerRole', 'Arn'), att('ExecutionRole', 'Arn')]);
   assert.equal(pass.Condition.StringEquals['iam:PassedToService'], 'ecs-tasks.amazonaws.com');
-  assert.ok(actions(r, 'WorkerRole').includes('bedrock-agentcore:ConnectBrowserAutomationStream'));
+  assert.ok(!actions(r, 'WorkerRole').includes('bedrock-agentcore:ConnectBrowserAutomationStream'));
   const inferenceGrants = grants(r, 'WorkerRole').filter(s => [s.Action].flat().some(a => a.startsWith('bedrock:')));
   assert.deepEqual(inferenceGrants, [
     { Effect: 'Allow', Action: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'], Resource: config.bedrockResourceArns },
@@ -261,16 +266,34 @@ test('only trusted broker endpoints get company storage while every application 
   assert.throws(() => render(t, {...sample(), traceSampleRate:2}), /traceSampleRate/);
 });
 
-test('a configured company browser allowance gives paid starts only to the metered broker', t => {
-  for (const minutes of [0,200]) {
-    const {Resources:r} = render(t, {...sample(), browserMinutesPerMonth:minutes}).template;
-    const env = props(r,'WorkerTask').ContainerDefinitions[0].Environment;
-    assert.deepEqual(env.find(e=>e.Name==='PEROTTINO_BROWSER_VIA_BROKER'), {Name:'PEROTTINO_BROWSER_VIA_BROKER',Value:'1'});
-    assert.ok(!actions(r,'WorkerRole').some(a=>a.startsWith('bedrock-agentcore:')));
-    assert.ok(!actions(r,'WebRole').includes('bedrock-agentcore:StartBrowserSession'));
-    assert.ok(actions(r,'FactoryRole').includes('bedrock-agentcore:StartBrowserSession'));
-    for (const fn of ['OwnerFn','ManagerFn']) assert.equal(props(r,fn).Environment.Variables.PEROTTINO_BROWSER_MONTHLY_MINUTES,String(minutes));
+test('browser authorization stays with the owner and employee broker across configuration upgrades', t => {
+  const original=render(t).template;
+  for (const minutes of [0,200]) assert.deepEqual(render(t,{...sample(),browserMinutesPerMonth:minutes}).template,original);
+  const r=original.Resources;
+  const env=props(r,'WorkerTask').ContainerDefinitions[0].Environment;
+  assert.deepEqual(env.find(e=>e.Name==='PEROTTINO_BROWSER_VIA_BROKER'), {Name:'PEROTTINO_BROWSER_VIA_BROKER',Value:'1'});
+  assert.ok(!actions(r,'WorkerRole').some(a=>a.startsWith('bedrock-agentcore:')));
+  assert.ok(!actions(r,'WebRole').includes('bedrock-agentcore:StartBrowserSession'));
+  assert.ok(actions(r,'FactoryRole').includes('bedrock-agentcore:StartBrowserSession'));
+  for (const fn of ['OwnerFn','ManagerFn']) assert.equal(props(r,fn).Environment.Variables.PEROTTINO_BROWSER_MONTHLY_MINUTES,undefined);
+});
+
+test('only the company broker can prepare scoped payment slots, with no credential value permissions',t=>{
+  const resources=render(t).template.Resources;
+  const statements=grants(resources,'FactoryRole').filter(s=>[s.Resource].flat().some(a=>typeof a==='string' && a.includes('/payment-methods/')));
+  assert.equal(statements.length,2);
+  const setup=statements.find(s=>[s.Action].flat().includes('secretsmanager:CreateSecret'));
+  const metadata=statements.find(s=>s.Action==='secretsmanager:DescribeSecret');
+  assert.deepEqual(setup.Action,['secretsmanager:CreateSecret','secretsmanager:TagResource']);
+  assert.equal(setup.Condition.StringEquals['aws:RequestTag/perottino:purpose'],'employee-payment-method');
+  const scope=setup.Condition.StringEquals['aws:RequestTag/factory:s'];
+  assert.equal(setup.Condition.StringEquals['aws:RequestTag/perottino:assessment'],scope);
+  assert.deepEqual(setup.Condition['ForAllValues:StringEquals']['aws:TagKeys'],['factory:s','perottino:assessment','perottino:purpose']);
+  const c=sample(),base='arn:aws:secretsmanager:'+c.region+':'+c.account+':secret:/factory/'+scope+'/payment-methods/';
+  assert.deepEqual(setup.Resource,[base+'company/pm-*',base+'p-*/pm-*']);
+  assert.deepEqual(metadata.Resource,setup.Resource);
+  for(const [key,role] of Object.entries(resources)) {
+    if(role.Type!=='AWS::IAM::Role' || key==='FactoryRole')continue;
+    assert.ok(!grants(resources,key).some(s=>JSON.stringify(s.Resource).includes('/payment-methods/')));
   }
-  assert.throws(()=>render(t,{...sample(),browserMinutesPerMonth:-1}),/browserMinutesPerMonth/);
-  assert.throws(()=>render(t,{...sample(),browserMinutesPerMonth:'200'}),/browserMinutesPerMonth/);
 });

@@ -3,8 +3,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createTurnTools, runTurn, sdkDecision } from './agent.mjs';
-import { makeAgentCoreBrowser } from './agentcore-browser.mjs';
-import { flushTelemetry, traceCarrier, operationFailure } from './telemetry.mjs';
+import { flushTelemetry, traceCarrier, operationEvent, operationFailure } from './telemetry.mjs';
 
 const actions = ['goal', 'reply', 'work', 'finish', 'wait', 'blocked', 'remember', 'recall', 'browse', 'hire', 'fire', 'message'];
 const effects = ['hire', 'fire', 'message'];
@@ -264,7 +263,7 @@ async function processGoal({ job, store, binding, decide, browse, recruit, signa
   return store.checkpointGoal(job, { checkpoint: encode(record), status: outcome, nextRunAt });
 }
 
-export async function executeResidentPulse({ binding, store, decide = decideWithBedrock, browse = makeAgentCoreBrowser(),
+export async function executeResidentPulse({ binding, store, decide = decideWithBedrock, browse,
   recruit, now = Date.now, signal: stopped = new AbortController().signal, timeoutMs = stepMs }) {
   stopped.throwIfAborted();
   const claim = await store.claimNextWork({ ...binding, leaseMs });
@@ -406,28 +405,34 @@ async function main() {
   process.once('SIGTERM', abort);
   process.once('SIGINT', abort);
   let client, store;
+  let identity = { agent_id:process.env.AGENT_ID };
+  let outcome = 'error';
   try {
     const binding = await readBinding();
+    identity = {agent_id:binding.agentId,generation:binding.generation,ecsTaskId:binding.taskArn.split('/').at(-1)};
+    operationEvent('resident.start',identity);
     const { LambdaClient, InvokeCommand } = await import('@aws-sdk/client-lambda');
     client = new LambdaClient({});
     const broker = { client, InvokeCommand, functionName:process.env.PEROTTINO_FACTORY_MANAGER_ARN,
       capability:process.env.PEROTTINO_EMPLOYEE_CAPABILITY };
+    const execute=companyCommand(binding,broker);
+    const browse=(url,{signal,requestId=randomUUID()}={})=>execute('browser.document',{url,requestId},signal);
     if (process.env.PEROTTINO_FOUNDATIONS === '1') {
       const { runCompanyResident } = await import('./company-worker.mjs');
-      const execute=companyCommand(binding,broker);
-      const browse=process.env.PEROTTINO_BROWSER_VIA_BROKER==='1'
-        ? (url,{signal,requestId})=>execute('browser.document',{url,requestId},signal) : makeAgentCoreBrowser();
       await runCompanyResident({ actor:{ id:binding.agentId },workerId:binding.taskArn,
         execute,browse,signal:stop.signal,
-        reportFailure:record => operationFailure('work.failure',{agentId:binding.agentId,attempt:record.attempt,reason:record.reason ?? 'other',outcome:'error'}) });
+        reportFailure:record => operationFailure('work.failure',{...identity,attempt:record.attempt,reason:record.reason,httpStatus:record.httpStatus}) });
+      outcome='success';
       return;
     }
     const { createCloudStore } = await import('./cloud-store.mjs');
     store = createCloudStore({ resident: true });
     const recruit = managerTool(binding,broker);
-    await runResident({ binding, store, recruit, signal: stop.signal,
+    await runResident({ binding, store, recruit, browse, signal: stop.signal,
       reportFailure: record => console.log(JSON.stringify(record)) });
+    outcome='success';
   } finally {
+    operationEvent('resident.stop',{...identity,outcome:stop.signal.aborted?'shutdown':outcome});
     client?.destroy();
     await store?.close?.();
     await flushTelemetry();

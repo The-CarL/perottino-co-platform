@@ -1,3 +1,4 @@
+import { operationEvent, operationFailure } from './telemetry.mjs';
 import { mailActivity, mailRoute, mailRetry, mailValue, writeMail } from './company-mail.mjs';
 
 const key=(at,id)=>String(at).padStart(13,'0')+'#'+id;
@@ -71,7 +72,7 @@ export async function recordMailReceipt({records,id,provider,status,from,to,at=D
   });
 }
 
-async function finishAttempt(records,id,kind,now,diagnostic) {
+async function finishAttempt(records,id,kind,now,diagnostic,reason=kind,httpStatus) {
   return mailRetry(async()=>{
     const m=await records.get('mail-messages',id);
     if(m?.status!=='sending') return true;
@@ -85,27 +86,35 @@ async function finishAttempt(records,id,kind,now,diagnostic) {
       const due=now()+60_000*(2**(m.attempts-1));
       changes.push(writeMail('mail-outbox',key(due,id),{id,attempts:m.attempts,at:due}));
     }
-    if(await records.transact(changes)) return true;
+    if(await records.transact(changes)) {
+      operationFailure('mail.dispatch',{agentId:m.sender,messageId:m.id,threadId:m.threadId,attempt:m.attempts,status,reason,httpStatus});
+      return true;
+    }
   });
 }
 
 export async function dispatchCompanyMail({records,store,domain,transport,now=Date.now,claimRecordsFor}) {
   const {items:[stale]}=await records.list('mail-attempts',{limit:1});
-  if(stale && stale.deadline<=now()) await finishAttempt(records,stale.id,'uncertain',now);
+  if(stale && stale.deadline<=now()) await finishAttempt(records,stale.id,'uncertain',now,undefined,'stale_attempt');
   const {items:[q]}=await records.list('mail-outbox',{limit:1});
   if(!q || q.at>now()) return false;
   const m=await records.get('mail-messages',q.id);
   if(!m||m.status!=='queued') {await records.transact([drop(q)]);return true;}
+  const ids={agentId:m.sender,messageId:m.id,threadId:m.threadId};
   const person=await store.employee(m.sender);
   if(!person||person.desiredState==='fired') {
-    await records.transact([drop(q),rowFor(m,{status:'failed'}),...mailActivity('mail.status',m,'mail-sender',m.sender,'failed')]);
+    if(await records.transact([drop(q),rowFor(m,{status:'failed'}),...mailActivity('mail.status',m,'mail-sender',m.sender,'failed')]))
+      operationFailure('mail.dispatch',{...ids,status:'failed',reason:'sender_unavailable'});
     return true;
   }
   if(person.desiredState!=='active') {
     const at=now()+60000;
     await records.transact([drop(q),writeMail('mail-outbox',key(at,m.id),{...mailValue(q),at})]);return true;
   }
-  if(transport.isReady && !await transport.isReady()) return false;
+  if(transport.isReady && !await transport.isReady()) {
+    operationEvent('mail.dispatch',{...ids,outcome:'blocked',status:'queued',reason:'sender_unready'});
+    return false;
+  }
   // A reassigned office alias must never send on behalf of its previous holder.
   const directory=await store.listEmployees();
   const from=mailRoute(m.from,domain,directory)?.id===person.id ? m.from : person.handle+'@'+domain;
@@ -116,7 +125,11 @@ export async function dispatchCompanyMail({records,store,domain,transport,now=Da
   try { acquired=await guarded.transact([drop(q),writeMail(m.pk,m.sk,claimed,m.version),
     writeMail('mail-attempts',attemptKey,{id:m.id,deadline}),
     ...mailActivity('mail.dispatched',claimed,'mail-sender',m.sender,'sending')]); }
-  catch(error){if(error.code==='FOUNDATION_GUARD_DENIED') return false;throw error;}
+  catch(error){
+    if(error.code!=='FOUNDATION_GUARD_DENIED') throw error;
+    operationEvent('mail.dispatch',{...ids,outcome:'blocked',status:'queued',reason:'denied'});
+    return false;
+  }
   if(!acquired) return true;
   let result;
   try { result=await transport.send(claimed); }
@@ -125,9 +138,15 @@ export async function dispatchCompanyMail({records,store,domain,transport,now=Da
     // can follow provider acceptance; keep the intent for tagged event reconciliation.
     const diagnostic=deliveryError(error,claimed);
     const reason=throttleErrors.has(diagnostic.code)?'throttled':rejectionErrors.has(diagnostic.code)?'failed':'uncertain';
-    await finishAttempt(records,m.id,reason,now,diagnostic);return true;
+    await finishAttempt(records,m.id,reason,now,diagnostic,reason==='failed'?'provider_rejected':reason,error?.$metadata?.httpStatusCode);
+    return true;
   }
-  if(!providerId(result?.providerId)) {await finishAttempt(records,m.id,'uncertain',now);return true;}
-  await recordMailReceipt({records,id:m.id,from,to:m.to,provider:result.providerId,status:'sent',at:now()});
+  if(!providerId(result?.providerId)) {
+    await finishAttempt(records,m.id,'uncertain',now,undefined,'invalid_result');
+    return true;
+  }
+  const recorded=await recordMailReceipt({records,id:m.id,from,to:m.to,provider:result.providerId,status:'sent',at:now()});
+  if(recorded) operationEvent('mail.dispatch',{...ids,attempt:claimed.attempts,outcome:'success',status:'sent'});
+  else operationFailure('mail.dispatch',{...ids,attempt:claimed.attempts,status:'uncertain',reason:'conflict'});
   return true;
 }

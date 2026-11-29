@@ -38,7 +38,7 @@ function sameBinding(row, binding) {
 }
 function validTime(value) { return Number.isSafeInteger(value) && value >= 0 && value <= 8640000000000000; }
 
-export function createEmployeeStore({ ddb, tableName, get, query, write, insert, put, remove, update, optimistic, now, getMemories, getHistory }) {
+export function createEmployeeStore({ ddb, tableName, get, query, write, insert, put, remove, update, optimistic, now, getMemories, getHistory, standaloneSeedChecks }) {
   const check = (Key, condition, values) => ({ ConditionCheck: { TableName: tableName, Key,
     ConditionExpression: condition, ExpressionAttributeValues: values } });
   function gateChecks(enabled = process.env.PEROTTINO_COMPANY_GATE === '1', companyVersion) {
@@ -77,13 +77,33 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
     return { goal, actions: [insert({ ...goalKey(agentId, id), ...goal, attempts: 0 }), insert({ ...dueKey(agentId, goal), goalId: id }), insert({ ...recentKey(agentId, goal), goalId:id })] };
   }
 
-  async function ensureCEO() {
+  async function ensureCEO({bootstrapRequestId} = {}) {
     return optimistic(async () => {
       const e = await get(profile('ceo'));
-      if (e?.desiredState && await get(roster)) return employeeView(e);
+      const bootstrap=[];
+      if (bootstrapRequestId) {
+        const control={pk:'FACTORY#CONTROL',sk:'COMPANY'};
+        const retired={pk:control.pk,sk:'WORKFORCE_RETIRED'};
+        const [company,tombstone]=await Promise.all([get(control),get(retired)]);
+        if (company?.bootstrapRequestId!==bootstrapRequestId || !company.enabled || company.suspended || tombstone) return employeeView(e);
+        bootstrap.push({ConditionCheck:{TableName:tableName,Key:retired,ConditionExpression:'attribute_not_exists(pk)'}},
+          update(control,{UpdateExpression:'REMOVE bootstrapRequestId',
+            ConditionExpression:'bootstrapRequestId=:id AND #enabled=:yes AND #suspended=:no',
+            ExpressionAttributeNames:{'#enabled':'enabled','#suspended':'suspended'},
+            ExpressionAttributeValues:{':id':bootstrapRequestId,':yes':true,':no':false}}));
+      }
+      if (e?.desiredState && await get(roster)) {
+        if (!bootstrap.length || await write(bootstrap)) return employeeView(e);
+        return;
+      }
+      if (!bootstrapRequestId) {
+        const checks=await standaloneSeedChecks();
+        if (!checks) return employeeView(e);
+        bootstrap.push(...checks);
+      }
       const base = { id: 'ceo', name: 'Mara', handle: 'mara', role: 'CEO', managerId: null, canHire: true,
         desiredState: 'active', generation: 1, ...(e ?? {}) };
-      const saved = await write([e?.desiredState ? check(profile('ceo'), 'desiredState=:s', { ':s':e.desiredState }) : e ? put(base, { ConditionExpression: 'attribute_not_exists(desiredState)' }) : insert({ ...profile('ceo'), ...base }),
+      const saved = await write([...bootstrap,e?.desiredState ? check(profile('ceo'), 'desiredState=:s', { ':s':e.desiredState }) : e ? put(base, { ConditionExpression: 'attribute_not_exists(desiredState)' }) : insert({ ...profile('ceo'), ...base }),
         update(meta('ceo'), { UpdateExpression: 'SET lastSequence=if_not_exists(lastSequence,:z), memoryRevision=if_not_exists(memoryRevision,:z)', ExpressionAttributeValues: { ':z': 0 } }),
         update(roster, { UpdateExpression: 'SET headcount=if_not_exists(headcount,:n)', ExpressionAttributeValues: { ':n': base.desiredState === 'fired' ? 0 : 1 } }),
         update(givenName('Mara'), { UpdateExpression: 'SET employeeId=:id', ConditionExpression: 'attribute_not_exists(employeeId) OR employeeId=:id', ExpressionAttributeValues: { ':id': 'ceo' } }),

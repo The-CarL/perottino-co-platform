@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { handler } from '../src/delivery-executor.mjs';
 import { createDeployments, createDockerExecutor, expirePreviews, serveDelivery, startLocalDelivery } from '../src/company-deployments.mjs';
+import { stableId } from '../src/project-source.mjs';
 
 const projectId='p-'+'1'.repeat(32), taskId='task-1', commitSha='a'.repeat(40);
 const input={projectId,taskId,commitSha,requestId:'req'};
@@ -48,18 +49,13 @@ function fixture(policy={},opts={}) {
     execute:async i=>{builds.count++;return handler(i);},...opts});
   return {records,time,builds,service};
 }
-test('immutable build evidence, preview expiry, budget replay, production authority and rollback',async t=>{
-  const actions=[];
-  const governance={async execute(actor,op,input){
-    actions.push({actor,op,input}); return {reservation:{id:'hold'}};
-  }};
-  const {records,time,builds,service}=fixture({},{governance});
+test('immutable build evidence, preview expiry, production authority and rollback',async t=>{
+  const {records,time,builds,service}=fixture();
   t.after(()=>records.close());
   await assert.rejects(()=>service.build('unrelated',input),{status:403});
   const first=await service.build('engineer',input);
   assert.equal(first.status,'passed');assert.equal((await service.build('engineer',input)).buildId,first.buildId);
-  assert.equal(builds.count,1);assert.equal(actions.filter(a=>a.op==='budget.reserve').length,1);
-  assert.equal(actions.filter(a=>a.op==='budget.settle').length,1);
+  assert.equal(builds.count,1);
   const publish={requestId:'pub',projectId,buildId:first.buildId};
   const preview=await service.preview('engineer',{...publish,ttlHours:2});
   assert.deepEqual(await service.preview('engineer',{...publish,ttlHours:2}),preview);
@@ -138,14 +134,9 @@ test('owner can remove exactly the reviewed live build; stale requests cannot de
   assert.equal((await serveDelivery(records,{path:new URL(preview.url).pathname},()=>time.value)).statusCode,404);
 });
 
-test('unknown executor response uses a new budget charge and quota for each retry after the prior run times out',async t=>{
-  const attempts=new Set(),settled=new Set();
-  const governance={async execute(actor,op,input) {
-    if(op==='budget.reserve') attempts.add(input.requestId);
-    if(op==='budget.settle') settled.add(input.requestId);
-    return {reservation:{id:'hold'}};
-  }};
-  const {records,time,service}=fixture({dailyBuilds:2},{governance,execute:async()=>{throw Error('test transport');}});
+test('unknown executor response consumes another quota slot on retry after the lease expires',async t=>{
+  let dispatches=0;
+  const {records,time,service}=fixture({dailyBuilds:2},{execute:async()=>{dispatches++;throw Error('test transport');}});
   t.after(()=>records.close());
   await assert.rejects(()=>service.build('engineer',input),/test transport/);
   assert.equal((await service.build('engineer',input)).status,'testing');
@@ -153,7 +144,22 @@ test('unknown executor response uses a new budget charge and quota for each retr
   await assert.rejects(()=>service.build('engineer',input),/test transport/);
   time.value+=30_000;
   await assert.rejects(()=>service.build('engineer',input),{status:429});
-  assert.equal(attempts.size,2); assert.equal(settled.size,2);
+  assert.equal(dispatches,2);
+});
+
+test('an interrupted pre-dispatch build from an earlier release uses its existing quota slot',async t=>{
+  const {records,service,time,builds}=fixture({dailyBuilds:1});
+  t.after(()=>records.close());
+  const buildId=stableId('b','static-site-v1',projectId,taskId,commitSha), pk='DEPLOY#'+projectId;
+  const day=new Date(time.value).toISOString().slice(0,10);
+  await records.transact([
+    {pk,sk:buildId,expect:null,value:{projectId,taskId,commitSha,buildId,actor:'engineer',attempt:'legacy-attempt',lease:'expired',status:'testing',dispatched:false,leaseUntil:0}},
+    {pk,sk:'quota',expect:null,value:{count:1}},
+    {pk:'DELIVERY#QUOTA',sk:'daily',expect:null,value:{day,count:1}},
+  ]);
+  assert.equal((await service.build('engineer',input)).status,'passed');
+  assert.equal(builds.count,1);
+  await assert.rejects(()=>service.build('engineer',{...input,commitSha:'f'.repeat(40)}),{status:429});
 });
 
 test('Chromium loads public ES modules and runs the app in an opaque browser origin',

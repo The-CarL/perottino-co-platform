@@ -1,3 +1,4 @@
+import { paymentDecisionInput } from './payment-request-input.mjs';
 import { eventRows } from './company-events.mjs';
 
 const maxSteps = 6;
@@ -39,7 +40,9 @@ export function makeCompanyJournal({ records, now = Date.now }) {
           if (entry.steps[index]) return { entry };
           if (index !== entry.steps.length || (index > 0 && !Object.hasOwn(entry.steps[index - 1], 'result'))) throw bad('Step is not ready.', 409);
           if (!input.decision || typeof input.decision.op !== 'string' || Buffer.byteLength(JSON.stringify(input.decision)) > 20_000) throw bad('Invalid decision.');
-          next.steps.push({ decision: input.decision });
+          const {op:action,input:details}=input.decision;
+          const decision=action.startsWith('payment.') ? {op:action,input:paymentDecisionInput(action,details)} : input.decision;
+          next.steps.push({ decision });
         } else if (op === 'journal.confirm') {
           if (!entry.steps[index]) throw bad('Step has not been staged.', 409);
           if (Object.hasOwn(entry.steps[index], 'result')) return { entry };

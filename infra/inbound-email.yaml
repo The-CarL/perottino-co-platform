@@ -136,6 +136,9 @@ Resources:
       MemorySize: 512
       Environment:
         Variables:
+          PEROTTINO_TELEMETRY: logs
+          PEROTTINO_SERVICE: mail-in
+          PEROTTINO_SCOPE: !Ref ProjectScope
           PEROTTINO_STATE_TABLE: !Ref StateTableName
           PEROTTINO_MAIL_DOMAIN: !Ref MailDomain
           PEROTTINO_MAIL_TOPIC_ARN: !Ref Topic
@@ -282,6 +285,9 @@ Resources:
       MemorySize: 512
       Environment:
         Variables:
+          PEROTTINO_TELEMETRY: logs
+          PEROTTINO_SERVICE: mail-out
+          PEROTTINO_SCOPE: !Ref ProjectScope
           PEROTTINO_STATE_TABLE: !Ref StateTableName
           PEROTTINO_MAIL_DOMAIN: !Ref MailDomain
           PEROTTINO_MAIL_CONFIGURATION_SET: !Ref ConfigurationSet

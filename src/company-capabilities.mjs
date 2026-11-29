@@ -3,6 +3,8 @@ import {shaFormat} from './project-source.mjs';
 // Trusted runtime supplies actor, work IDs, lease and idempotency keys. Decisions
 // describe business inputs only; no decision can call a generic broker command.
 export const capabilityFields = {
+  'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
+  'cost.report':{start:'?string',end:'?string'},
   'task.resume':{taskId:'string',clarification:'?string'},
   'messages.receipts':{peerId:'?string',conversationId:'?string',messageId:'?string',expectedText:'?string',beforeSeq:'?integer'},
   'files.list':{prefix:'?string',after:'?string'}, 'files.read':{path:'string',version:'?integer'},
@@ -17,9 +19,8 @@ export const capabilityFields = {
   'mail.send':{to:'string',subject:'string',text:'string'},
   'mail.reply':{threadId:'string',messageId:'string',text:'string'}, 'mail.list':{}, 'mail.get':{threadId:'string'},
   'promotion.list':{after:'?string'}, 'governance.get':{employeeId:'?string'}, 'promotion.propose':{employeeId:'string',evidenceTaskIds:'array',
-    firstHireCase:'string',projectId:'string',roles:'array',maxDirectReports:'integer',maxAllocationCents:'integer'},
+    firstHireCase:'string',projectId:'string',roles:'array',maxDirectReports:'integer'},
   'promotion.approve':{proposalId:'string'}, 'grant.revoke':{employeeId:'string'},
-  'budget.allocate':{employeeId:'string',amountCents:'integer'},
   'project.create':{name:'string'}, 'project.list':{goalId:'?string'}, 'project.get':{projectId:'string'},
   'project.history':{projectId:'string',after:'?string'}, 'project.attach':{projectId:'string',goalId:'string'},
   'project.snapshot':{projectId:'string',taskId:'string',commitSha:'string',path:'?string',offset:'?integer'},
@@ -33,19 +34,20 @@ export const capabilityFields = {
   'delivery.release':{projectId:'string',buildId:'string'},'delivery.rollback':{projectId:'string'},
   'delivery.status':{projectId:'string',taskId:'string',commitSha:'string'},
 };
-const read = ['files.list','files.read','files.versions','soul.get','settings.effective','knowledge.list','search',
+const read = ['payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','knowledge.list','search',
   'governance.get','promotion.list','project.list','project.get','project.history','project.snapshot','project.review.status','delivery.status','infra.status'];
 const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.stop','browser.download','browser.screenshot'];
-const write = ['files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
+const write = ['payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
 
 export function capabilitiesFor(ctx) {
   if (ctx.kind === 'mail' && !ctx.trustedOwner || ctx.kind === 'message' && ctx.message.senderId !== 'owner' &&
       (!ctx.agent.managerId || ctx.message.senderId !== ctx.agent.managerId)) return [];
   const ops = [...read];
+  if (ctx.canReadAwsCosts===true) ops.push('cost.report');
   if (ctx.kind === 'task' || ctx.kind === 'review') ops.push('messages.receipts','project.review','project.merge');
   if (!['review','close'].includes(ctx.kind)) ops.push(...write);
   if (ctx.kind === 'task') ops.push('project.create','project.commit','delivery.build','delivery.preview','delivery.release','delivery.rollback','infra.provision');
-  if (['message','plan','mail','task'].includes(ctx.kind)) ops.push('project.attach','budget.allocate','task.resume');
+  if (['message','plan','mail','task'].includes(ctx.kind)) ops.push('project.attach','task.resume');
   if (ctx.agent.id === 'ceo' && ['message','plan','mail','task'].includes(ctx.kind)) ops.push('promotion.approve','grant.revoke');
   return ops;
 }
@@ -73,6 +75,10 @@ const firstCommitHelp = 'This project has no committed handoff. Submit the initi
 
 export async function useCapability(op,input,{ctx,unit,execute,call,browse,signal}) {
   if (!Object.hasOwn(capabilityFields,op)) throw new Error('Unknown employee capability.');
+  if (op === 'cost.report') {
+    const {report}=await execute(op,input);
+    return small({report:{...report,serviceCount:report.services.length,services:report.services.slice(0,12)}});
+  }
   if (op === 'search') {
     const url='https://html.duckduckgo.com/html/?q='+encodeURIComponent(input.query.slice(0,360));
     try {

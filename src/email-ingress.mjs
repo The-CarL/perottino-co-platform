@@ -1,3 +1,4 @@
+import { operationEvent, operationFailure } from './telemetry.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import PostalMime, { addressParser } from 'postal-mime';
 import { createCloudStore } from './cloud-store.mjs';
@@ -19,13 +20,15 @@ export function createEmailIngress({store,mail,domain,topicArn,readOwnerIdentity
   return async event=>{
     if(!Array.isArray(event?.Records)||!event.Records.length) throw new Error('Expected an SNS delivery.');
     let delivered=0,ignored=0;
+    const reasons=new Map();
+    function ignore(reason) { ignored++;reasons.set(reason,(reasons.get(reason)??0)+1); }
     for(const record of event.Records) {
       if(record.EventSource!=='aws:sns'||record.Sns?.TopicArn!==topicArn) throw new Error('Unexpected mail event source.');
-      if(record.Sns.Subject==='Amazon SES Setup Notification'){ignored++;continue;}
+      if(record.Sns.Subject==='Amazon SES Setup Notification'){ignore('setup_notice');continue;}
       const item=JSON.parse(record.Sns.Message),proof=item.receipt;
       if(item.notificationType!=='Received'||!Array.isArray(proof?.recipients)||!/^[-a-zA-Z0-9]{1,200}$/.test(item.mail?.messageId??''))
         throw new Error('Malformed receipt.');
-      if(proof.virusVerdict?.status!=='PASS'||proof.spamVerdict?.status!=='PASS'){ignored++;continue;}
+      if(proof.virusVerdict?.status!=='PASS'||proof.spamVerdict?.status!=='PASS'){ignore('mail_filtered');continue;}
       if(typeof item.content!=='string'||!item.content.length||item.content.length>Math.ceil(maxBytes/3)*4) throw new Error('Invalid mail content size.');
       const raw=Buffer.from(item.content,'base64');
       if(raw.length>maxBytes||raw.toString('base64')!==item.content) throw new Error('Invalid mail encoding.');
@@ -37,7 +40,7 @@ export function createEmailIngress({store,mail,domain,topicArn,readOwnerIdentity
       const singleFrom=mailboxes.length===1 && !mailboxes[0].group ? address(mailboxes[0].address) : null;
       const dmarc=proof.dmarcVerdict?.status==='PASS' && proof.dkimVerdict?.status==='PASS';
       const from=(dmarc && singleFrom)||envelope;
-      if(!from){ignored++;continue;}
+      if(!from){ignore('invalid_sender');continue;}
       const authenticatedSender=dmarc && !!singleFrom || proof.spfVerdict?.status==='PASS'&&envelope===singleFrom;
       const auto=header(mime,'auto-submitted').some(h=>h.value.trim().toLowerCase()!=='no')||
         header(mime,'x-auto-response-suppress').length>0 || header(mime,'list-id').length>0 ||
@@ -62,7 +65,7 @@ export function createEmailIngress({store,mail,domain,topicArn,readOwnerIdentity
       // retry after a promotion or hire must not deliver old correspondence to a new holder.
       const snapshot=[...recipients].map(([employeeId,route])=>({employeeId,...route}));
       const routes=mail.routesForReceipt ? await mail.routesForReceipt(item.mail.messageId,snapshot) : snapshot;
-      if(!routes.length){ignored++;continue;}
+      if(!routes.length){ignore('unknown_recipient');continue;}
       const refs=[...new Set([...header(mime,'references'),...header(mime,'in-reply-to')]
         .flatMap(h=>h.value.match(/<[^<>\s]{1,252}>/g)??[]).filter(v=>rfcId(v)&&!/owner-[a-z2-7]{52}/i.test(v)))].slice(-10);
       const messageId=header(mime,'message-id').length===1 && !/owner-[a-z2-7]{52}/i.test(mime.messageId??'') ? rfcId(mime.messageId) : null;
@@ -72,18 +75,21 @@ export function createEmailIngress({store,mail,domain,topicArn,readOwnerIdentity
         // Suppress leaked capability aliases even when a client quotes the delivery address in the body.
         const scrub=s=>s.replace(/owner-[a-z2-7]{52}(?:@[-.a-z0-9]+)?/gi,'[private owner address]');
         try {
-          await mail.receive({employeeId:rcpt.employeeId,to:rcpt.to,from,subject:scrub(subject),text:scrub(text),providerId:item.mail.messageId,
+          const receipt=await mail.receive({employeeId:rcpt.employeeId,to:rcpt.to,from,subject:scrub(subject),text:scrub(text),providerId:item.mail.messageId,
             rfcMessageId:messageId,references:refs,trustedOwner:rcpt.trustedOwner,canReply:!auto,allowThreading:Boolean(authenticatedSender),
             notify:!auto && Boolean(authenticatedSender)});
+          operationEvent('mail.ingress',{agentId:rcpt.employeeId,messageId:receipt?.messageId,threadId:receipt?.threadId,
+            outcome:'success',status:'received'});
           delivered++;
-        } catch(error){if(error.status!==410)throw error;ignored++;}
+        } catch(error){if(error.status!==410)throw error;ignore('unknown_recipient');}
       }
     }
+    for(const [reason,ignoredCount] of reasons) operationEvent('mail.ingress',{outcome:'ignored',reason,ignoredCount});
     return {delivered,ignored};
   };
 }
 let receive;
-export async function handler(event) {
+async function receiveEvent(event) {
   if(!receive) {
     const {PEROTTINO_STATE_TABLE:tableName,PEROTTINO_MAIL_DOMAIN:domain,PEROTTINO_MAIL_TOPIC_ARN:topicArn,
       PEROTTINO_MAIL_OWNER_SECRET_ARN:ownerArn}=process.env;
@@ -98,4 +104,13 @@ export async function handler(event) {
     receive=createEmailIngress({store,mail,domain,topicArn,readOwnerIdentity});
   }
   return receive(event);
+}
+
+export async function handler(event) {
+  try { return await receiveEvent(event); }
+  catch(error) {
+    operationFailure('mail.ingress',{reason:'failed',httpStatus:error?.status ?? error?.$metadata?.httpStatusCode});
+    // Malformed SNS JSON and provider exceptions can quote private mail in their message.
+    throw new Error('Inbound mail processing failed.');
+  }
 }

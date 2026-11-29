@@ -10,8 +10,12 @@ test('hosted static delivery has its own public reader origin and a private exec
   const out=mkdtempSync(join(tmpdir(),'delivery-iac-'));t.after(()=>rmSync(out,{recursive:true,force:true}));
   const template=synthHosted(example('example-hosted.json'),example('example-provenance.json'),out).template;
   const r=template.Resources;
-  assert.equal(r.DeliveryExecutor.Properties.ImageConfig.Command[0],'src/delivery-executor.handler');
+  assert.equal(r.DeliveryExecutor.Properties.ImageConfig.Command[0],'src/build-lambda.handler');
   assert.equal(r.DeliveryExecutor.Properties.Timeout,6);
+  for(const [fn,service] of [[r.DeliveryExecutor,'build'],[r.GitFn,'git']]) {
+    assert.equal(fn.Properties.Environment.Variables.PEROTTINO_SERVICE,service);
+    assert.equal(fn.Properties.Environment.Variables.PEROTTINO_TELEMETRY,'logs');
+  }
   assert.deepEqual(r.DeliveryExecutorRole.Properties.Policies[0].PolicyDocument.Statement.map(s=>s.Action),
     [['logs:CreateLogStream','logs:PutLogEvents']]);
   assert.deepEqual(r.DeliveryExecutor.Properties.Role,{'Fn::GetAtt':['DeliveryExecutorRole','Arn']});

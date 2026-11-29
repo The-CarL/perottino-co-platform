@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, waitUntilTableExists } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { createCloudStore } from '../src/cloud-store.mjs';
 import { makeDynamoRecords } from '../src/foundation-records.mjs';
 import { createFactoryState } from '../src/factory-state.mjs';
@@ -64,9 +64,9 @@ async function fixture(t, foundations = false, overrides = {}) {
   const recordsFor = (binding,version) => makeDynamoRecords({client,tableName,conditions:binding ? store.foundationGuards(binding,version) : []});
   const factory = createEmployeeFactory({ state, store, ecs, config:{...config,...overrides}, now, ...(foundations && {recordsFor}), respond:async(_,result)=>responses.push(result),
     sleep:async ms=>{ clock.time+=ms; flags.afterSleep?.(); } });
-  const custom = async (RequestType, RequestId = randomUUID()) => {
+  const custom = async (RequestType, RequestId = randomUUID(), properties={}) => {
     await factory.handler({ RequestType,RequestId,StackId:stackId,LogicalResourceId:'Residents',
-      ResourceProperties:{ TaskDefinitionArn:config.taskDefinitionArn } });
+      ResourceProperties:{ TaskDefinitionArn:config.taskDefinitionArn,...properties } });
     return responses.at(-1);
   };
   const stopped = task => {
@@ -128,6 +128,56 @@ test('a fired employee retains its compute seat until its exact ECS task stops',
     await f.factory.handler(scheduled);
     assert.ok((await f.store.employee(second.employee.id)).taskArn);
     assert.equal(f.launches.length,3);
+  });
+
+test('CEO bootstrap retries a first creation and cannot repopulate an established empty workforce',
+  {skip:!endpoint},async t=>{
+    const f=await fixture(t),initialId=randomUUID(),original=f.store.ensureCEO;
+    // Simulate an interrupted initial callback after company ownership was recorded.
+    f.store.ensureCEO=async()=>{throw new Error('interrupted');};
+    assert.equal((await f.custom('Create',initialId)).Status,'FAILED');
+    assert.equal((await f.state.company()).bootstrapRequestId,initialId);
+    f.store.ensureCEO=original;
+    assert.equal((await f.custom('Create',initialId)).Status,'SUCCESS');
+    assert.equal((await f.state.company()).bootstrapRequestId,undefined);
+    const ceo=await f.store.employee('ceo');
+    assert.equal(ceo.id,'ceo');
+    assert.equal((await f.custom('Create',initialId)).Status,'SUCCESS');
+    assert.equal(f.launches.length,1);
+
+    assert.equal((await f.factory.owner({operation:'pause-company',requestId:'pause-before-removal'})).suspended,true);
+    await f.stopped(f.tasks.get(ceo.taskArn));
+    // Simulate a completed operator reset on the legacy table, before tombstones
+    // were available. Its retained deployment and receipt still fence the roster.
+    for(const Key of [{pk:'DIRECTORY',sk:'AGENT#ceo'},{pk:'FACTORY#ROSTER',sk:'COUNT'}])
+      await f.client.send(new DeleteCommand({TableName:f.tableName,Key}));
+    assert.equal((await f.custom('Update',randomUUID(),{BootstrapCEO:'true'})).Status,'SUCCESS');
+    assert.equal((await f.factory.owner({operation:'resume-company',requestId:'resume-empty'})).suspended,false);
+    for(const [type,id] of [['Update',randomUUID()],['Create',initialId],['Create',randomUUID()]])
+      assert.equal((await f.custom(type,id,{BootstrapCEO:'true'})).Status,'SUCCESS');
+    await f.factory.handler(scheduled);
+    assert.deepEqual(await f.store.listEmployees(),[]);
+    assert.equal(f.launches.length,1);
+    const legacy=createCloudStore({client:f.client,tableName:f.tableName,resident:false});
+    assert.deepEqual(await legacy.directory(),[]);
+    assert.equal(await legacy.ensureCEO(),null);
+    assert.deepEqual(await f.store.listEmployees(),[]);
+  });
+
+test('an empty installation and a retained workforce retirement both prevent automatic CEO recruitment',
+  {skip:!endpoint},async t=>{
+    const empty=await fixture(t),id=randomUUID();
+    assert.equal((await empty.custom('Create',id,{BootstrapCEO:'false'})).Status,'SUCCESS');
+    assert.equal((await empty.custom('Update',randomUUID(),{BootstrapCEO:'true'})).Status,'SUCCESS');
+    await empty.custom('Create',id,{BootstrapCEO:'true'});
+    await empty.factory.handler(scheduled);
+    assert.deepEqual(await empty.store.listEmployees(),[]);assert.equal(empty.launches.length,0);
+
+    const retired=await fixture(t);
+    await retired.client.send(new PutCommand({TableName:retired.tableName,Item:{pk:'FACTORY#CONTROL',sk:'WORKFORCE_RETIRED'}}));
+    assert.equal((await retired.custom('Create')).Status,'SUCCESS');
+    assert.equal((await retired.state.company()).bootstrapRequestId,undefined);
+    assert.deepEqual(await retired.store.listEmployees(),[]);assert.equal(retired.launches.length,0);
   });
 
 test('stack shutdown waits for confirmed stops and rejects old creation events after deletion',
@@ -224,9 +274,9 @@ test('a 100-person roster defers excess Fargate residents and preserves their wo
     for(let i=0;i<2;i++)await f.factory.handler(scheduled);
     assert.equal(f.launches.length,3);
     const denied=await f.factory.manager({operation:'company',callerId:waiter.id,generation:1,taskArn:'unbound',
-      capability:'unbound',requestId:randomUUID(),command:{op:'budget.model.begin',input:{}}});
+      capability:'unbound',requestId:randomUUID(),command:{op:'settings.effective',input:{}}});
     assert.equal(denied.code,'MANAGER_DENIED');
-    assert.equal((await owner('governance.get',{employeeId:waiter.id})).budget.spentCents,0);
+    assert.equal((await owner('governance.get',{employeeId:waiter.id})).grant,null);
 
     const incumbent=roster.find(person=>person.id!=='ceo'&&person.id!==waiter.id);
     const oldTask=f.tasks.get((await f.store.employee(incumbent.id)).taskArn);

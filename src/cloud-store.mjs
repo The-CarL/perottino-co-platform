@@ -83,13 +83,22 @@ export function createCloudStore({ tableName = process.env.PEROTTINO_STATE_TABLE
     return recent ? items.slice(0, recent).reverse() : items;
   }
 
+  // Standalone stores historically seed their first CEO on first use. A retained
+  // factory-owned table must remain empty even if opened by a standalone client.
+  async function standaloneSeedChecks() {
+    const keys=['COMPANY','WORKFORCE_RETIRED'].map(sk=>({pk:'FACTORY#CONTROL',sk}));
+    if ((await Promise.all(keys.map(get))).some(Boolean)) return null;
+    return keys.map(Key=>({ConditionCheck:{TableName:tableName,Key,ConditionExpression:'attribute_not_exists(pk)'}}));
+  }
   let ready;
   function initialize() {
     if (resident) return; // The factory owns directory provisioning in the hosted resident deployment.
     ready ??= optimistic(async () => {
       const id = { pk: 'DIRECTORY', sk: agentPk(ceo.id) };
       if (await get(id)) return true;
-      return await write([insert({ ...id, ...ceo }), insert({ ...metaKey(agentPk(ceo.id)), lastSequence: 0, memoryRevision: 0 })]) || undefined;
+      const checks=await standaloneSeedChecks();
+      if (!checks) return true;
+      return await write([...checks,insert({ ...id, ...ceo }), insert({ ...metaKey(agentPk(ceo.id)), lastSequence: 0, memoryRevision: 0 })]) || undefined;
     }).catch(error => { ready = undefined; throw error; });
     return ready;
   }
@@ -159,7 +168,7 @@ export function createCloudStore({ tableName = process.env.PEROTTINO_STATE_TABLE
     const rows = await query(agentPk(id), 'TURN#', { recent:16 });
     return rows.filter(turn => turn.author !== 'external').flatMap(transcript).slice(-16);
   }
-  const people = createEmployeeStore({ ddb, tableName, get, query, write, insert, put, remove, update, optimistic, now, getMemories, getHistory });
+  const people = createEmployeeStore({ ddb, tableName, get, query, write, insert, put, remove, update, optimistic, now, getMemories, getHistory, standaloneSeedChecks });
   async function enqueue(agentId, text, requestId, source = {}) {
       if (!await getAgent(agentId)) throw new Error('Unknown agent.');
       const pk = agentPk(agentId);

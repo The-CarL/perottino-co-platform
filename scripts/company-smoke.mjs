@@ -6,11 +6,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createConversations } from '../src/conversations.mjs';
+import { createPayments } from '../src/company-payments.mjs';
 import { createWork } from '../src/company-work.mjs';
 import { createStore } from '../src/store.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright-core';
+import { checkCostReport } from './cost-report-smoke.mjs';
 import { checkPortalFileLinks } from './portal-links-smoke.mjs';
 import {
   checkOwnerTools,
@@ -153,6 +155,9 @@ export async function runCompanySmoke() {
 
     await page.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor();
     await page.getByText('No tasks need review or intervention.').waitFor();
+    await nav(page, 'settings');
+    await page.getByRole('button', { name: 'Payment methods', exact: true }).click();
+    await page.getByText('No employees have requested a payment method.', { exact: true }).waitFor();
     // Change pages while the previous request is still in flight.
     let releaseActivity;
     const activityGate = new Promise((resolve) => { releaseActivity = resolve; });
@@ -196,7 +201,15 @@ export async function runCompanySmoke() {
     const engineer = employees.find((a) => a.role.toLowerCase() === 'engineer');
     assert(engineer && engineer.managerId === 'ceo', 'CEO hire should be a distinct direct report');
 
+    // The request crosses the same employee domain boundary used by the company broker.
+    const paymentRecords = makeSqliteRecords({ filename: join(dataDir, 'company.sqlite') });
+    try {
+      await createPayments({records:paymentRecords}).execute(engineer.id, 'payment.request', {
+        reason:'A provider subscription for the project audit.',requestId:'smoke-method',
+      });
+    } finally { paymentRecords.close(); }
     await checkOwnerTools({ page, nav, employeeId: engineer.id });
+    await checkCostReport(page);
     await checkPortalFileLinks({ page, nav, api: authenticatedApi, employeeId: engineer.id });
     // Seed an employee-to-employee exchange through the real domain boundary.
     // The public owner API intentionally cannot impersonate either employee.
@@ -404,7 +417,7 @@ export async function runCompanySmoke() {
     assert.deepEqual(second.errors, []);
     await second.context.close();
     console.log(
-      'Company portal smoke passed for desktop, mobile, restart recovery, reviewed work, private chat and mail, protected file versions, model configuration, budgeted promotion, Git handoffs and browser takeover.',
+      'Company portal smoke passed for desktop, mobile, restart recovery, reviewed work, private chat and mail, protected file versions, model configuration, hiring policy and promotion, payment-method enrollment and revocation, Git handoffs and browser takeover.',
       process.env.PEROTTINO_UI_DELIVERY === '1'
         ? 'Docker build, preview, release, withdrawal and temporary sandbox queue passed.'
         : '',

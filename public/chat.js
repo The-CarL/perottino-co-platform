@@ -474,8 +474,14 @@ async function activityPage(token) {
       more.disabled = false;
     }
   }
-  content.replaceChildren(panel('Company events', rows), el('div', { class: 'page-more' }, more));
-  await load();
+  const destinations = el('div', { class: 'actions' });
+  content.replaceChildren(panel('Company events', rows, destinations), el('div', { class: 'page-more' }, more));
+  await Promise.all([load(), api('telemetry.links').then(({ links }) => {
+    if (!links || token !== revision) return;
+    for (const [key, name] of [['logs', 'CloudWatch logs'], ['dashboard', 'Operations dashboard'], ['ecs', 'ECS tasks']]) {
+      destinations.append(el('a', { href: links[key], target: '_blank', rel: 'noopener noreferrer' }, name));
+    }
+  })]);
 }
 function goalForm() {
   form(
@@ -806,7 +812,7 @@ function profile(a) {
     btn('SOUL.md', () => showSoul(a.id)),
     btn('Employee memory', () => knowledgeDialog(a.id)),
     btn('Effective settings', () => effectiveSettingsDialog(a.id)),
-    btn('Authority and budget', () => employeeAuthority(a.id)),
+    btn('Hiring authority', () => employeeAuthority(a.id)),
   );
   showDialog(
     a.name,

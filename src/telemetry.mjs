@@ -8,10 +8,16 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { PutTraceSegmentsCommand, XRayClient } from '@aws-sdk/client-xray';
 
 const operations = new Set([
+  'git.head','git.handoff','git.review','git.merge','git.reject','build.execute','mail.ingress','mail.dispatch','mail.receipt',
   'company.command', 'company.admin_read', 'worker.work', 'worker.decision', 'work.process', 'work.failure',
   'model.decision', 'browser.read', 'tool.execute', 'factory.hire', 'factory.reconcile',
+  'resident.start', 'resident.heartbeat', 'resident.stop', 'deployment.probe',
 ]);
 const knownValues = new Set([
+  'commented','merged','passed','sent','delivered','bounced','complained','received','ignored','uncertain',
+  'invalid_request','invalid_source','invalid_public_files','invalid_module','build_failed','missing_tests','test_failed','time_limit','invalid_result',
+  'mail_filtered','invalid_sender','unknown_recipient','setup_notice',
+  'review_required','branch_blocked','sender_unready','sender_unavailable','provider_rejected','stale_attempt',
   'message', 'goal', 'task', 'review', 'owner', 'employee', 'system', 'ceo', 'factory', 'chat', 'inbox',
   'hire', 'fire', 'pause', 'resume', 'plan', 'create_goal', 'create_task', 'submit', 'progress', 'browse',
   'remember', 'recall', 'reply', 'wait', 'finish', 'work', 'blocked', 'create', 'send', 'assign', 'retry',
@@ -22,6 +28,7 @@ const knownValues = new Set([
   'navigate','download','screenshot','input','review','close','confirm','active','stopped','expired','granted','revoked',
   'browser_connect','browser_connect_denied','browser_connect_http','browser_connect_network','browser_connect_filesystem',
   'browser_connect_protocol','browser_context','browser_page_origin','browser_action_protocol','browser_action',
+  'idle', 'worked', 'busy', 'shutdown', 'binding', 'throttled', 'timeout', 'service_unavailable',
   'decision_format', 'decision_provider', 'store', 'store_retry', 'store_access', 'aborted', 'other',
   'empty_response', 'invalid_json', 'invalid_action', 'invalid_value', 'invalid_target', 'invalid_delay',
 ]);
@@ -36,24 +43,25 @@ const commandNames = new Set([
   'settings.effective','settings.get','settings.history','settings.update','settings.restore',
   'knowledge.list','knowledge.save','knowledge.forget','browser.list','browser.view','browser.start','browser.stop',
   'browser.takeover','browser.release','browser.profile.grant','browser.profile.revoke','browser.navigate','browser.input',
-  'browser.document','browser.usage','browser.read','browser.frame','browser.screenshot','browser.download','governance.get','policy.get','policy.set',
-  'promotion.list','promotion.propose','promotion.approve','grant.revoke','budget.get','budget.allocate','budget.reclaim',
-  'budget.model.begin','budget.model.finish','project.create','project.list','project.get','project.history',
+  'browser.document','browser.read','browser.frame','browser.screenshot','browser.download','governance.get','policy.get','policy.set',
+  'promotion.list','promotion.propose','promotion.approve','grant.revoke',
+  'project.create','project.list','project.get','project.history',
   'project.attach','project.commit','project.snapshot','project.review','project.merge','project.review.status','delivery.build','delivery.preview','delivery.status',
   'delivery.release','delivery.rollback','delivery.withdraw','delivery.expire','infra.list','infra.provision','infra.status','infra.remove',
+  'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup',
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',
   'deliveries.claim','deliveries.ack','deliveries.stage','deliveries.release','activity.list','admin.activity',
-  'memory.list', 'memory.remember', 'memory.update', 'memory.forget', 'worker.heartbeat',
+  'worker.poll', 'telemetry.links', 'cost.report', 'cost.access', 'cost.access.set', 'memory.list', 'memory.remember', 'memory.update', 'memory.forget', 'worker.heartbeat',
 ]);
 const idKeys = new Set(['work_id', 'agent_id', 'agentId', 'goalId', 'taskId', 'conversationId', 'messageId', 'commandId', 'workId']);
-const domainIds = {projectId:/^p-[a-f0-9]{32}$/,jobId:/^j-[a-f0-9]{32}$/,buildId:/^b-[a-f0-9]{32}$/,
+const domainIds = {commitSha:/^[a-f0-9]{40}$/,mergeSha:/^[a-f0-9]{40}$/,threadId:/^[a-f0-9]{64}$/,reviewId:/^r-[a-f0-9]{32}$/,ecsTaskId:/^[a-f0-9]{32}$/,projectId:/^p-[a-f0-9]{32}$/,jobId:/^j-[a-f0-9]{32}$/,buildId:/^b-[a-f0-9]{32}$/,
   resourceId:/^i-[a-f0-9]{32}$/,browserSessionId:/^bs-[a-f0-9]{32}$/,browserProfileId:/^bp-[a-f0-9]{32}$/};
 const enumKeys = new Set(['work_kind', 'workKind', 'action', 'reason', 'outcome', 'status']);
-const counts = new Set(['attempt', 'generation', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'reasoningOutputTokens']);
+const counts = new Set(['prNumber','testsPassed','ignoredCount','attempt', 'generation', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'reasoningOutputTokens']);
 const identifier = /^(?:ceo|owner|[0-9a-f]{24,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[acdegmtw]-[0-9a-f]{16,64})$/;
 const releasePattern = /^[0-9a-f]{40,64}$/;
 const scopePattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[a-z][a-z0-9-]{0,30}$/;
-const services = new Set(['resident', 'worker', 'api', 'factory', 'company', 'mail', 'local']);
+const services = new Set(['git','build','mail-in','mail-out','resident', 'worker', 'api', 'factory', 'company', 'mail', 'local']);
 const propagator = new W3CTraceContextPropagator();
 
 function safeAttributes(attributes) {
@@ -64,6 +72,7 @@ function safeAttributes(attributes) {
     else if (key === 'command' && commandNames.has(value)) safe.command = value;
     else if (enumKeys.has(key) && knownValues.has(value)) safe[key] = value;
     else if (counts.has(key) && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000) safe[key] = value;
+    else if (key === 'httpStatus' && Number.isInteger(value) && value >= 100 && value <= 599) safe.httpStatus = value;
     else if (key === 'model' && typeof value === 'string' && /^(?:us|global)\.openai\.gpt-[0-9]+(?:\.[0-9]+)?-(?:sol|astra|luna|terra)$/.test(value)) safe.model = value;
   }
   return safe;
@@ -119,9 +128,9 @@ export function createTelemetry({ mode = 'off', service = 'local', scope = '', r
   const name = services.has(service) ? service : 'local';
   const company = scopePattern.test(scope) ? scope : 'local';
   const version = releasePattern.test(release) ? release : undefined;
-  const enabled = ['aws', 'otlp', 'test'].includes(mode);
+  const enabled = ['aws', 'otlp', 'test', 'logs'].includes(mode);
   let provider;
-  if (enabled) {
+  if (enabled && mode !== 'logs') {
     const ids = new RandomIdGenerator();
     const resources = { 'service.name': name, 'perottino.scope': company, ...(version && { 'service.version': version }) };
     const exportWarning = () => write(JSON.stringify({ operation: 'telemetry.export_failed', service: name, scope: company }));
@@ -174,7 +183,11 @@ export function createTelemetry({ mode = 'off', service = 'local', scope = '', r
   }
   async function withSpan(operation, attributes, fn, options = {}) {
     if (!tracer || !operations.has(operation)) return fn();
-    const values = safeAttributes(attributes);
+    const enclosing = storage.getStore()?.attributes;
+    const values = safeAttributes({
+      agent_id: enclosing?.agent_id, work_id: enclosing?.work_id, taskId: enclosing?.taskId,
+      goalId: enclosing?.goalId, ecsTaskId: enclosing?.ecsTaskId, ...attributes,
+    });
     const parent = fromCarrier(options.parent) ?? storage.getStore()?.context ?? ROOT_CONTEXT;
     const links = (Array.isArray(options.links) ? options.links : []).slice(0, 4)
       .map(fromCarrier).filter(Boolean).map(ctx => ({ context: trace.getSpanContext(ctx) }));
@@ -183,7 +196,12 @@ export function createTelemetry({ mode = 'off', service = 'local', scope = '', r
     return storage.run({ span, context: trace.setSpan(parent, span), attributes: values, upstream: links[0]?.context }, async () => {
       let failed = false;
       try { return await fn(); }
-      catch (error) { failed = true; span.setStatus({ code: SpanStatusCode.ERROR }); throw error; }
+      catch (error) {
+        failed = true;
+        spanAttributes({ httpStatus:error?.status ?? error?.$metadata?.httpStatusCode });
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        throw error;
+      }
       finally {
         span.end();
         emit(operation, { ...values, outcome: failed ? 'error' : (values.outcome ?? 'success') }, Math.round(performance.now() - start), failed);
@@ -213,6 +231,6 @@ function telemetry() {
 export const withSpan = (...args) => telemetry().withSpan(...args);
 export const traceCarrier = () => telemetry().traceCarrier();
 export const spanAttributes = attributes => telemetry().spanAttributes(attributes);
-export const operationEvent = (name, attributes) => telemetry().operationEvent(name, attributes);
+export const operationEvent = (name, attributes, elapsedMs) => telemetry().operationEvent(name, attributes, elapsedMs);
 export const flushTelemetry = () => telemetry().flushTelemetry();
 export const operationFailure = (name, attributes, elapsedMs) => telemetry().operationFailure(name, attributes, elapsedMs);

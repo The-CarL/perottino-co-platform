@@ -9,17 +9,6 @@ const configFields = {
 };
 const currency = (cents) =>
   new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(cents / 100);
-function usdField(name, cents) {
-  return textControl(name, (cents / 100).toFixed(2), { type: 'number', min: 0, step: '0.01' });
-}
-function centsOf(data, name) {
-  const value = String(data.get(name));
-  if (!/^\d+(?:\.\d{1,2})?$/.test(value)) throw Error('Enter a USD amount with at most two decimal places.');
-  const [integer, decimals = ''] = value.split('.');
-  const cents = Number(integer) * 100 + Number(decimals.padEnd(2, '0'));
-  if (!Number.isSafeInteger(cents)) throw Error('That USD amount is too large.');
-  return cents;
-}
 async function settingsPage(token) {
   const tab = routeOption('tab') || 'configuration';
   const tabs = el(
@@ -27,7 +16,9 @@ async function settingsPage(token) {
     { class: 'resource-tabs' },
     ...[
       ['configuration', 'Agent configuration'],
-      ['policy', 'Policy and budget'],
+      ['policy', 'Hiring policy'],
+      ['payments', 'Payment methods'],
+      ['costs', 'AWS costs'],
       ['promotions', 'Promotions'],
     ].map(([id, name]) =>
       btn(
@@ -41,6 +32,8 @@ async function settingsPage(token) {
   );
   const body = el('div', { class: 'stack' });
   content.replaceChildren(tabs, body);
+  if (tab === 'payments') return paymentsPage(body, token);
+  if (tab === 'costs') return companyCostsPage(body, token);
   if (tab === 'policy') return policyPage(body, token);
   if (tab === 'promotions') return promotionsPage(body, token);
   const scopes = [
@@ -245,10 +238,8 @@ async function policyPage(body, token) {
         'div',
         { class: 'resource-body' },
         facts([
-          ['Company budget', currency(policy.totalBudgetCents)],
           ['CEO promotion approval', policy.allowCeoPromotions ? 'Allowed' : 'Owner approval required'],
           ['Direct report limit', policy.maxDirectReports],
-          ['Allocation ceiling', currency(policy.maxAllocationCents)],
         ]),
         btn('Edit policy', () => editPolicy(policy), { class: 'primary' }),
       ),
@@ -256,7 +247,7 @@ async function policyPage(body, token) {
   );
   body.append(
     panel(
-      'Employee budgets and grants',
+      'Employee hiring grants',
       resourceList(roster, (a) => rowChoice(a.name, a.role, () => employeeAuthority(a.id)), 'No employees.'),
     ),
   );
@@ -267,19 +258,15 @@ function editPolicy(p) {
   form(
     'Company policy',
     [
-      field('Company budget (USD)', usdField('totalBudgetCents', p.totalBudgetCents)),
       field(
         'Maximum direct reports',
         textControl('maxDirectReports', p.maxDirectReports, { type: 'number', min: 1, step: '1' }),
       ),
-      field('Allocation ceiling (USD)', usdField('maxAllocationCents', p.maxAllocationCents)),
       el('label', {}, ceo, ' Allow the CEO to approve promotions within policy'),
     ],
     'Save policy',
     saveAndClose((data) =>
       change('policy.set', {
-        totalBudgetCents: centsOf(data, 'totalBudgetCents'),
-        maxAllocationCents: centsOf(data, 'maxAllocationCents'),
         maxDirectReports: Number(data.get('maxDirectReports')),
         allowCeoPromotions: data.has('allowCeoPromotions'),
       }),
@@ -287,32 +274,8 @@ function editPolicy(p) {
   );
 }
 async function employeeAuthority(employeeId) {
-  const { grant, budget } = await api('governance.get', { employeeId });
-  const employee = person(employeeId);
+  const { grant } = await api('governance.get', { employeeId });
   const controls = el('div', { class: 'actions' });
-  if (employee?.managerId)
-    controls.append(
-      btn('Allocate budget', () =>
-        form(
-          'Allocate budget',
-          [
-            sectionNote(
-              'Transfer existing funds from ' +
-                nameOf(employee.managerId) +
-                ' to ' +
-                nameOf(employeeId) +
-                '.',
-            ),
-            field('Amount (USD)', usdField('amount', 0)),
-          ],
-          'Allocate',
-          async (data) => {
-            await change('budget.allocate', { employeeId, amountCents: centsOf(data, 'amount') });
-            await employeeAuthority(employeeId);
-          },
-        ),
-      ),
-    );
   if (grant?.active)
     controls.append(
       btn(
@@ -349,16 +312,8 @@ async function employeeAuthority(employeeId) {
       ),
     );
   showDialog(
-    'Authority and budget',
+    'Hiring authority',
     sectionNote(nameOf(employeeId)),
-    el('h3', {}, 'Budget'),
-    facts([
-      ['Available', currency(budget.availableCents)],
-      ['Reserved', currency(budget.reservedCents)],
-      ['Spent', currency(budget.spentCents)],
-      ['Delegated', currency(budget.delegatedCents)],
-      ['Received', currency(budget.receivedCents)],
-    ]),
     el('h3', {}, 'Hiring grant'),
     grant
       ? facts([
@@ -366,8 +321,6 @@ async function employeeAuthority(employeeId) {
           ['Project', grant.projectId === '*' ? 'All projects' : grant.projectId],
           ['Permitted roles', grant.roles.includes('*') ? 'All roles' : grant.roles.join(', ')],
           ['Direct report limit', grant.maxDirectReports],
-          ['Allocation ceiling', currency(grant.maxAllocationCents)],
-          ['Already allocated', currency(grant.allocatedCents)],
         ])
       : sectionNote('Individual contributor. No hiring grant.'),
     controls,
@@ -432,7 +385,6 @@ async function promotionForm(employeeId) {
       field('Project ID', textControl('projectId', '')),
       field('Permitted roles, separated by commas', textControl('roles', '')),
       field('Direct report limit', textControl('reports', 1, { type: 'number', min: 1, step: '1' })),
-      field('Allocation ceiling (USD)', usdField('alloc', 0)),
     ],
     'Submit proposal',
     saveAndClose((data) =>
@@ -447,7 +399,6 @@ async function promotionForm(employeeId) {
           .map((s) => s.trim())
           .filter(Boolean),
         maxDirectReports: Number(data.get('reports')),
-        maxAllocationCents: centsOf(data, 'alloc'),
       }),
     ),
   );
@@ -463,7 +414,6 @@ function proposalDialog(p) {
       ['Project', p.projectId],
       ['Roles', p.roles.join(', ')],
       ['Direct report limit', p.maxDirectReports],
-      ['Allocation ceiling', currency(p.maxAllocationCents)],
       ['Approved by', p.approvedBy && nameOf(p.approvedBy)],
     ]),
     el('h3', {}, 'Completed work'),
@@ -492,4 +442,47 @@ function proposalDialog(p) {
         )
       : null,
   );
+}
+
+async function paymentsPage(body, token) {
+  const requests = await collect('payment.list', 'requests');
+  if (revision !== token) return;
+  requests.sort((a, b) => (a.status !== 'requested') - (b.status !== 'requested') || b.createdAt.localeCompare(a.createdAt));
+  body.append(panel('Payment method requests', resourceList(requests, request =>
+    rowChoice(nameOf(request.employeeId), request.reason, () => paymentDialog(request.id), status(request.status)),
+    'No employees have requested a payment method.')));
+}
+
+const enrollmentLabels = {
+  unavailable: 'Enrollment status unavailable', unprovisioned: 'Setup required', awaiting_value: 'Waiting for owner enrollment', enrolled: 'Enrolled', simulated: 'Simulated locally',
+};
+
+async function paymentDialog(paymentId) {
+  const {request, enrollment} = await api('payment.get', {paymentId});
+  const controls = el('div', {class:'actions'});
+  function decide(command, title, options = {}) {
+    controls.append(btn(title, () => form(title, [sectionNote(request.reason)], title, async () => {
+      const currentRevision = revision;
+      await change('payment.' + command, {paymentId});
+      if (revision !== currentRevision) return;
+      await render();
+      if (pageName() === 'settings' && routeOption('tab') === 'payments') await paymentDialog(paymentId);
+    }), options));
+  }
+  if (request.status === 'requested') {
+    decide('approve', 'Approve request', {class:'primary'});
+    decide('decline', 'Decline request');
+  } else if (request.status === 'approved') {
+    if (enrollment.state === 'unprovisioned') decide('setup', enrollment.provider === 'local' ? 'Simulate enrollment' : 'Create secret slot', {class:'primary'});
+    if (enrollment.consoleUrl) controls.append(el('a', {href:enrollment.consoleUrl,target:'_blank',rel:'noopener noreferrer'}, 'Open in Secrets Manager'));
+    if (enrollment.state !== 'unprovisioned') controls.append(btn('Refresh enrollment', () => paymentDialog(paymentId)));
+    decide('revoke', 'Revoke access', {class:'danger'});
+  }
+  showDialog('Payment method request', facts([
+    ['Requested by', nameOf(request.employeeId)], ['Business reason', request.reason],
+    ['Scope', request.projectId || 'Company'], ['Requested', date(request.createdAt)],
+    ['Decision', label(request.status)], ['Reference', request.id],
+    ...(enrollment ? [['Enrollment',enrollmentLabels[enrollment.state]], ...(enrollment.provider==='aws' ? [['Secret name',enrollment.name]] : [])] : []),
+  ]), enrollment?.state === 'awaiting_value' ? sectionNote('Store the payment provider token directly in Secrets Manager, then refresh enrollment.') : null,
+    enrollment?.state === 'simulated' ? sectionNote('This local enrollment uses a marker and carries no payment credentials.') : null, controls);
 }

@@ -1,3 +1,4 @@
+import { operationEvent, operationFailure } from './telemetry.mjs';
 import { makeDynamoRecords } from './foundation-records.mjs';
 import { createCloudStore } from './cloud-store.mjs';
 import { dispatchCompanyMail, recordMailReceipt } from './company-mail-outbox.mjs';
@@ -52,16 +53,20 @@ export function createMailSender({records,store,transport,domain,topicArn,config
       if(record.EventSource!=='aws:sns'||record.Sns?.TopicArn!==topicArn) throw new Error('Unexpected mail receipt source.');
       const item=JSON.parse(record.Sns.Message);
       const statuses={Send:'sent',Delivery:'delivered',Bounce:'bounced',Complaint:'complained',Reject:'failed',RenderingFailure:'failed','Rendering Failure':'failed'};
-      const status=statuses[item.eventType];
+      const status=Object.hasOwn(statuses,item.eventType) ? statuses[item.eventType] : undefined;
       if(!status||item.mail?.tags?.['ses:configuration-set']?.[0]!==configurationSet) continue;
-      await recordMailReceipt({records,id:item.mail.tags['company-mail-id']?.[0],provider:item.mail.messageId,
+      const id=item.mail.tags['company-mail-id']?.[0];
+      const recorded=await recordMailReceipt({records,id,provider:item.mail.messageId,
         from:item.mail.source?.toLowerCase(),to:item.mail.destination?.length===1?item.mail.destination[0].toLowerCase():null,status});
+      if(!recorded) operationEvent('mail.receipt',{outcome:'ignored'});
+      else if(['bounced','complained','failed'].includes(status)) operationFailure('mail.receipt',{messageId:id,status,reason:'provider_rejected'});
+      else operationEvent('mail.receipt',{messageId:id,outcome:'success',status});
     }
     return {ok:true};
   };
 }
 let run;
-export async function handler(event) {
+async function sendEvent(event) {
   if(!run) {
     const {SESv2Client,GetEmailIdentityCommand,SendEmailCommand}=await import('@aws-sdk/client-sesv2');
     const tableName=process.env.PEROTTINO_STATE_TABLE,domain=process.env.PEROTTINO_MAIL_DOMAIN,configurationSet=process.env.PEROTTINO_MAIL_CONFIGURATION_SET;
@@ -92,4 +97,13 @@ export async function handler(event) {
     run=createMailSender({records,store,transport,domain,configurationSet,topicArn:process.env.PEROTTINO_MAIL_EVENTS_TOPIC_ARN,claimRecordsFor});
   }
   return run(event);
+}
+
+export async function handler(event) {
+  try { return await sendEvent(event); }
+  catch(error) {
+    operationFailure(event?.operation==='dispatch'?'mail.dispatch':'mail.receipt',
+      {reason:'failed',httpStatus:error?.status ?? error?.$metadata?.httpStatusCode});
+    throw new Error('Outbound mail processing failed.');
+  }
 }

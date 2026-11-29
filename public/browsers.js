@@ -4,7 +4,11 @@ async function browsersPage(token) {
   const sessionId = routeOption('sessionId');
   const selected = sessionId ? (await api('browser.view', { sessionId })).session : null;
   if (token !== revision) return;
-  const employeeId = selected?.employeeId || routeOption('employeeId') || 'ceo';
+  if (!selected && roster.length === 0) {
+    content.replaceChildren(empty('There are no employees with browser sessions.'));
+    return;
+  }
+  const employeeId = selected?.employeeId || routeOption('employeeId') || roster[0].id;
   const who = optionSelect(
     'employeeId',
     roster.map((a) => [a.id, a.name + ' · ' + a.role]),

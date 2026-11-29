@@ -1,0 +1,27 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Optional retained, empty payment enrollment slot for one approved company request.
+Parameters:
+  CompanyScope:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9-]{0,64}'
+  RequestScope:
+    Type: String
+    AllowedPattern: 'company|p-[a-f0-9]{32}'
+  PaymentRequest:
+    Type: String
+    AllowedPattern: 'pm-[a-f0-9]{32}'
+Resources:
+  Method:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub '/factory/${CompanyScope}/payment-methods/${RequestScope}/${PaymentRequest}'
+      Description: !Sub 'Owner-managed payment method for ${PaymentRequest}'
+      Tags:
+        - {Key: 'factory:s', Value: !Ref CompanyScope}
+        - {Key: 'perottino:assessment', Value: !Ref CompanyScope}
+        - {Key: 'perottino:purpose', Value: employee-payment-method}
+Outputs:
+  SecretArn:
+    Value: !Ref Method

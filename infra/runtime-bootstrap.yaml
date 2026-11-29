@@ -16,6 +16,8 @@ Resources:
       EncryptionConfiguration:
         EncryptionType: AES256
       Tags:
+        - Key: perottino:assessment
+          Value: !Ref ProjectScope
         - Key: perottino:purpose
           Value: runtime-images
       RepositoryPolicyText:
@@ -76,6 +78,8 @@ Resources:
             Status: Enabled
             ExpiredObjectDeleteMarker: true
       Tags:
+        - Key: perottino:assessment
+          Value: !Ref ProjectScope
         - Key: 'factory:s'
           Value: !Ref ProjectScope
         - Key: perottino:purpose
@@ -103,6 +107,8 @@ Resources:
     UpdateReplacePolicy: Retain
     Properties:
       Tags:
+        - Key: perottino:assessment
+          Value: !Ref ProjectScope
         - Key: perottino:purpose
           Value: owner-verifier
       Description: Separately populated owner verifier JSON containing username and passwordHash.

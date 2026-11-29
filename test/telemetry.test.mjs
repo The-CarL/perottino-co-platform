@@ -141,3 +141,27 @@ test('broker command traces admit exact commands and generated item IDs and supp
   assert.ok(!JSON.stringify(lines).includes(sensitive));
   await telemetry.shutdown();
 });
+
+test('a resident emits bounded lifecycle records and correlates nested model and tool failures',async()=>{
+  const logs=[], exporter=new InMemorySpanExporter();
+  const telemetry=createTelemetry({mode:'aws',service:'resident',scope,exporter,write:line=>logs.push(JSON.parse(line))});
+  const identity={agent_id:'ceo',ecsTaskId:'f'.repeat(32)};
+  for(const operation of ['resident.start','resident.heartbeat','resident.stop']) {
+    telemetry.operationEvent(operation,{...identity,status:'idle',secret});
+  }
+  assert.deepEqual(logs.map(log=>log.operation),['resident.start','resident.heartbeat','resident.stop']);
+  assert.ok(logs.every(log=>log._aws===undefined && log.agent_id==='ceo' && log.secret===undefined));
+  await assert.rejects(telemetry.withSpan('work.process',{...identity,taskId:opaque},()=>
+    telemetry.withSpan('tool.execute',{command:'project.merge'},async()=>{
+      throw Object.assign(new Error(secret),{status:409});
+    })));
+  const tool=logs.find(log=>log.operation==='tool.execute');
+  assert.equal(tool.httpStatus,409);
+  assert.equal(tool.ecsTaskId,identity.ecsTaskId);
+  assert.equal(tool.taskId,opaque);
+  assert.equal(tool.agent_id,'ceo');
+  assert.equal(tool.Failures,1);
+  assert.equal(tool.traceId,logs.at(-1).traceId);
+  assert.ok(!JSON.stringify(logs).includes(secret));
+  await telemetry.shutdown();
+});
