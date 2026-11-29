@@ -31,8 +31,24 @@ registry=${uri%%/*}
 [[ "$registry" == "$TARGET_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com" && "$uri" == "$registry/$repo" ]] || {
   echo "Registry does not belong to the selected account, region and stack." >&2; exit 2;
 }
-# Keep Docker's temporary ECR login out of the operator's persistent credential store.
+# Preserve the builder's network route in the isolated ECR login directory.
+source_docker_config=${DOCKER_CONFIG:-"$HOME/.docker"}/config.json
 export DOCKER_CONFIG="$work/docker"
+if [[ -f "$source_docker_config" ]]; then
+  node --input-type=module - "$source_docker_config" "$DOCKER_CONFIG/config.json" <<'JS'
+import {readFileSync, writeFileSync} from 'node:fs';
+try {
+  const {proxies} = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+  if (proxies !== undefined) {
+    if (!proxies || typeof proxies !== 'object' || Array.isArray(proxies)) throw Error();
+    writeFileSync(process.argv[3], JSON.stringify({proxies}), {mode: 0o600, flag: 'wx'});
+  }
+} catch {
+  console.error('Could not load the Docker client proxy settings.');
+  process.exitCode = 1;
+}
+JS
+fi
 aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$registry" >&2
 publish() {
   local tag="$1" dockerfile="$2" out

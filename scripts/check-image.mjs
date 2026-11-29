@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const [worker, lambda, database] = process.argv.slice(2);
 if (![worker,lambda,database].every(s => s && !s.startsWith('-'))) {
@@ -100,8 +101,20 @@ try {
   docker(['exec',web,'node','-e',`(async()=>{for(let i=0;i<120;i++){try{if((await fetch('http://127.0.0.1:8098/test-pulse')).ok)return}catch{}await new Promise(r=>setTimeout(r,250))}process.exitCode=1})()`]);
   const idleEmployee = start('company-employee',[...employeeEnv,worker]);
   companyRun(web,'heartbeat');
-  assert.doesNotMatch(docker(['logs',idleEmployee]), /"operation"|"CloudWatchMetrics"/,
-    'An idle Fargate employee must stay quiet while polling or writing its heartbeat');
+  // The broker persists the heartbeat before the worker receives its acknowledgement and logs it.
+  const until=Date.now()+8_000;
+  let events;
+  do {
+    const output=docker(['logs',idleEmployee]);
+    events=output ? output.split('\n').map(line=>JSON.parse(line)) : [];
+    if (events.some(event=>event.operation==='resident.heartbeat')) break;
+    await delay(150);
+  } while (Date.now()<until);
+  const identity={service:'resident',scope:'11111111-1111-4111-8111-111111111111-example',agent_id:'ceo',ecsTaskId:'a'.repeat(32)};
+  assert.deepEqual(events,[
+    {...identity,operation:'resident.start',generation:1},
+    {...identity,operation:'resident.heartbeat',status:'idle'},
+  ],'An idle employee emits its lifecycle records without polling, model, or metric events');
   stop(idleEmployee);
   companyRun(web,'enqueue');
   docker(['run','--rm','--pull=never',...employeeEnv,'--entrypoint','node',worker,'--input-type=module','-e',companyProbe,'apply']);

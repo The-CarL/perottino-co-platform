@@ -51,6 +51,12 @@ const uri = process.env.REGISTRY_URI;
 if (a[0] === 'login') {
   if (!a.includes('--password-stdin') || a.at(-1) !== uri.split('/')[0] ||
       fs.readFileSync(0,'utf8').trim() !== 'fixture-login') process.exit(90);
+  if (process.env.FIXTURE_CHECK_PROXY) {
+    const config = path.join(process.env.DOCKER_CONFIG, 'config.json');
+    require('node:assert/strict').deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')),
+      {proxies:{default:{httpProxy:'http://fixture-proxy.invalid'}}});
+    if ((fs.statSync(config).mode & 0o777) !== 0o600) process.exit(90);
+  }
   fs.appendFileSync(state + '/calls', 'docker login\\n');
 } else if (a[0] === 'buildx' && a[1] === 'build') {
   const context = a.at(-1);
@@ -132,4 +138,18 @@ test('publisher rejects an invalid existing registry digest', async t => {
   await assert.rejects(f.publish(), error =>
     error.code !== 0 && !error.stdout && /invalid manifest digest/.test(error.stderr));
   assert.ok(!(await f.calls()).some(op => op.startsWith('build ')));
+});
+
+test('publisher preserves only Docker proxy settings in the temporary ECR client', async t => {
+  const f = await fixture(t);
+  const directory = join(f.state, 'operator-docker');
+  await mkdir(directory);
+  const source = JSON.stringify({proxies:{default:{httpProxy:'http://fixture-proxy.invalid'}},
+    auths:{'fixture.invalid':{auth:'synthetic-auth'}},credsStore:'synthetic-store',currentContext:'synthetic-context'});
+  const file = join(directory, 'config.json');
+  await writeFile(file, source);
+  const result = await f.publish({DOCKER_CONFIG:directory,FIXTURE_CHECK_PROXY:'1'});
+  assert.deepEqual(JSON.parse(result.stdout),f.expected);
+  assert.doesNotMatch(result.stdout + result.stderr,/fixture-proxy|synthetic-auth|synthetic-store/);
+  assert.equal(await readFile(file,'utf8'),source);
 });
