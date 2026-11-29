@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { createGovernance } from '../src/company-governance.mjs';
+import { createGovernance, employmentWrites } from '../src/company-governance.mjs';
 import { createStore } from '../src/store.mjs';
 import { createCloudStore } from '../src/cloud-store.mjs';
 import { makeSqliteRecords,makeDynamoRecords } from '../src/foundation-records.mjs';
@@ -129,4 +129,58 @@ test('DynamoDB directory, binding and grant commit in the same transaction',{ski
       fireNative:(actor,input,governancePermit)=>store.setEmployeeState({callerId:actor,binding:binding(actor),companyGate:false,
         governancePermit,desiredState:'fired',requestId:input.requestId,agentId:input.agentId})});
   } finally { await raw.send(new DeleteTableCommand({TableName:tableName})); raw.destroy(); }
+});
+
+test('a freshly commissioned executive can delegate a bounded hire without inheriting the previous executive’s grant',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const chief='e-new-chief', old='ceo', cto='e-cto', engineer='e-swe', impersonator='e-impostor';
+  const roster=new Map();
+  function add(id,role,managerId) {
+    const employee={id,role,managerId,desiredState:'active'};
+    roster.set(id,employee); return employee;
+  }
+  add(chief,'Chief Executive Officer',null);
+  add(old,'CEO',null);
+  add(impersonator,'CEO',null);
+  const store={employee:async id=>roster.get(id),ceoId:async()=>chief,listEmployees:async()=>[...roster.values()]};
+  const service=createGovernance({records,store});
+  const cmd=service.execute;
+  const hire=(actor,input,id)=>service.hire(actor,input,async permit=>{
+    assert.equal(await records.transact(employmentWrites(permit,actor,'employee.hire',id,input,chief)),true);
+    return {employee:add(id,input.role,actor==='owner' ? chief : actor)};
+  });
+  await records.transact([{pk:'governance:grants',sk:old,expect:null,value:{employeeId:old,active:true,roles:['*'],projectId:'*'}}]);
+  const {grant}=await cmd('owner','governance.get');
+  assert.equal(grant.employeeId,chief);
+  assert.equal(grant.active,true);
+  assert.equal(await service.canHire(old),false);
+  assert.equal(await service.canHire(impersonator),false);
+  const projectId='fresh-project', first={role:'CTO',projectId,requestId:'staff-cto'};
+  for (const actor of [old,impersonator]) {
+    await assert.rejects(hire(actor,first,cto),{status:403});
+    assert.throws(()=>employmentWrites(undefined,actor,'employee.hire',cto,first,chief),{status:403});
+  }
+  assert.throws(()=>employmentWrites(undefined,chief,'employee.hire',cto,first,chief),{status:403});
+  await cmd('owner','policy.set',{allowCeoPromotions:true,maxDirectReports:1,requestId:'mandate'});
+  await assert.rejects(service.hire(chief,first,async permit=>{
+    employmentWrites(permit,chief,'employee.hire',cto,first,'other-chief');
+  }),{code:'GOVERNANCE_CHANGED'});
+  assert.equal((await hire(chief,first,cto)).employee.managerId,chief);
+  assert.equal(await service.canHire(cto),false);
+  await records.transact([{pk:'work:tasks',sk:'spec',expect:null,value:{id:'spec',assigneeId:cto,status:'done',review:{decision:'accept'},evidence:['accepted specification']}}]);
+  const {proposal}=await cmd(cto,'promotion.propose',{employeeId:cto,evidenceTaskIds:['spec'],firstHireCase:'Implement the accepted specification.',projectId,roles:['Software Engineer'],maxDirectReports:1,requestId:'proposal'});
+  const approve={proposalId:proposal.id,requestId:'approve'};
+  for (const actor of [old,impersonator,cto]) await assert.rejects(cmd(actor,'promotion.approve',approve),{status:403});
+  await cmd(chief,'promotion.approve',approve);
+  const next={role:'Software Engineer',projectId,requestId:'staff-swe'};
+  await assert.rejects(hire(cto,{...next,projectId:'other'},engineer),{status:403});
+  assert.equal((await hire(cto,next,engineer)).employee.managerId,cto);
+  assert.equal(await service.canHire(engineer),false);
+  await cmd('owner','grant.revoke',{employeeId:chief,requestId:'revoke'});
+  assert.equal(await service.canHire(chief),false);
+  await assert.rejects(cmd('owner','grant.restore',{employeeId:old,requestId:'restore-old'}),{status:403});
+  await cmd('owner','grant.restore',{employeeId:chief,requestId:'restore'});
+  assert.equal(await service.canHire(chief),true);
+  assert.equal((await records.get('governance:grants',old)).version,1);
 });

@@ -18,6 +18,19 @@ async function fixture(t,provider,profiles,options={}) {
   const service=createManagedBrowser({records,employee,provider,profiles,files,...options});
   return {records,invoke:(actor,op,args={})=>service.execute(actor,'browser.'+op,{requestId:randomUUID(),...args}),files};
 }
+test('empty owner browser catalog and default sessions track the current executive',async t=>{
+  let chief=null;
+  const {invoke}=await fixture(t,{start:async()=> 'provider-id'},[],{
+    ceoId:async()=>chief,employee:async id=>id===chief?{id,isCeo:true}:null,
+  });
+  assert.deepEqual(await invoke('owner','list'),{sessions:[],profiles:[],catalog:[]});
+  await assert.rejects(invoke('owner','start'),{status:404});
+  chief='e-successor';
+  const {session}=await invoke('owner','start');
+  assert.equal(session.employeeId,chief);
+  assert.equal((await invoke('owner','list')).sessions[0].employeeId,chief);
+  await assert.rejects(invoke('other','start',{employeeId:chief}),{status:403});
+});
 test('live Chromium takeover, passive public pages, active dedicated preview, file import and screenshot',async t=>{
   const root=await mkdtemp(join(tmpdir(),'browser-pw-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const old=process.env.PEROTTINO_BROWSER_EXTERNAL_SANDBOX;process.env.PEROTTINO_BROWSER_EXTERNAL_SANDBOX='1';

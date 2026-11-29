@@ -17,6 +17,18 @@ const givenName = name => ({ pk: roster.pk, sk: 'NAME#' + digest(name.normalize(
 const iso = n => new Date(n).toISOString();
 function problem(status, message, code) { return Object.assign(new Error(message), { status, code }); }
 const forbidden = () => problem(403, 'Employee authority is unavailable.', 'EMPLOYEE_DENIED');
+// Only the trusted factory uses these writes, in the transaction that claims a completed retirement.
+export function successorRegistration(tableName,id,at) {
+  const handle='mara-'+id.slice(2,10);
+  const rows=[
+    {...profile(id),id,name:'Mara',handle,role:'CEO',isCeo:true,canHire:true,managerId:null,desiredState:'active',generation:1,createdAt:at},
+    {...meta(id),lastSequence:0,memoryRevision:0},
+    {...alias(handle),employeeId:id}, {...givenName('Mara'),employeeId:id},
+  ];
+  return [...rows.map(Item=>({Put:{TableName:tableName,Item,ConditionExpression:'attribute_not_exists(pk)'}})),
+    {Put:{TableName:tableName,Item:{...roster,headcount:1},ConditionExpression:'attribute_not_exists(pk) OR headcount=:zero',ExpressionAttributeValues:{':zero':0}}}];
+}
+
 export const firedError = () => problem(409, 'This employee has been fired.', 'EMPLOYEE_FIRED');
 function text(value, limit, name) {
   if (typeof value !== 'string' || !value.trim() || value.length > limit) throw problem(400, 'Invalid ' + name + '.');
@@ -25,7 +37,7 @@ function text(value, limit, name) {
 function employeeView(row) {
   if (!row) return null;
   const { pk, sk, ...rest } = row;
-  return { managerId: null, canHire: false, desiredState: 'active', generation: 1, taskArn: null, taskGeneration: null, ...rest };
+  return { isCeo:row.id==='ceo', managerId: null, canHire: false, desiredState: 'active', generation: 1, taskArn: null, taskGeneration: null, ...rest };
 }
 function goalView(row) {
   if (!row) return null;
@@ -57,6 +69,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
   }
   const accepting = id => check(profile(id),
     'attribute_exists(pk) AND (attribute_not_exists(desiredState) OR desiredState<>:f)', { ':f': 'fired' });
+  const ceoId = async () => (await get({pk:'FACTORY#CONTROL',sk:'CHIEF_EXECUTIVE'}))?.employeeId ?? 'ceo';
   async function employee(id) { return employeeView(await get(profile(id))); }
   function receiptFor(op, caller, requestId) {
     text(requestId, 160, 'request id');
@@ -79,6 +92,8 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
 
   async function ensureCEO({bootstrapRequestId} = {}) {
     return optimistic(async () => {
+      const current=await ceoId();
+      if(current!=='ceo') return employee(current);
       const e = await get(profile('ceo'));
       const bootstrap=[];
       if (bootstrapRequestId) {
@@ -101,7 +116,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
         if (!checks) return employeeView(e);
         bootstrap.push(...checks);
       }
-      const base = { id: 'ceo', name: 'Mara', handle: 'mara', role: 'CEO', managerId: null, canHire: true,
+      const base = { id: 'ceo', name: 'Mara', handle: 'mara', role: 'CEO', managerId: null, canHire: true, isCeo:true,
         desiredState: 'active', generation: 1, ...(e ?? {}) };
       const saved = await write([...bootstrap,e?.desiredState ? check(profile('ceo'), 'desiredState=:s', { ':s':e.desiredState }) : e ? put(base, { ConditionExpression: 'attribute_not_exists(desiredState)' }) : insert({ ...profile('ceo'), ...base }),
         update(meta('ceo'), { UpdateExpression: 'SET lastSequence=if_not_exists(lastSequence,:z), memoryRevision=if_not_exists(memoryRevision,:z)', ExpressionAttributeValues: { ':z': 0 } }),
@@ -116,7 +131,8 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
     name = text(name, 100, 'name'); role = text(role, 160, 'role'); handle = text(handle, 48, 'handle').toLowerCase();
     if (!/^[a-z][a-z0-9-]{0,47}$/.test(handle) || ['owner','ceo','mara'].includes(handle)) throw problem(409, 'Handle is reserved or invalid.');
     if (!isValidEmployeeLimit(maxEmployees)) throw problem(400, 'Invalid employee limit.');
-    const managerId = callerId === 'owner' ? 'ceo' : callerId;
+    const chiefId=await ceoId();
+    const managerId = callerId === 'owner' ? chiefId : callerId;
     const receipt = receiptFor('hire', callerId, requestId);
     const signature = digest(JSON.stringify([generatedIdentity ? null : name, generatedIdentity ? null : handle, role, assignment ?? '']));
     const id = 'e-' + digest(receipt.sk).slice(0, 24);
@@ -140,7 +156,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
         update(roster, { UpdateExpression: 'ADD headcount :one', ConditionExpression: 'headcount < :cap', ExpressionAttributeValues: { ':cap': maxEmployees, ':one': 1 } }),
         ...(callerId === 'owner' ? [] : gateChecks(companyGate,companyVersion)),
         callerId === 'owner' ? check(profile(managerId), 'desiredState=:active', { ':active': 'active' }) : bindingCheck(binding, governancePermit ? '' : ' AND canHire=:yes'),
-        ...dynamoRecordWrites(tableName,employmentWrites(governancePermit,callerId,'employee.hire',id,{role,requestId}))];
+        ...dynamoRecordWrites(tableName,employmentWrites(governancePermit,callerId,'employee.hire',id,{role,requestId},chiefId))];
       if (assignment) actions.push(...goalItems(id, requestId, assignment, '', now(), 'manager').actions);
       if (await write(actions)) return employeeView(row);
       if (governancePermit) throw governanceChanged();
@@ -171,7 +187,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
             ':g': target.generation, ':s': target.desiredState, ':at': iso(now()) } })];
       if (callerId !== 'owner') actions.push(...gateChecks(companyGate,companyVersion),bindingCheck(binding, governancePermit ? '' : ' AND canHire=:yes'));
       if (desiredState === 'fired' && (callerId !== 'owner' || governancePermit))
-        actions.push(...dynamoRecordWrites(tableName,employmentWrites(governancePermit,callerId,'employee.fire',agentId)));
+        actions.push(...dynamoRecordWrites(tableName,employmentWrites(governancePermit,callerId,'employee.fire',agentId,undefined,await ceoId())));
       if (changed && desiredState === 'fired') actions.push(update(roster, { UpdateExpression: 'ADD headcount :minus',
         ConditionExpression: 'headcount > :zero', ExpressionAttributeValues: { ':minus': -1, ':zero': 0 } }));
       if (await write(actions)) return employee(agentId);
@@ -263,7 +279,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
   }
 
   return { accepting, bindingCheck, gateChecks, lockWork, unlockWork, goalItems, claimGoal, checkpointGoal,
-    employee, ensureCEO, hireEmployee, setEmployeeState, bindEmployeeTask, clearEmployeeTask, assignGoal,
+    employee, ceoId, ensureCEO, hireEmployee, setEmployeeState, bindEmployeeTask, clearEmployeeTask, assignGoal,
     async getGoal(id,gid) { return goalView(await get(goalKey(id,gid))); },
     async listGoals(id) {
       const markers = (await query(pkFor(id), 'RECENT_GOAL#', { recent:20 })).reverse();

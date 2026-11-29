@@ -26,7 +26,11 @@ function ident(value) {
 const mutation=(pk,sk,expect,value)=>({pk,sk,expect,value});
 const next=page=>page.next?{next:page.next}:{};
 
-export function createProjects({records,store,git,getBuild,work=createWork({records,employee:id=>store.employee(id)}),now=Date.now}) {
+export function createProjects({records,store,git,getBuild,ceoId=()=>store.ceoId ? store.ceoId() : 'ceo',
+  work=createWork({records,employee:id=>store.employee(id),ceoId}),now=Date.now}) {
+  async function leadsCompany(actor) {
+    return actor==='owner' || actor===await ceoId();
+  }
   async function active(actor) {
     if (actor==='owner') return;
     const employee=await store.employee(ident(actor));
@@ -39,6 +43,7 @@ export function createProjects({records,store,git,getBuild,work=createWork({reco
     insist(typeof id==='string' && projectFormat.test(id),400,'Invalid project ID.');
     const row=await records.get(projects,id);
     insist(row,404,'Project not found.');
+    if (await leadsCompany(actor)) return row;
     for (const goalId of row.goalIds) {
       try { await goal(actor,goalId); return row; }
       catch (e) { if (![403,404].includes(e.status)) throw e; }
@@ -64,7 +69,7 @@ export function createProjects({records,store,git,getBuild,work=createWork({reco
       return {project:fieldValues(existing)};
     }
     insist(g.status==='active',409,'Project goal must be active.');
-    if (!['owner','ceo',g.accountableId].includes(actor)) {
+    if (actor!==g.accountableId && !await leadsCompany(actor)) {
       const task=await claimed(actor,input.taskId);
       insist(task.goalId===g.id,403,'Project is outside this task.');
     }
@@ -84,7 +89,7 @@ export function createProjects({records,store,git,getBuild,work=createWork({reco
   }
   async function attach(actor,input) {
     const p=await project(actor,input.projectId);
-    insist(['owner','ceo',p.ownerId].includes(actor),403,'Project owner required.');
+    insist(actor===p.ownerId || await leadsCompany(actor),403,'Project owner required.');
     const g=await goal(actor,input.goalId);
     const req=request(input);
     if (p.goalIds.includes(g.id)) return {project:fieldValues(p)};
@@ -106,7 +111,7 @@ export function createProjects({records,store,git,getBuild,work=createWork({reco
       const loaded=await Promise.all(page.items.map(row=>records.get(projects,row.id)));
       return {projects:loaded.filter(Boolean).map(fieldValues),...next(page)};
     }
-    insist(['owner','ceo'].includes(actor),403,'Select a goal to list its projects.');
+    insist(await leadsCompany(actor),403,'Select a goal to list its projects.');
     const page=await records.list(projects,paging(input));
     return {projects:page.items.map(fieldValues),...next(page)};
   }

@@ -14,6 +14,7 @@ import { createCompanyMail } from './company-mail.mjs';
 import { createInfrastructure } from './company-infrastructure.mjs';
 import { createPayments } from './company-payments.mjs';
 import { createProjects } from './company-projects.mjs';
+import { isChiefExecutive } from './executive.mjs';
 
 function problem(status, message) { return Object.assign(new Error(message), { status }); }
 function requireOwner(actor) { if (actor !== 'owner') throw problem(403, 'Owner access required.'); }
@@ -33,12 +34,13 @@ function profile(row) {
   if (!row) throw problem(404, 'Employee not found.');
   const { id, name, handle, role, managerId, desiredState = 'active', canHire } = row;
   const activeStatus = row.taskArn ? 'Task registered' : row.taskArn === null ? 'Waiting for a Fargate task' : 'Active';
-  return { id, name, handle, role, managerId: managerId ?? null, canHire: Boolean(canHire), desiredState,
+  return { id, name, handle, role, managerId: managerId ?? null, isCeo:isChiefExecutive(row), canHire: Boolean(canHire), desiredState,
     runtimeStatus: row.runtimeStatus ?? (desiredState === 'active' ? activeStatus : desiredState) };
 }
 
 export function createCompanyService({ records, store, control, heartbeat, adapters = {} }) {
   const employee = id => store.employee(id);
+  const ceoId = () => store.ceoId ? store.ceoId() : 'ceo';
   const costs = createCompanyCosts({ records, employee, report:adapters.costReport });
   const conversations = createConversations({ records, employee });
   async function canReadSource(actor, source) {
@@ -49,13 +51,13 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
   const files = adapters.blobs && createCompanyFiles({records,blobs:adapters.blobs,employee});
   const settings = createSettings({records,employee,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
   const mail = createCompanyMail({records,store,...adapters.mail,transport:adapters.mailTransport?.(records)});
-  const work = createWork({ records, employee, canReadSource, canUseMailSource:mail.canUseSource });
+  const work = createWork({ records, employee, ceoId, canReadSource, canUseMailSource:mail.canUseSource });
   const projects = createProjects({records,store,work,git:adapters.git,
     getBuild:async (actor,input)=>(await deployments()?.status(actor,input))?.build});
   const payments=createPayments({records,projects,slots:adapters.paymentSlots});
   const infrastructure=createInfrastructure({records,projects,provider:adapters.infrastructure});
   const knowledge = createKnowledge({records,employee,files,conversations,projects});
-  const browser = adapters.browser?.({records,employee,files});
+  const browser = adapters.browser?.({records,employee,ceoId,files});
   const deployments = () => adapters.deployments?.({records,projects});
   async function directoryProfile(row) {
     const person=profile(row);

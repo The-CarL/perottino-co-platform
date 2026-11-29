@@ -297,7 +297,7 @@ async function employeeAuthority(employeeId) {
         { class: 'danger' },
       ),
     );
-  if (employeeId === 'ceo' && grant && !grant.active)
+  if (isChiefExecutive(person(employeeId)) && grant && !grant.active)
     controls.append(
       btn('Restore CEO grant', () =>
         form(
@@ -342,7 +342,7 @@ async function promotionsPage(body, token) {
   );
 }
 function promotionCandidate() {
-  const people = activeEmployees().filter((a) => a.id !== 'ceo');
+  const people = activeEmployees().filter((a) => !isChiefExecutive(a));
   if (!people.length) {
     showDialog('Propose promotion', empty('A non-CEO employee is needed to propose a promotion.'));
     return;

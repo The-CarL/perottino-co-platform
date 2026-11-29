@@ -75,6 +75,7 @@ async function change(op, input, transport = api) {
   return result;
 }
 const person = (id) => roster.find((a) => a.id === id);
+const isChiefExecutive = (agent) => agent?.isCeo === true || (agent?.isCeo === undefined && agent?.id === 'ceo');
 const nameOf = (id) => (id === 'owner' ? 'Owner' : person(id)?.name || id || 'Unassigned');
 const label = (value) =>
   String(value || '')
@@ -784,7 +785,7 @@ function profile(a) {
         await render();
       }),
     );
-    if (a.id !== 'ceo')
+    if (!isChiefExecutive(a))
       controls.append(
         btn(
           'Fire employee',

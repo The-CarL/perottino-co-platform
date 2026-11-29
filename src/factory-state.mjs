@@ -1,4 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { eventRows } from './company-events.mjs';
+import { dynamoRecordWrites } from './foundation-records.mjs';
+import { successorRegistration } from './employee-store.mjs';
+import { createHash, randomUUID } from 'node:crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
@@ -56,6 +59,60 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
         }
       }
       throw new Error('Concurrent company configuration change');
+    },
+    async commissionCeo(requestId) {
+      const conflict = code => { throw Object.assign(new Error(code),{status:409,code}); };
+      const receiptKey=key('OWNER#'+requestId);
+      const retirementKey=key('WORKFORCE_RETIRED'), chiefKey=key('CHIEF_EXECUTIVE');
+      for(let attempt=0;attempt<8;attempt++) {
+        const receipt=await get(receiptKey.sk);
+        if(receipt) {
+          if(receipt.operation!=='commission-ceo') conflict('OWNER_REQUEST_CONFLICT');
+          const [chief,retirement]=await Promise.all([get(chiefKey.sk),get(retirementKey.sk)]);
+          if(chief?.employeeId!==receipt.employeeId || retirement?.planDigest!==receipt.retirementDigest ||
+              retirement.commissionedEmployeeId!==receipt.employeeId) conflict('COMMISSION_RETIRED');
+          return receipt.employeeId;
+        }
+        const [company,retired,chief,directory,seats]=await Promise.all([
+          this.company(),get(retirementKey.sk),get(chiefKey.sk),
+          db.send(new QueryCommand({TableName:tableName,ConsistentRead:true,Limit:1,Select:'COUNT',
+            KeyConditionExpression:'pk=:p AND begins_with(sk,:prefix)',ExpressionAttributeValues:{':p':'DIRECTORY',':prefix':'AGENT#'}})),
+          get('SEATS'),
+        ]);
+        if(!company?.enabled || !company.suspended || !retired || retired.stackId!==company.stackId ||
+            !/^[a-f0-9]{64}$/.test(retired.planDigest) || retired.commissionedEmployeeId ||
+            directory.Count!==0 || (seats?.occupied??0)!==0) {
+          if(await get(receiptKey.sk)) continue;
+          conflict('SUCCESSION_REQUIRES_EMPTY_RETIREMENT');
+        }
+        const id='e-'+createHash('sha256').update(JSON.stringify(['chief',company.stackId,retired.planDigest,requestId])).digest('hex').slice(0,24);
+        const at=new Date().toISOString();
+        const next={...company,suspended:false,version:company.version+1,epoch:company.epoch+1};
+        delete next.bootstrapRequestId;
+        delete next.cursor;
+        const lineage={employeeId:id,retirementDigest:retired.planDigest,requestId};
+        try {
+          await db.send(new TransactWriteCommand({TransactItems:[
+            {Put:{TableName:tableName,Item:next,ConditionExpression:'#v=:v AND suspended=:yes AND #enabled=:yes',
+              ExpressionAttributeNames:{'#v':'version','#enabled':'enabled'},ExpressionAttributeValues:{':v':company.version,':yes':true}}},
+            gate(next),
+            {Update:{TableName:tableName,Key:retirementKey,ConditionExpression:'stackId=:stack AND planDigest=:digest AND attribute_not_exists(commissionedEmployeeId)',
+              UpdateExpression:'SET commissionedEmployeeId=:id, commissionedRequestId=:req',
+              ExpressionAttributeValues:{':stack':company.stackId,':digest':retired.planDigest,':id':id,':req':requestId}}},
+            {ConditionCheck:{TableName:tableName,Key:key('SEATS'),ConditionExpression:'attribute_not_exists(occupied) OR occupied=:zero',ExpressionAttributeValues:{':zero':0}}},
+            {Put:{TableName:tableName,Item:{...chiefKey,...lineage},ConditionExpression:chief?'employeeId=:old':'attribute_not_exists(pk)',
+              ...(chief && {ExpressionAttributeValues:{':old':chief.employeeId}})}},
+            {Put:{TableName:tableName,Item:{...receiptKey,...lineage,operation:'commission-ceo',at},ConditionExpression:'attribute_not_exists(pk)'}},
+            ...successorRegistration(tableName,id,at),
+            ...dynamoRecordWrites(tableName,eventRows('employee.commissioned',{actor:'owner',employeeId:id},id)),
+          ]}));
+          return id;
+        } catch(error) {
+          if(error.name!=='TransactionCanceledException' && error.name!=='TransactionConflictException') throw error;
+          if(error.CancellationReasons?.some(reason=>!['None','ConditionalCheckFailed','TransactionConflict'].includes(reason.Code)))throw error;
+        }
+      }
+      conflict('SUCCESSION_CONFLICT');
     },
     async suspend(requestId, suspended) {
       const receipt = key('OWNER#' + requestId);

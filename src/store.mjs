@@ -94,7 +94,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
 
   const employmentRecords = makeSqliteRecords({db});
   function commitGovernance(permit,actor,op,employeeId,hire) {
-    if (!employmentRecords.applyInTransaction(employmentWrites(permit,actor,op,employeeId,hire))) throw governanceChanged();
+    if (!employmentRecords.applyInTransaction(employmentWrites(permit,actor,op,employeeId,hire,ceoId()))) throw governanceChanged();
   }
 
   function transaction(operation) {
@@ -121,8 +121,9 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
   const getAgent = id => db.prepare('SELECT id, name, handle, role FROM agent WHERE id=?').get(id);
   const roster = `SELECT a.*,e.manager_id AS managerId,e.desired_state AS desiredState,
     e.generation,e.can_hire AS canHire FROM agent a JOIN employment e ON e.agent_id=a.id`;
+  const ceoId=()=>'ceo';
   function employeeView(row) {
-    return row ? { ...row, canHire: Boolean(row.canHire), runtimeStatus: row.desiredState === 'active' ? 'Local worker' : 'Stopped' } : null;
+    return row ? { ...row, isCeo:row.id===ceoId(), canHire: Boolean(row.canHire), runtimeStatus: row.desiredState === 'active' ? 'Local worker' : 'Stopped' } : null;
   }
   function employee(id) { return employeeView(db.prepare(roster + ' WHERE a.id=?').get(id)); }
   function createEmployee(manager, role) {
@@ -173,7 +174,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
   return {
     directory: () => db.prepare('SELECT id, name, handle, role FROM agent ORDER BY rowid').all(),
     getAgent,
-    employee,
+    employee, ceoId,
     listEmployees: () => db.prepare(roster + ' ORDER BY a.rowid').all().map(employeeView),
     getPulse: id => db.prepare('SELECT generation,at,summary FROM local_pulse WHERE agent_id=?').get(id),
     recordLocalPulse(id, generation, summary) {
@@ -227,7 +228,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
     },
     hireCompanyEmployee(callerId, generation, input, governancePermit) {
       return transaction(() => {
-        const managerId = callerId === 'owner' ? 'ceo' : callerId;
+        const managerId = callerId === 'owner' ? ceoId() : callerId;
         const manager = employee(managerId);
         if (manager?.desiredState !== 'active' || (callerId !== 'owner' && (manager.generation !== generation || (!governancePermit && !manager.canHire)))) {
           throw Object.assign(new Error('This employee cannot hire.'), { status: 403 });

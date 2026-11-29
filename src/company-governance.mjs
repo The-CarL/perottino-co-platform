@@ -38,7 +38,7 @@ function authorityView(row) {
   return Object.fromEntries(fields.filter(key=>Object.hasOwn(row,key)).map(key=>[key,row[key]]));
 }
 function policyFor(row) { return {...defaultPolicy,...authorityView(row)}; }
-const grantIdFor = grant => grant?.proposalId ?? (grant?.employeeId === 'ceo' ? 'bootstrap' : undefined);
+const grantIdFor = grant => grant?.proposalId ?? (grant ? 'bootstrap' : undefined);
 function write([pk,sk],old,value) {
   return {pk,sk,expect:old?.version ?? null,value:value && {...clean(old),...value}};
 }
@@ -47,8 +47,9 @@ function ordered(value) {
   if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key=>[key,ordered(value[key])]));
   return value;
 }
-function grantFor(id,row,policy) {
-  if (id !== 'ceo') return authorityView(row);
+function grantFor(id,row,policy,chiefId) {
+  // A former chief's stored bootstrap grant never becomes a delegated grant.
+  if (id !== chiefId) return row?.proposalId ? authorityView(row) : null;
   return {...(authorityView(row) ?? {employeeId:id,active:true,projectId:'*',roles:['*']}),maxDirectReports:policy.maxDirectReports};
 }
 function authorityScope(input,policy) {
@@ -61,14 +62,15 @@ function authorityScope(input,policy) {
 
 // A permit is a process-local capability created by hire/fire after checking the current grant.
 // The store joins its version checks and audit writes to the directory transaction.
-export function employmentWrites(permit,actor,op,employeeId,hire) {
+export function employmentWrites(permit,actor,op,employeeId,hire,chiefId = 'ceo') {
   if (!permit) {
-    if (actor !== 'ceo' && actor !== 'owner') deny();
+    if (chiefId !== 'ceo' || (actor !== chiefId && actor !== 'owner')) deny();
     // A legacy caller cannot bypass adopted governance, including revocation of the bootstrap CEO.
     return [write(policyKey,null,null)];
   }
   const data = permits.get(permit);
   if (!data || data.actor !== actor || data.op !== op) deny();
+  if (data.chiefId !== chiefId) throw governanceChanged();
   if (op === 'employee.hire' && (hire?.requestId !== data.requestId || hire?.role?.trim().toLowerCase() !== data.role)) deny();
   return data.changes(employeeId);
 }
@@ -78,7 +80,8 @@ export function governanceChanged() {
 
 export function createGovernance({records,store}) {
   const get = key => records.get(...key);
-  const work = createWork({records,employee:id=>store.employee(id)});
+  const ceoId = () => store.ceoId ? store.ceoId() : 'ceo';
+  const work = createWork({records,employee:id=>store.employee(id),ceoId});
   async function auditTask(actor,taskId,projectId) {
     if (taskId === undefined) return {};
     // Use the same task visibility check as the normal broker before recording attribution.
@@ -100,9 +103,9 @@ export function createGovernance({records,store}) {
     requireThat(row && row.desiredState !== 'fired',404,'Employee is unavailable.');
     return row;
   }
-  async function managerOrSelf(actor,employeeId) {
+  async function managerOrSelf(actor,employeeId,chiefId) {
     const employee = await person(employeeId);
-    if (actor !== 'owner' && actor !== 'ceo' && actor !== employeeId && actor !== employee.managerId) deny();
+    if (actor !== 'owner' && actor !== chiefId && actor !== employeeId && actor !== employee.managerId) deny();
     return employee;
   }
   async function actionReceipt(actor,op,input) {
@@ -124,24 +127,25 @@ export function createGovernance({records,store}) {
     }};
   }
   async function canHire(employeeId) {
-    const row = await get(grantKey(employeeId));
-    return row?.active ?? (employeeId === 'ceo');
+    const [row,chiefId] = await Promise.all([get(grantKey(employeeId)),ceoId()]);
+    return grantFor(employeeId,row,defaultPolicy,chiefId)?.active === true;
   }
   async function execute(actor,op,input = {}) {
     if (actor !== 'owner') requireThat((await person(actor)).desiredState === 'active',403,'Employee is inactive.');
     if (op === 'policy.get') return {policy:policyFor(await get(policyKey))};
+    const chiefId = await ceoId();
     if (op === 'governance.get') {
-      const employeeId = id(input.employeeId ?? (actor === 'owner' ? 'ceo' : actor));
-      await managerOrSelf(actor,employeeId);
+      const employeeId = id(input.employeeId ?? (actor === 'owner' ? chiefId : actor));
+      await managerOrSelf(actor,employeeId,chiefId);
       const [p,g] = await Promise.all([get(policyKey),get(grantKey(employeeId))]);
       const policy = policyFor(p);
-      return {grant:grantFor(employeeId,g,policy),policy};
+      return {grant:grantFor(employeeId,g,policy,chiefId),policy};
     }
     if (op === 'promotion.list') {
       const limit = integer(input.limit ?? 40,1,100);
       const page = await records.list('governance:proposals',{limit,...(input.after && {after:id(input.after)})});
       const proposals = [];
-      for (const row of page.items) if (actor === 'owner' || actor === 'ceo' || row.employeeId === actor || row.proposedBy === actor ||
+      for (const row of page.items) if (actor === 'owner' || actor === chiefId || row.employeeId === actor || row.proposedBy === actor ||
         (await store.employee(row.employeeId))?.managerId === actor) proposals.push(authorityView(row));
       return {proposals,...(page.next && {next:page.next})};
     }
@@ -164,12 +168,12 @@ export function createGovernance({records,store}) {
         const next = {revision:policy.revision+1,allowCeoPromotions:input.allowCeoPromotions,
           maxDirectReports:integer(input.maxDirectReports,1,maxCompanyEmployees)};
         changes.push(write(policyKey,policyRow,next));
-        result = {policy:next}; subject = 'ceo';
+        result = {policy:next}; subject = chiefId;
         audit.policyVersion = next.revision;
       } else if (op === 'promotion.propose') {
         subject = id(input.employeeId);
         const candidate = await person(subject);
-        if (subject === 'ceo' || (actor !== 'owner' && actor !== subject && actor !== candidate.managerId)) deny();
+        if (subject === chiefId || (actor !== 'owner' && actor !== subject && actor !== candidate.managerId)) deny();
         // The owner may still consider a proposal when CEO approvals are disabled.
         const scope = authorityScope(input,{maxDirectReports:maxCompanyEmployees});
         const firstHireCase = text(input.firstHireCase,2000), evidence = input.evidenceTaskIds;
@@ -187,11 +191,11 @@ export function createGovernance({records,store}) {
         Object.assign(audit,{managerId:candidate.managerId,proposalId:proposal.id,projectId:proposal.projectId});
       } else if (op === 'promotion.approve') {
         if (actor !== 'owner') {
-          if (actor !== 'ceo' || !policy.allowCeoPromotions) deny();
-          const ceo = await get(grantKey('ceo'));
-          const authority = grantFor('ceo',ceo,policy);
+          if (actor !== chiefId || !policy.allowCeoPromotions) deny();
+          const ceo = await get(grantKey(chiefId));
+          const authority = grantFor(chiefId,ceo,policy,chiefId);
           if (!authority.active) deny();
-          changes.push(write(grantKey('ceo'),ceo,authority));
+          changes.push(write(grantKey(chiefId),ceo,authority));
         }
         const key = proposalKey(id(input.proposalId)), old = await get(key);
         requireThat(old,404,'Promotion proposal not found.');
@@ -207,19 +211,19 @@ export function createGovernance({records,store}) {
         result = {proposal,grant};
         Object.assign(audit,{managerId:candidate.managerId,proposalId:proposal.id,grantId:proposal.id,projectId:grant.projectId});
       } else if (op === 'grant.restore') {
-        if (actor !== 'owner' || input.employeeId !== 'ceo') deny();
-        await person('ceo');
-        const old = await get(grantKey('ceo'));
+        if (actor !== 'owner' || input.employeeId !== chiefId) deny();
+        await person(chiefId);
+        const old = await get(grantKey(chiefId));
         requireThat(old && !old.active,409,'CEO hiring authority is already active.');
         const grant = {...authorityView(old),active:true};
-        subject = 'ceo';
+        subject = chiefId;
         changes.push(write(grantKey(subject),old,grant)); result = {grant};
         audit.grantId = grantIdFor(grant);
       } else if (op === 'grant.revoke') {
         subject = id(input.employeeId);
         const employee = await person(subject);
-        if (actor !== 'owner' && !(subject !== 'ceo' && (actor === 'ceo' || actor === employee.managerId))) deny();
-        const old = await get(grantKey(subject)), grant = grantFor(subject,old,policy);
+        if (actor !== 'owner' && !(subject !== chiefId && (actor === chiefId || actor === employee.managerId))) deny();
+        const old = await get(grantKey(subject)), grant = grantFor(subject,old,policy,chiefId);
         requireThat(grant?.active,409,'This employee has no active grant.');
         grant.active = false;
         changes.push(write(policyKey,policyRow,policy),write(grantKey(subject),old,grant));
@@ -233,7 +237,8 @@ export function createGovernance({records,store}) {
     throw governanceChanged();
   }
   async function employment(actor,op,input,perform) {
-    const managerId = actor === 'owner' ? 'ceo' : actor;
+    const chiefId = await ceoId();
+    const managerId = actor === 'owner' ? chiefId : actor;
     if (op === 'employee.hire' || actor !== 'owner') {
       const manager = await person(managerId);
       if (manager.desiredState !== 'active') deny();
@@ -243,17 +248,17 @@ export function createGovernance({records,store}) {
       if (receipt.prior) return {employee:await store.employee(receipt.prior.result.employeeId)};
       const [p,g] = await Promise.all([get(policyKey),get(grantKey(managerId))]);
       const policy = policyFor(p);
-      const grant = grantFor(managerId,g,policy);
+      const grant = grantFor(managerId,g,policy,chiefId);
       if (actor !== 'owner' && !grant?.active) deny();
       const changes = [write(policyKey,p,policy)];
       const audit = {policyVersion:policy.revision,managerId};
       if (actor === 'owner' || op === 'employee.hire') audit.grantId = actor === 'owner' ? 'owner' : grantIdFor(grant);
       if (op === 'employee.hire') {
-        const role = text(input.role,120).toLowerCase(), projectId = id(input.projectId ?? (managerId === 'ceo' ? 'company' : ''));
-        if (actor !== 'owner' && managerId !== 'ceo' && (grant.projectId !== projectId || !grant.roles.includes(role))) deny();
+        const role = text(input.role,120).toLowerCase(), projectId = id(input.projectId ?? (managerId === chiefId ? 'company' : ''));
+        if (actor !== 'owner' && managerId !== chiefId && (grant.projectId !== projectId || !grant.roles.includes(role))) deny();
         const directs = (await store.listEmployees()).filter(e=>e.managerId === managerId && e.desiredState !== 'fired').length;
         if (actor !== 'owner') {
-          const seats = managerId === 'ceo' ? policy.maxDirectReports : Math.min(policy.maxDirectReports,grant.maxDirectReports);
+          const seats = managerId === chiefId ? policy.maxDirectReports : Math.min(policy.maxDirectReports,grant.maxDirectReports);
           requireThat(directs < seats,409,'Direct report limit reached.');
         }
         // Serialize same-manager hires and revocation against the count just observed.
@@ -272,7 +277,7 @@ export function createGovernance({records,store}) {
       }
       Object.assign(audit,await auditTask(actor,input.taskId,audit.projectId));
       const permit = {};
-      permits.set(permit,{actor,op,requestId:input.requestId,role:op === 'employee.hire' ? input.role.trim().toLowerCase() : undefined,changes(employeeId) {
+      permits.set(permit,{actor,op,chiefId,requestId:input.requestId,role:op === 'employee.hire' ? input.role.trim().toLowerCase() : undefined,changes(employeeId) {
         if (op === 'employee.fire' && employeeId !== input.agentId) deny();
         return [...changes,...receipt.resultWrites({employeeId},employeeId,audit)];
       }});

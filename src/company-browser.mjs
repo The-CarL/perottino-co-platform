@@ -23,7 +23,7 @@ function summary(s,now) {
     status:s.expiresAt<=now && !['failed','stopped'].includes(s.status)?'expired':s.status,expiresAt:s.expiresAt};
 }
 
-export function createManagedBrowser({records,employee,provider,profiles=[],files,now=Date.now}) {
+export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,profiles=[],files,now=Date.now}) {
   const pk='browser-sessions',locks='browser-locks';
   function audit(kind,actor,employeeId,{sessionId,profileId,status},key) {
     // Profile names can identify a customer or service. Only correlate their
@@ -45,15 +45,15 @@ export function createManagedBrowser({records,employee,provider,profiles=[],file
     return [p.id,{id:p.id,label:p.label??p.id,origins:(p.origins??[]).map(origin)}];
   }));
   async function person(actor,requested) {
-    const target=requested??(actor==='owner'?'ceo':actor);
+    const target=requested??(actor==='owner'?await ceoId():actor);
     if(actor!=='owner' && target!==actor) fail(403,'Private employee browser.');
     if(!id(target) || !await employee(target)) fail(404,'Employee not found.');
     return target;
   }
   async function execute(actor,op,input={}) {
     if(op==='browser.list') {
-      const employeeId=await person(actor,input.employeeId);
-      const all=actor==='owner'&&!input.employeeId;
+      const all=actor==='owner'&&input.employeeId==null;
+      const employeeId=all?null:await person(actor,input.employeeId);
       const page=await records.list(all?'browser-catalog':'browser-list#'+employeeId,{limit:40});
       const sessions=await Promise.all(page.items.map(async x=>reconcileExpiry(await records.get(pk,x.id))));
       const grants=await records.list(all?'browser-grants-catalog':'browser-grants#'+employeeId,{limit:100});

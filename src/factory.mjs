@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ECSClient, RunTaskCommand, StopTaskCommand, DescribeTasksCommand, ListTasksCommand } from '@aws-sdk/client-ecs';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { isChiefExecutive } from './executive.mjs';
 import { createCompanyService } from './company-service.mjs';
 import { makeDynamoRecords } from './foundation-records.mjs';
 import { withSpan, flushTelemetry, operationFailure } from './telemetry.mjs';
@@ -23,8 +24,8 @@ const idFormat = /^[a-zA-Z0-9_-]{1,120}$/;
 const requestFormat = /^[a-zA-Z0-9._:-]{1,160}$/;
 const allowed = company => company?.enabled && !company.suspended;
 function reject(status, code) { throw Object.assign(new Error(code), { status, code }); }
-function publicEmployee({ id, name, handle, role, managerId, desiredState, canHire }) {
-  return { id, name, handle, role, managerId, desiredState, canHire };
+function publicEmployee({ id, name, handle, role, managerId, desiredState, canHire, isCeo }) {
+  return { id, name, handle, role, managerId, desiredState, canHire, isCeo:isChiefExecutive({id,isCeo}) };
 }
 
 function generatedIdentity(caller, request, candidate) {
@@ -300,7 +301,7 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       if (enabled && allowed(company)) {
         const initialCreate=event.RequestType==='Create';
         const ceo=initialCreate && company.bootstrapRequestId===event.RequestId
-          ? await store.ensureCEO({bootstrapRequestId:event.RequestId}) : await store.employee('ceo');
+          ? await store.ensureCEO({bootstrapRequestId:event.RequestId}) : await store.employee(await store.ceoId());
         if(ceo && adapters?.blobs && recordsFor) await createCompanyFiles({records:recordsFor(),blobs:adapters.blobs,employee:id=>store.employee(id)}).ensureSoul(ceo);
         if (initialCreate && ceo?.desiredState === 'active') {
           const status = await reconcile(ceo.id);
@@ -370,6 +371,18 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
   async function handleOwner(event) {
     if (!requestFormat.test(event?.requestId ?? '')) reject(400, 'INVALID_REQUEST');
     if (event.operation === 'company') return companyOperation('owner',event,{callerId:'owner'},await state.company());
+    if (event.operation==='commission-ceo') {
+      if(Object.keys(event).some(k=>!['operation','requestId','trace'].includes(k))) reject(400,'INVALID_REQUEST');
+      const id=await state.commissionCeo(event.requestId);
+      const employee=await store.employee(id);
+      if(!employee) reject(409,'COMMISSION_RETIRED');
+      const company=await state.company();
+      if(allowed(company) && employee.desiredState==='active') {
+        if(adapters?.blobs && recordsFor) await createCompanyFiles({records:recordsFor(),blobs:adapters.blobs,employee:id=>store.employee(id)}).ensureSoul(employee);
+        await repair();
+      }
+      return {ok:true,employee:publicEmployee(await store.employee(id) ?? employee),suspended:company.suspended};
+    }
     if (['pause-company', 'resume-company'].includes(event.operation)) {
       const company = await state.suspend(event.requestId, event.operation === 'pause-company');
       if (company.suspended) await drain(); else await repair();

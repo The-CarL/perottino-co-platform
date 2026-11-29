@@ -12,17 +12,17 @@ import { useCapability } from '../src/company-capabilities.mjs';
 import { createLocalProjectGit } from '../src/project-git-local.mjs';
 import { sourceFiles } from '../src/project-source.mjs';
 
-async function fixture(t) {
+async function fixture(t,ceoId=()=>'ceo') {
   const directory=await mkdtemp(join(tmpdir(),'company-project-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const repo=join(directory,'projects.git'),db=join(directory,'state.sqlite');
   const people={ceo:{id:'ceo',managerId:null},engineer:{id:'engineer',managerId:'ceo'},unrelated:{id:'unrelated',managerId:'ceo'}};
-  const store={employee:async id=>people[id]};
+  const store={employee:async id=>people[id],ceoId};
   let count=0,clock=Date.now();
   const time=()=>clock;
   function open(git=createLocalProjectGit({directory:repo}),getBuild) {
     const records=makeSqliteRecords({filename:db});t.after(()=>records.close());
-    const work=createWork({records,employee:store.employee,now:time});
+    const work=createWork({records,employee:store.employee,ceoId,now:time});
     return {...createProjects({records,work,store,git,getBuild,now:time}),work};
   }
   const service=open();
@@ -40,6 +40,35 @@ const files=[{path:'public/index.html',content:'Tide table'},{path:'test/app.tes
 const rejects=(promise,status)=>assert.rejects(promise,e=>e.status===status);
 const runGit=promisify(execFile);
 async function inspect(repo,...args) {return (await runGit('git',['--git-dir',repo,...args])).stdout.trimEnd();}
+
+test('company project access follows the current chief while earlier project and task ownership stay with their employees',async t=>{
+  let chiefId='ceo';
+  const f=await fixture(t,()=>chiefId);
+  const successor='e-successor';
+  f.people[successor]={id:successor,managerId:null};
+  f.people.ceo.role='CEO';
+  f.people.engineer.managerId=successor;
+  f.people.unrelated.role='CEO';
+  chiefId=successor;
+
+  const {project:prior}=await f.service.execute(successor,'project.get',{projectId:f.projectId});
+  assert.equal(prior.ownerId,'ceo');
+  assert.equal(prior.createdBy,'engineer');
+  assert.deepEqual((await f.service.execute(successor,'project.list')).projects.map(p=>p.id),[prior.id]);
+  await rejects(f.service.execute('ceo','project.list'),403);
+  await rejects(f.service.execute('unrelated','project.list'),403);
+  await rejects(f.service.execute(successor,'project.commit',{projectId:prior.id,taskId:f.taskId,files,requestId:'old-task'}),403);
+
+  const {goal}=await f.service.work.execute('owner','goal.create',{accountableId:'engineer',outcome:'Future app',successCriteria:'It works',requestId:'future-goal'});
+  const {project}=await f.service.execute(successor,'project.create',{goalId:goal.id,name:'New project',requestId:'future-project'});
+  assert.equal(project.createdBy,successor);
+  assert.equal(project.ownerId,'engineer');
+  const {project:attached}=await f.service.execute(successor,'project.attach',{projectId:prior.id,goalId:goal.id,requestId:'attach-future'});
+  assert.deepEqual(attached.goalIds,[f.goalId,goal.id]);
+  chiefId=null;
+  await rejects(f.service.execute(successor,'project.list'),403);
+  await rejects(f.service.execute('ceo','project.list'),403);
+});
 
 test('immutable code, task ownership, repeat PR delivery and a future goal recover through fresh workers',async t=>{
   const f=await fixture(t),write={projectId:f.projectId,taskId:f.taskId,files,requestId:'write'};

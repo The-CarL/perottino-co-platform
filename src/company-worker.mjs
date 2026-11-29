@@ -3,13 +3,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { checkCompanyDecision, companySdkDecision, localCompanyDecision } from './company-decisions.mjs';
 import { capabilitiesFor, useCapability, capabilityFields } from './company-capabilities.mjs';
 import { withSpan, operationEvent } from './telemetry.mjs';
+import { isChiefExecutive } from './executive.mjs';
 
 const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const leaseMs = 150_000;
 const maxSteps = 6; // journal slots per record
 const maxReviewPages = 3;
 const pick = (row, keys) => Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key, row[key]]));
-const employee = row => pick(row, ['id','handle','name','role','managerId','canHire']);
+const employee = row => ({...pick(row, ['id','handle','name','role','managerId','canHire']),isCeo:isChiefExecutive(row)});
 const goal = row => pick(row, ['id','outcome','successCriteria','accountableId','taskCount','openTaskCount','status']);
 const task = row => pick(row, ['id','goalId','assigneeId','reviewerId','title','acceptance','dependencies','status','progress','clarification','evidence','review','workStep']);
 const message = row => pick(row, ['id','senderId','text','seq','replyTo']);
@@ -122,7 +123,7 @@ async function contextFor(actor, unit, execute) {
   }
   const { agents,canReadAwsCosts } = await execute('directory.list', {});
   const people = agents.filter(person => person.desiredState !== 'fired').map(employee);
-  const ctx = { kind:unit.kind, canReadAwsCosts:canReadAwsCosts===true, agent:people.find(person => person.id === actor.id) ?? employee(actor), directory:people };
+  const ctx = { kind:unit.kind, canReadAwsCosts:canReadAwsCosts===true, agent:people.find(person => person.id === actor.id) ?? {...employee(actor),isCeo:false,canHire:false}, directory:people };
   if(unit.kind==='mail') {
     ctx.trustedOwner=true;
     ctx.message=pick(unit.mail,['threadId','messageId','subject','text','canReply']);

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
+import { isChiefExecutive } from './executive.mjs';
 
 export const mailHash = (...values) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 export const failMail = (status, message) => Object.assign(new Error(message), { status });
@@ -30,7 +31,11 @@ export function mailRoute(address,domain,people) {
   const at=address.toLowerCase().split('@');
   if(at.length!==2) return null;
   const members=people.filter(p=>p.desiredState!=='fired');
-  const named=members.find(p=>at[0]==='ceo' ? p.id==='ceo' : p.handle===at[0]);
+  if(at[0]==='ceo') {
+    const executives=members.filter(isChiefExecutive);
+    return executives.length===1 ? executives[0] : null;
+  }
+  const named=members.find(p=>p.handle===at[0]);
   if(named) return named;
   const roles=members.filter(p=>p.role.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')===at[0]);
   return roles.length===1 ? roles[0] : null;
@@ -182,7 +187,7 @@ export function createCompanyMail({records,store,domain='company.invalid',extern
     const result=await append({id,actor,requestHash:mailHash(op,input.to??null,input.threadId??null,input.messageId??null,subject,text),
       threadId:thread?.id,from,to:target,subject,text,members:peer?[employeeId,peer.id].sort():[employeeId],
       sender:employeeId,recipient:peer?.id,direction:peer?'internal':'outbound',contact:peer?null:target,references:refs,inReplyTo:refs.at(-1),
-      notify:!completion,ownerReplyRoute:!peer && employeeId==='ceo' && (anchor?.trustedOwner || anchor?.ownerReplyRoute),rfcMessageId:peer?'<'+id+'@'+domain+'>':null},completion);
+      notify:!completion,ownerReplyRoute:!peer && isChiefExecutive(user) && (anchor?.trustedOwner || anchor?.ownerReplyRoute),rfcMessageId:peer?'<'+id+'@'+domain+'>':null},completion);
     if(!peer && transport?.localCapture) {
       const {dispatchCompanyMail}=await import('./company-mail-outbox.mjs');
       await dispatchCompanyMail({records,store,domain,transport,now});

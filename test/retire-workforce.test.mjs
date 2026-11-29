@@ -2,6 +2,36 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+test('a later retirement archives the consumed marker and fences the next commission', () => {
+  const code = `
+import runpy
+Retirement = runpy.run_path("scripts/retire-workforce.py")["Retirement"]
+r = Retirement.__new__(Retirement)
+r.table, r.stack = "table", "stack"
+batches = []
+r.checked = batches.append
+chief = "e-0123456789abcdef01234567"
+old = {"stackId":{"S":"stack"}, "planDigest":{"S":"old"}, "commissionedEmployeeId":{"S":chief}}
+targets = [("profiles", "DIRECTORY", "AGENT#"+chief)]
+r.record_retirement(old, "new", targets, 1)
+archive, current = [step["Put"] for step in batches[0]]
+assert archive["Item"]["sk"]["S"] == "RETIREMENT#old"
+assert archive["Item"]["commissionedEmployeeId"]["S"] == chief
+assert current["Item"]["planDigest"]["S"] == "new" and "commissionedEmployeeId" not in current["Item"]
+assert current["ExpressionAttributeValues"] == {":old":{"S":"old"}, ":chief":{"S":chief}}
+r.record_retirement(current["Item"], "remaining", [], 0)
+assert len(batches) == 1
+try:
+    r.record_retirement(old, "other", [], 0)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("missing CEO in plan")
+`;
+  const result = spawnSync('python3', ['-c', code], {encoding:'utf8', timeout:10000});
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('retirement selects operational identity keys and preserves evidence and unrelated data', () => {
   const employee = 'e-0123456789abcdef01234567';
   const cases = [

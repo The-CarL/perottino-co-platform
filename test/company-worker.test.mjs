@@ -47,6 +47,34 @@ function fixture(t,adapters = {}) {
 }
 const choice = (op,input={}) => ({op,input});
 
+test('the current CEO receives executive context and promotion tools independently of job titles',async t=>{
+  const {pulse,exec,send,staff}=fixture(t);
+  const current={id:'e-successor',name:'New executive',handle:'executive',role:'Founder',desiredState:'active',isCeo:true};
+  const titled={id:'e-titled',name:'Role only',handle:'role-only',role:'CEO',managerId:current.id,desiredState:'active'};
+  staff.set(current.id,current);staff.set(titled.id,titled);
+  const retired={...staff.get('ceo'),isCeo:false};staff.set(retired.id,retired);
+  for(const [actor,isCeo] of [[current,true],[titled,false],[retired,false]]){
+    await send('What authority do you have?',actor.id);
+    await pulse(actor.id,ctx=>{
+      assert.equal(ctx.agent.isCeo,isCeo);
+      assert.deepEqual(ctx.directory.filter(row=>row.isCeo).map(row=>row.id),[current.id]);
+      for(const op of ['promotion.approve','grant.revoke'])assert.equal(ctx.allowed.includes(op),isCeo);
+      return choice('reply',{text:'Confirmed.'});
+    });
+  }
+  assert.equal(capabilitiesFor({kind:'plan',agent:{id:'ceo'}}).includes('promotion.approve'),true);
+  await send('Is my executive position current?',current.id);
+  await pulse(current.id,ctx=>{
+    assert.equal(ctx.agent.isCeo,false);
+    assert.equal(ctx.allowed.includes('promotion.approve'),false);
+    return choice('pass');
+  },{execute:async(op,input)=>{
+    const data=await exec(current.id,op,input);
+    if(op==='directory.list')data.agents=data.agents.filter(a=>a.id!==current.id);
+    return data;
+  }});
+});
+
 test('conversation decisions survive a lost hire response and persist one delegated task until reviewed', async t => {
   const {pulse,exec,send,hires} = fixture(t);
   const dm = await send('Please investigate the sample dataset and report the number of records.');

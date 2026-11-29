@@ -275,3 +275,23 @@ test('goal closure queues one private source notification atomically; both creat
   assert.ok(!JSON.stringify(queued).includes('Sensitive individual data'));
   assert.ok(!JSON.stringify((await records.list('work-events')).items).includes(source.messageId));
 });
+
+test('a new executive owns new goals and has no automatic access to the former executive’s work',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  let chief='ceo';
+  const roster=new Map(['ceo','successor','impostor'].map(id=>[id,{id,role:'CEO',managerId:null,desiredState:'active'}]));
+  const work=createWork({records,employee:async id=>roster.get(id),ceoId:async()=>chief});
+  const create=actor=>work.execute(actor,'goal.create',request({accountableId:actor,outcome:'Own the brief',successCriteria:'Deliver a verified handoff'}));
+  const {goal:old}=await create('ceo');
+  const {task:oldTask}=await work.execute('ceo','task.create',request({goalId:old.id,assigneeId:'ceo',title:'Prior work',acceptance:'Deliver evidence'}));
+  chief='successor';
+  await assert.rejects(create('ceo'),{status:403});
+  await assert.rejects(create('impostor'),{status:403});
+  const {goal}=await create(chief);
+  assert.equal(goal.accountableId,chief);
+  await assert.rejects(work.execute(chief,'goal.get',{goalId:old.id}),{status:403});
+  await assert.rejects(work.execute(chief,'task.get',{taskId:oldTask.id}),{status:403});
+  assert.deepEqual((await work.execute(chief,'goal.list',{accountableId:chief,unplanned:true})).goals.map(g=>g.id),[goal.id]);
+  assert.equal((await work.execute(chief,'task.list',{assigneeId:chief,available:true})).tasks.length,0);
+});

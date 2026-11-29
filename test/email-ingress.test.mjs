@@ -5,6 +5,9 @@ import { App, Stack } from 'aws-cdk-lib';
 import { CfnInclude } from 'aws-cdk-lib/cloudformation-include';
 import { Template } from 'aws-cdk-lib/assertions';
 import { createEmailIngress } from '../src/email-ingress.mjs';
+import { createCompanyMail } from '../src/company-mail.mjs';
+import { createLocalMailTransport } from '../src/company-mail-outbox.mjs';
+import { makeSqliteRecords } from '../src/foundation-records.mjs';
 
 const domain='office.example.org',topicArn='arn:aws:sns:us-east-1:111111111111:inbound';
 const employees=[
@@ -73,6 +76,59 @@ test('each employee delivery retains its SES receipt through partial retries',as
   const incoming=event(fixture(['ceo@'+domain,'sam@'+domain]));
   await assert.rejects(ingress(incoming),/offline/);ready=true;await ingress(incoming);
   assert.deepEqual([...collected],['ceo/receipt-123','sam/receipt-123']);
+});
+
+test('the reserved office and founder routes follow the commissioned chief without transferring archived correspondence',async t=>{
+  const previous={...employees[0]};
+  const successor={id:'e-12345678',handle:'mara-12345678',role:'Chief Executive Officer',isCeo:true,desiredState:'active'};
+  const pretender={id:'staff',handle:'ceo',role:'CEO',desiredState:'active'};
+  const people=[previous,pretender];
+  const directory={listEmployees:async()=>people,employee:async id=>people.find(person=>person.id===id)};
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const mail=createCompanyMail({domain,store:directory,records,transport:createLocalMailTransport({records})});
+  const receive=createEmailIngress({store:directory,mail,domain,topicArn,readOwnerIdentity:async()=>({address:'founder@example.net',token})});
+  const route=(provider,recipients,body,references=[])=>{
+    const message=fixture(recipients,references,body);
+    message.mail.messageId=provider;
+    return receive(event(message));
+  };
+  const office='ceo@'+domain;
+  const previousMail=()=>route('before-change',[capability],'Original private assignment');
+  assert.equal((await previousMail()).delivered,1);
+  const archived=(await mail.execute(previous.id,'mail.claim',{})).delivery;
+  const response=await mail.execute(previous.id,'mail.finish',{deliveryId:archived.id,token:archived.token,replyText:'Original private reply'});
+  const oldReply=await records.get('mail-messages',response.messageId);
+  people.splice(0,1);
+  assert.deepEqual(await route('no-chief',[office,capability],'No chief'),{delivered:0,ignored:1});
+  assert.equal((await mail.execute(pretender.id,'mail.list',{})).threads.length,0);
+
+  people.push(successor);
+  assert.deepEqual(await previousMail(),{delivered:0,ignored:1});
+  assert.deepEqual(await route('no-chief',[office,capability],'No chief'),{delivered:0,ignored:1});
+  await assert.rejects(mail.execute(successor.id,'mail.get',{threadId:archived.threadId}),{status:404});
+  const personal=successor.handle+'@'+domain;
+  assert.equal((await route('public-office',[office,personal],'Office correspondence')).delivered,1);
+  const ordinary=(await mail.execute(successor.id,'mail.claim',{})).delivery;
+  assert.equal(ordinary.trustedOwner,false);
+  const publicResult=await mail.execute(successor.id,'mail.finish',{deliveryId:ordinary.id,token:ordinary.token,replyText:'Office reply'});
+  const publicReply=await records.get('mail-messages',publicResult.messageId);
+  assert.equal(publicReply.from,office);
+  assert.equal(publicReply.ownerReplyRoute,false);
+
+  const formerWire='<'+oldReply.providerId+'@email.amazonses.com>';
+  assert.equal((await route('new-chief',[capability],'Fresh private assignment',['In-Reply-To: '+formerWire])).delivered,1);
+  const fresh=(await mail.execute(successor.id,'mail.claim',{})).delivery;
+  assert.equal(fresh.trustedOwner,true);
+  assert.notEqual(fresh.threadId,archived.threadId);
+  const sent=await mail.execute(successor.id,'mail.finish',{deliveryId:fresh.id,token:fresh.token,replyText:'Fresh private reply'});
+  const newReply=await records.get('mail-messages',sent.messageId);
+  assert.equal(newReply.from,personal);
+  assert.equal(newReply.ownerReplyRoute,true);
+  assert.equal(newReply.status,'sent');
+  const thread=await mail.execute(successor.id,'mail.get',{threadId:fresh.threadId});
+  assert.deepEqual(thread.messages.map(m=>m.text),['Fresh private assignment','Fresh private reply']);
+  assert.equal((await mail.execute('owner','mail.get',{threadId:archived.threadId})).messages.length,2);
 });
 test('optional receiving and sending roles isolate SES, event origins and foundation writes',()=>{
   const stack=new Stack(new App(),'Mail');new CfnInclude(stack,'Records',{templateFile:fileURLToPath(new URL('../infra/inbound-email.yaml',import.meta.url))});

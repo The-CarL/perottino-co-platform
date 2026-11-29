@@ -55,7 +55,7 @@ export function createEmailIngress({store,mail,domain,topicArn,readOwnerIdentity
           const identity=await readOwnerIdentity();
           if(identity && /^[a-z2-7]{52}$/.test(identity.token??'') && address(identity.address)===singleFrom &&
              secretEqual(to,'owner-'+identity.token+'@'+domain)) {
-            employee=directory.find(p=>p.id==='ceo'&&p.desiredState!=='fired');
+            employee=mailRoute('ceo@'+domain,domain,directory);
             if(employee){to=employee.handle+'@'+domain;trustedOwner=true;}
           }
         } else employee=mailRoute(to,domain,directory);

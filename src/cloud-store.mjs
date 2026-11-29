@@ -86,7 +86,7 @@ export function createCloudStore({ tableName = process.env.PEROTTINO_STATE_TABLE
   // Standalone stores historically seed their first CEO on first use. A retained
   // factory-owned table must remain empty even if opened by a standalone client.
   async function standaloneSeedChecks() {
-    const keys=['COMPANY','WORKFORCE_RETIRED'].map(sk=>({pk:'FACTORY#CONTROL',sk}));
+    const keys=['COMPANY','WORKFORCE_RETIRED','CHIEF_EXECUTIVE'].map(sk=>({pk:'FACTORY#CONTROL',sk}));
     if ((await Promise.all(keys.map(get))).some(Boolean)) return null;
     return keys.map(Key=>({ConditionCheck:{TableName:tableName,Key,ConditionExpression:'attribute_not_exists(pk)'}}));
   }

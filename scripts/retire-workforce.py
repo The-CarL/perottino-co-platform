@@ -148,25 +148,43 @@ class Retirement:
         self.aws("dynamodb", "transact-write-items", "--transact-items",
                  json.dumps([proof, *actions]))
 
+    def record_retirement(self, marker, digest, targets, count):
+        previous_chief = marker.get("commissionedEmployeeId")
+        if marker and not previous_chief:
+            return  # This retirement was already recorded, possibly before an interrupted batch.
+        entry = {**key(CONTROL, MARKER), "stackId": {"S": self.stack},
+                 "retiredAt": {"S": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+                 "planDigest": {"S": digest}, "originalProfiles": {"N": str(count)}}
+        put = {"TableName": self.table, "Item": entry, "ConditionExpression": "attribute_not_exists(pk)"}
+        actions = []
+        if previous_chief:
+            require(("profiles", "DIRECTORY", "AGENT#" + previous_chief["S"]) in targets,
+                    "The commissioned CEO is missing from the retirement plan.")
+            require(marker["stackId"] == entry["stackId"], "Retirement belongs to another stack.")
+            prior_digest = marker["planDigest"]
+            archive = {**marker, **key(CONTROL, "RETIREMENT#" + prior_digest["S"])}
+            actions.append({"Put": {"TableName": self.table, "Item": archive,
+                                    "ConditionExpression": "attribute_not_exists(pk)"}})
+            put.update(ConditionExpression="planDigest=:old AND commissionedEmployeeId=:chief",
+                       ExpressionAttributeValues={":old": prior_digest, ":chief": previous_chief})
+        actions.append({"Put": put})
+        self.checked(actions)
+
     def run(self, args):
         self.drained()
         targets, history = self.targets()
         counts = collections.Counter(k for k, _, _ in targets)
         digest = hashlib.sha256(json.dumps([self.stack, self.version, targets],
                                           separators=(",", ":")).encode()).hexdigest()
-        marker = self.item(CONTROL, MARKER, "pk")
+        marker = self.item(CONTROL, MARKER,
+                           "pk,stackId,retiredAt,planDigest,originalProfiles,commissionedEmployeeId,commissionedRequestId")
         result = {"stackId": self.stack, "targetCounts": counts, "planDigest": digest,
                   "suspended": True, "residentTasks": 0, "retirementRecorded": bool(marker),
                   "historicalRowCounts": history}
         if not args.apply:
             return result
         require(args.apply == digest, "State changed; review a fresh plan digest.")
-        if not marker:
-            self.checked([{"Put": {"TableName": self.table, "Item": {
-                **key(CONTROL, MARKER), "stackId": {"S": self.stack},
-                "retiredAt": {"S": datetime.datetime.now(datetime.timezone.utc).isoformat()},
-                "planDigest": {"S": digest}, "originalProfiles": {"N": str(counts["profiles"])}},
-                "ConditionExpression": "attribute_not_exists(pk)"}}])
+        self.record_retirement(marker, digest, targets, counts["profiles"])
         # Re-read and plan again after any interrupted run; preserved history never enters this list.
         # Keep profiles until all grant and runtime key removals are done.
         ordered = sorted(targets, key=lambda row: row[0] == "profiles")

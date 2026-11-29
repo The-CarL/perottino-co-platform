@@ -68,7 +68,7 @@ function taskIndexes(t) {
   return result;
 }
 
-export function createWork({records,employee,event = eventRows,currentTrace = traceCarrier,canReadSource,canUseMailSource,now = Date.now,leaseMs = 150000}) {
+export function createWork({records,employee,ceoId = () => 'ceo',event = eventRows,currentTrace = traceCarrier,canReadSource,canUseMailSource,now = Date.now,leaseMs = 150000}) {
   requireThat(Number.isSafeInteger(leaseMs) && leaseMs > 0 && leaseMs <= 900000,500,'Invalid task lease.');
   function handoff(prior) {
     const traceparent = currentTrace()?.traceparent ?? prior?.traceparent;
@@ -206,7 +206,7 @@ export function createWork({records,employee,event = eventRows,currentTrace = tr
     const time = now(), at = iso(time);
     if (op === 'goal.create') {
       const accountable = await person(input.accountableId);
-      requireThat(await manages(actor,accountable.id) || (actor === 'ceo' && accountable.id === actor),403,'Only a leader can assign this goal.');
+      requireThat(await manages(actor,accountable.id) || (accountable.id === actor && actor === await ceoId()),403,'Only a leader can assign this goal.');
       const goal = {id:requestKey,...handoff(),...await sourceForCreation(actor,accountable.id,input.source),...await mailSource(actor,accountable.id,input),accountableId:accountable.id,outcome:string(input.outcome,'outcome'),
         successCriteria:string(input.successCriteria,'success criteria'),createdBy:actor,createdAt:at,updatedAt:at,
         status:'active',taskCount:0,openTaskCount:0};
