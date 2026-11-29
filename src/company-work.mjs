@@ -17,6 +17,7 @@ const assignedTasks = id => 'work:tasks:assigned:' + id;
 const goalTasks = id => 'work:tasks:goal:' + id;
 const available = id => 'work:tasks:available:' + id;
 const reviews = id => 'work:tasks:review:' + id;
+const blockers = id => 'work:tasks:blocked:' + id;
 const history = id => 'work:tasks:history:' + id;
 const participants = id => 'work:participation:' + id;
 const index = (pk, sk) => ({pk,sk});
@@ -41,7 +42,7 @@ function fields(row) {
   return rest;
 }
 function publicWork(resource, handoff = false) {
-  const {claimDigest,availableAt,traceContext,source,sourceMail,...rest} = resource;
+  const {claimDigest,availableAt,blockedManagerId,traceContext,source,sourceMail,...rest} = resource;
   return handoff && traceContext ? {...rest,traceContext} : rest;
 }
 function listOf(value,check,max) {
@@ -63,6 +64,7 @@ function goalIndexes(g) {
 function taskIndexes(t) {
   const result = [index(assignedTasks(t.assigneeId),t.id),index(goalTasks(t.goalId),t.id)];
   if (t.status === 'submitted') result.push(index(reviews(t.reviewerId),t.id));
+  if (t.status === 'blocked' && t.blockedManagerId) result.push(index(blockers(t.blockedManagerId),t.id));
   const time = t.status === 'ready' ? (t.availableAt ?? 0) : t.status === 'running' ? t.leaseUntil : t.status === 'waiting' ? t.wakeAt : null;
   if (time != null) result.push(index(available(t.assigneeId),due(time,t.id)));
   return result;
@@ -150,8 +152,8 @@ export function createWork({records,employee,ceoId = () => 'ceo',event = eventRo
     if (status) requireThat((isGoal ? ['active','done'] : taskStates).includes(status),400,'Invalid status.');
     if (isGoal) requireThat(!(input.unplanned && input.closable),400,'Select one goal filter.');
     else {
-      requireThat([input.goalId,input.assigneeId,input.reviewerId].filter(Boolean).length <= 1,400,'Select one task scope.');
-      if (input.available) requireThat(!input.goalId && !input.reviewerId && !status,400,'Availability uses the assignee scope.');
+      requireThat([input.goalId,input.assigneeId,input.reviewerId,input.blockedFor].filter(Boolean).length <= 1,400,'Select one task scope.');
+      if (input.available) requireThat(!input.goalId && !input.reviewerId && !input.blockedFor && !status,400,'Availability uses the assignee scope.');
     }
     let pk = primary;
     if (isGoal) {
@@ -169,6 +171,9 @@ export function createWork({records,employee,ceoId = () => 'ceo',event = eventRo
       const reviewer = identifier(input.reviewerId);
       requireThat(actor === reviewer || actor === 'owner',403,'Review list is outside your scope.');
       pk = reviews(reviewer);
+    } else if (input.blockedFor) {
+      requireThat(actor === identifier(input.blockedFor),403,'Blocker list is outside your scope.');
+      pk = blockers(actor);
     } else {
       const assignee = input.assigneeId ?? (actor === 'owner' ? null : actor);
       if (assignee) {
@@ -193,8 +198,10 @@ export function createWork({records,employee,ceoId = () => 'ceo',event = eventRo
         if (input.reviewerId && row.status !== 'submitted') continue;
         if (!isGoal && input.goalId && !await canReadTask(actor,row)) continue;
         if (input.reviewerId && actor !== 'owner' && !await manages(actor,row.assigneeId)) continue;
+        if (input.blockedFor && (row.status !== 'blocked' || row.blockedManagerId !== actor ||
+          (await employee(row.assigneeId))?.managerId !== actor)) continue;
         if (input.available && (!claimable(row,now()) || !await dependenciesDone(row))) continue;
-        result.push(publicWork(fields(row), input.available || input.reviewerId || input.unplanned || input.closable));
+        result.push(publicWork(fields(row), input.available || input.reviewerId || input.blockedFor || input.unplanned || input.closable));
         if (result.length === limit) return response(i+1 < page.items.length || page.next ? item.sk : undefined);
       }
       after = page.next;
@@ -233,8 +240,9 @@ export function createWork({records,employee,ceoId = () => 'ceo',event = eventRo
       const dependencies = listOf(input.dependencies ?? [],identifier,24);
       for (const id of dependencies) requireThat((await fetch(tasks,id)).goalId === g.id,400,'Dependency belongs to another goal.');
       // Immutable links to previously created tasks cannot introduce a dependency cycle.
-      const task = {id:requestKey,...handoff(g.traceContext),availableAt:time,revision:1,goalId:g.id,assigneeId:assignee.id,reviewerId:assignee.id === g.accountableId
-        ? (assignee.managerId ?? 'owner') : g.accountableId,title:string(input.title,'title',320),
+      const directDelegation = actor !== 'owner' && actor !== assignee.id && actor === assignee.managerId;
+      const reviewerId = directDelegation ? actor : assignee.id === g.accountableId ? (assignee.managerId ?? 'owner') : g.accountableId;
+      const task = {id:requestKey,...handoff(g.traceContext),availableAt:time,revision:1,goalId:g.id,assigneeId:assignee.id,reviewerId,title:string(input.title,'title',320),
         acceptance:string(input.acceptance,'acceptance'),dependencies,status:'ready',attempt:0,workStep:0,
         createdBy:actor,createdAt:at,updatedAt:at};
       await save(changes,tasks,null,task,taskIndexes);
@@ -272,11 +280,12 @@ export function createWork({records,employee,ceoId = () => 'ceo',event = eventRo
     } else if (op === 'task.resume') {
       requireThat(actor === task.assigneeId || await manages(actor,task.assigneeId),403,'Task is outside your scope.');
       requireThat(['waiting','blocked'].includes(task.status),409,'Task is not waiting or blocked.');
+      requireThat(input.ifWorkStep === undefined || input.ifWorkStep === task.workStep,409,'The blocked or waiting work has changed.');
       if (input.clarification != null) {
         requireThat(actor !== task.assigneeId,403,'Only an owner or manager can clarify the assignment.');
         task.clarification = {text:string(input.clarification,'clarification'),by:actor,at};
       }
-      delete task.wakeAt; task.status = 'ready'; task.workStep++; kind = 'task.resumed';
+      delete task.blockedManagerId; delete task.wakeAt; task.status = 'ready'; task.workStep++; kind = 'task.resumed';
     } else {
       requireThat(actor === task.assigneeId,403,'Only the assignee can update its claimed work.');
       requireThat(task.status === 'running' && task.leaseUntil > time && typeof input.claimToken === 'string'
@@ -294,7 +303,11 @@ export function createWork({records,employee,ceoId = () => 'ceo',event = eventRo
             task.wakeAt = input.wakeAt;
           }
           task.status = 'waiting'; kind = 'task.waiting';
-        } else if (op === 'task.block') { task.status = 'blocked'; kind = 'task.blocked'; }
+        } else if (op === 'task.block') {
+          task.status = 'blocked'; kind = 'task.blocked';
+          const managerId = (await person(task.assigneeId)).managerId;
+          if (managerId && managerId !== task.assigneeId) task.blockedManagerId = managerId;
+        }
         else { task.status = input.release === true ? 'ready' : 'running'; kind = 'task.progress'; }
       }
       if (task.status !== 'running') { delete task.claimDigest; delete task.leaseUntil; }

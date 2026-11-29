@@ -29,18 +29,19 @@ export const capabilityFields = {
   'project.review':{projectId:'string',taskId:'string',commitSha:'string',decision:'codeReview',note:'string'},
   'project.merge':{projectId:'string',taskId:'string',commitSha:'string'},
   'project.commit':{projectId:'string',baseSha:'?string',files:'files',remove:'?array'},
-  'delivery.build':{projectId:'string',commitSha:'string'},
+  'delivery.contract':{},'delivery.build':{projectId:'string',commitSha:'string'},
   'delivery.preview':{projectId:'string',buildId:'string',ttlHours:'?integer'},
   'infra.provision':{projectId:'string',ttlHours:'integer'}, 'infra.status':{projectId:'string',resourceId:'string'},
   'delivery.release':{projectId:'string',buildId:'string'},'delivery.rollback':{projectId:'string'},
   'delivery.status':{projectId:'string',taskId:'string',commitSha:'string'},
 };
 const read = ['payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','knowledge.list','search',
-  'governance.get','promotion.list','project.list','project.get','project.history','project.snapshot','project.review.status','delivery.status','infra.status'];
+  'governance.get','promotion.list','project.list','project.get','project.history','project.snapshot','project.review.status','delivery.contract','delivery.status','infra.status'];
 const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.stop','browser.download','browser.screenshot'];
 const write = ['payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
 
 export function capabilitiesFor(ctx) {
+  if (ctx.kind === 'blocker') return ['delivery.contract','task.resume'];
   if (ctx.kind === 'mail' && !ctx.trustedOwner || ctx.kind === 'message' && ctx.message.senderId !== 'owner' &&
       (!ctx.agent.managerId || ctx.message.senderId !== ctx.agent.managerId)) return [];
   const ops = [...read];
@@ -76,6 +77,11 @@ const firstCommitHelp = 'This project has no committed handoff. Submit the initi
 
 export async function useCapability(op,input,{ctx,unit,execute,call,browse,signal}) {
   if (!Object.hasOwn(capabilityFields,op)) throw new Error('Unknown employee capability.');
+  if (op === 'task.resume' && ctx.kind === 'blocker') {
+    if (input.taskId !== unit.task.id || !input.clarification?.trim()) return {error:'Clarify the blocked task in this notice, or pass.'};
+    const {task} = await call(op,{taskId:unit.task.id,clarification:input.clarification,ifWorkStep:unit.task.workStep});
+    return {taskId:task.id,status:task.status,finished:true};
+  }
   if (op === 'cost.report') {
     const {report}=await execute(op,input);
     return small({report:{...report,serviceCount:report.services.length,services:report.services.slice(0,12)}});

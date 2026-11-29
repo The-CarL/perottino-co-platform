@@ -5,7 +5,7 @@ import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { makeDynamoRecords } from './foundation-records.mjs';
 import { eventRows } from './company-events.mjs';
 import { insist, projectFormat, shaFormat, stableId } from './project-source.mjs';
-import { mediaTypes, templateId, validateReport } from './static-template.mjs';
+import { buildContract, mediaTypes, templateId, validateReport } from './static-template.mjs';
 
 const previewKey = 'PUBLICSITE#PREVIEW', prodKey = 'PUBLICSITE#PRODUCTION';
 const limits = { dailyBuilds:32, projectBuilds:64, previews:8, previewHours:168 };
@@ -16,6 +16,7 @@ const busy = () => Object.assign(new Error('Delivery changed. Retry the same req
 const publicBuild = row => row ? {
   projectId:row.projectId, taskId:row.taskId, buildId:row.buildId, commitSha:row.commitSha, template:templateId,
   status:row.status, testsPassed:row.testsPassed ?? 0, ...(row.reason && {reason:row.reason}),
+  ...(row.status==='failed' && {contract:buildContract}),
 } : null;
 const receipt = row => row?.publication ?? null;
 

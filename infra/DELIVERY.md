@@ -4,6 +4,8 @@ The trusted broker reads an immutable Git handoff, runs its JavaScript in an iso
 
 ## Static application template
 
+Employees can call `delivery.contract` before writing a project. It returns the allowed imports, build and test interfaces, and a runnable example. A failed build receipt includes the same contract. To fix a failed revision, the employee keeps the project and task, uses the latest handoff SHA as `baseSha`, and tests the commit returned by the new Git job.
+
 `static-site-v1` accepts a project snapshot of up to 64 UTF-8 files and 64 KiB total. Include `public/index.html` and synchronous `test/*.test.mjs` or `test/*.test.js` tests. The public tree can contain HTML, CSS, JavaScript modules, JSON, CSV, text and SVG. Only files under `public/` are published. Imports can refer to relative JavaScript or JSON files in the snapshot.
 
 An optional `build.mjs` exports a synchronous default function returning an array of generated `{path,content}` public files. It can import source and data from the committed snapshot. The executor compiles these files before the tests, so the tests can import the generated modules. The testing interface supports synchronous `test(name,fn)`, `ok`, `strictEqual` and structural equality of JSON objects and arrays using `deepStrictEqual`. These are a small dependency-free subset of the Node test and assert interfaces. For example, a test of a generated public-data app might contain

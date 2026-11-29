@@ -47,6 +47,87 @@ function fixture(t,adapters = {}) {
 }
 const choice = (op,input={}) => ({op,input});
 
+test('a report can ask its manager for help on a task in a private goal and receive a scoped clarification',async t=>{
+  const {exec,pulse,staff}=fixture(t);
+  for (const [id,managerId] of [['lead','ceo'],['engineer','lead'],['peer','ceo']]) {
+    staff.set(id,{id,handle:id,name:id,role:id,managerId,desiredState:'active'});
+  }
+  const {goal}=await exec('owner','goal.create',{accountableId:'ceo',outcome:'Executive-only goal details',
+    successCriteria:'Reviewed app',requestId:'goal'});
+  const assign=async title=>(await exec('ceo','task.create',{requestId:title,goalId:goal.id,assigneeId:'engineer',
+    title,acceptance:'Passing tests'})).task.id;
+  const taskId=await assign('Build'), other=await assign('Other');
+  const hold=async (id,op,note)=>{
+    const {claimToken}=await exec('engineer','task.claim',{taskId:id,requestId:randomUUID()});
+    return (await exec('engineer',op,{taskId:id,claimToken,note,requestId:randomUUID()})).task;
+  };
+  await hold(other,'task.wait','Waiting on someone else.');
+  const blocked=await hold(taskId,'task.block','Tests import node:fs and the sandbox rejects it.');
+  await assert.rejects(exec('lead','goal.get',{goalId:goal.id}),{status:403});
+  const queue=async actor=>(await exec(actor,'worker.poll',{workerId:actor,leaseMs:150000})).blockedTasks;
+  assert.deepEqual((await queue('lead')).map(row=>row.id),[taskId]);
+  for (const actor of ['peer','ceo','engineer']) assert.deepEqual(await queue(actor),[]);
+  await assert.rejects(exec('peer','task.list',{blockedFor:'lead'}),{status:403});
+  // A queue entry alone cannot authorize a former manager to read the blocker.
+  staff.get('engineer').managerId='ceo';
+  assert.deepEqual(await queue('lead'),[]);
+  staff.get('engineer').managerId='lead';
+  const oneStep={execute:async (op,input)=>{
+    if (op==='task.resume') {
+      assert.equal(input.taskId,taskId);
+      assert.equal(input.ifWorkStep,blocked.workStep);
+    }
+    const result=await exec('lead',op,input);
+    if (op==='worker.poll') result.runtimeSettings.settings.maxSteps=1;
+    return result;
+  }};
+  await pulse('lead',ctx=>{
+    assert.equal(ctx.kind,'blocker');
+    assert.deepEqual(ctx.allowed.slice().sort(),['delivery.contract','pass','task.resume']);
+    assert.equal(ctx.task.progress,blocked.progress);
+    assert.equal(JSON.stringify(ctx).includes(goal.outcome),false);
+    return choice('delivery.contract');
+  },oneStep);
+  await pulse('lead',ctx=>{
+    assert.equal(ctx.steps[0].result.contract.template,'static-site-v1');
+    return choice('task.resume',{taskId:other,clarification:'Act on a different task.'});
+  },oneStep);
+  const clarification='Import the pure renderer and assert the returned HTML.';
+  await pulse('lead',ctx=>{
+    assert.match(ctx.steps[1].result.error,/this notice/);
+    return choice('task.resume',{taskId,clarification});
+  },oneStep);
+  assert.deepEqual(await queue('lead'),[]);
+  assert.equal((await exec('owner','task.get',{taskId:other})).task.status,'waiting');
+  await pulse('engineer',ctx=>{
+    assert.equal(ctx.task.id,taskId);
+    assert.equal(ctx.task.clarification.text,clarification);
+    assert.equal(ctx.task.clarification.by,'lead');
+    return choice('task.block',{note:'A different blocker now requires attention.'});
+  });
+  await assert.rejects(exec('lead','task.resume',{taskId,clarification,ifWorkStep:blocked.workStep,requestId:'stale'}),{status:409});
+  await pulse('lead',ctx=>{
+    assert.deepEqual(ctx.steps,[]);
+    assert.ok(ctx.task.workStep>blocked.workStep);
+    return choice('pass');
+  });
+  assert.equal(await pulse('lead',()=>assert.fail('passed revision must be idle')),'idle');
+  assert.equal((await exec('owner','task.get',{taskId})).task.status,'blocked');
+});
+
+test('a manager who keeps reading a blocker spends five decisions and leaves the task blocked',async t=>{
+  const {exec,pulse,staff}=fixture(t);
+  staff.set('engineer',{id:'engineer',handle:'eng',name:'Eng',role:'Engineer',managerId:'ceo',desiredState:'active'});
+  const {goal}=await exec('owner','goal.create',{accountableId:'ceo',outcome:'Resolve a blocker',successCriteria:'Reviewed',requestId:'goal'});
+  const {task}=await exec('ceo','task.create',{goalId:goal.id,assigneeId:'engineer',title:'Build',acceptance:'Test',requestId:'assign'});
+  await pulse('engineer',()=>choice('task.block',{note:'More information needed.'}));
+  let decisions=0;
+  await pulse('ceo',()=>{decisions++;return choice('delivery.contract');});
+  assert.equal(decisions,5);
+  assert.equal(await pulse('ceo',()=>assert.fail('exhausted blocker must be idle')),'idle');
+  assert.equal((await exec('owner','task.get',{taskId:task.id})).task.status,'blocked');
+});
+
 test('the current CEO receives executive context and promotion tools independently of job titles',async t=>{
   const {pulse,exec,send,staff}=fixture(t);
   const current={id:'e-successor',name:'New executive',handle:'executive',role:'Founder',desiredState:'active',isCeo:true};

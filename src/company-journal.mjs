@@ -28,7 +28,7 @@ export function makeCompanyJournal({ records, now = Date.now }) {
         next.lastAttempt = input.attemptId;
         next.failures++;
         next.retryAt = now() + Math.min(300_000, 2000 * 2 ** Math.min(8, next.failures));
-        if (next.failures === 3 && ['plan','close','task','review'].includes(input.kind)) {
+        if (next.failures === 3 && ['plan','close','task','review','blocker'].includes(input.kind)) {
           const resource = ['plan','close'].includes(input.kind) ? 'goal' : 'task';
           events.push(...eventRows(resource + '.worker_failed', { actor:id, [resource+'Id']:input.workId,
             status:'failed', reasonCode:'retry_limit' },'worker-failure-'+input.id));

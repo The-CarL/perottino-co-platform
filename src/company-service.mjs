@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { buildContract } from './static-template.mjs';
 import { createConversations } from './conversations.mjs';
 import { createWork } from './company-work.mjs';
 import { makeCompanyJournal } from './company-journal.mjs';
@@ -116,6 +117,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
       requireOwner(actor);
       return {links:adapters.observability ?? null};
     }
+    if (op==='delivery.contract') return {contract:buildContract};
     if (op.startsWith('cost.')) return costs.execute(actor,op,input);
     if (op === 'directory' || op === 'directory.list') {
       const roster=await directory(actor === 'owner');
@@ -172,7 +174,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
     if (op.startsWith('memory.')) return memory(actor,op,input);
     if (op.startsWith('journal.')) {
       requireAgent(actor);
-      if (op === 'journal.fail' && ['plan','close','task','review'].includes(input.kind)) {
+      if (op === 'journal.fail' && ['plan','close','task','review','blocker'].includes(input.kind)) {
         const type = ['plan','close'].includes(input.kind) ? 'goal' : 'task';
         const resource = (await work.execute(actor,type+'.get',{[type+'Id']:input.workId}))[type];
         return journal.execute(actor,op,{...input,workId:resource.id});
@@ -182,7 +184,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
     if (op === 'worker.poll') {
       requireAgent(actor);
       const cursors = input.after ?? {};
-      if (typeof cursors !== 'object' || Array.isArray(cursors) || Object.keys(cursors).some(k=>!['review','plan','task','close'].includes(k)))
+      if (typeof cursors !== 'object' || Array.isArray(cursors) || Object.keys(cursors).some(k=>!['review','blocker','plan','task','close'].includes(k)))
         throw problem(400,'Invalid queue cursors.');
       const runtimeSettings=await settings.effective(actor,{});
       if (input.continuation !== true) {
@@ -196,15 +198,16 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
         if (input.continuation === true && !cursors[key]) return {};
         return work.execute(actor,op,{...args,limit:8,...(cursors[key] && {after:cursors[key]})});
       }
-      const [ready,reviews,unplanned,closable] = await Promise.all([
+      const [ready,reviews,blocked,unplanned,closable] = await Promise.all([
         queue('task','task.list',{assigneeId:actor,available:true}),
         queue('review','task.list',{reviewerId:actor,status:'submitted'}),
+        queue('blocker','task.list',{blockedFor:actor}),
         queue('plan','goal.list',{accountableId:actor,unplanned:true}),
         queue('close','goal.list',{accountableId:actor,closable:true}),
       ]);
-      const next = Object.fromEntries([['task',ready],['review',reviews],['plan',unplanned],['close',closable]]
+      const next = Object.fromEntries([['task',ready],['review',reviews],['blocker',blocked],['plan',unplanned],['close',closable]]
         .filter(([,page])=>page.next).map(([key,page])=>[key,page.next]));
-      return { runtimeSettings,readyTasks:ready.tasks ?? [],reviews:reviews.tasks ?? [],unplanned:unplanned.goals ?? [],
+      return { runtimeSettings,readyTasks:ready.tasks ?? [],reviews:reviews.tasks ?? [],blockedTasks:blocked.tasks ?? [],unplanned:unplanned.goals ?? [],
         closable:closable.goals ?? [],...(Object.keys(next).length && {next}) };
     }
     if (op === 'worker.heartbeat') {

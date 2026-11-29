@@ -95,6 +95,36 @@ test('concurrent planners and workers are fenced; expired workers cannot publish
   assert.equal((await own('claim',{})).task.status,'running');
 });
 
+test('the direct delegator receives a report’s submission while other and existing assignments retain their reviewer',async t=>{
+  const {execute,goal,records}=fixture(t);
+  const {id:goalId}=await goal('ceo');
+  const assign=async(by,to,title)=>(await execute(by,'task.create',request({
+    goalId,assigneeId:to,title,acceptance:'Provide a tested result',
+  }))).task;
+  await assign('ceo','lead','Coordinate delivery');
+  const direct=await assign('lead','engineer','Implement the app');
+  const byOwner=await assign('owner','engineer','Check the public data');
+  const bySelf=await assign('engineer','engineer','Publish notes');
+  const indirect=await assign('ceo','engineer','Verify a metric');
+  const ceoOwn=await assign('ceo','ceo','Report the result');
+  assert.equal(ceoOwn.reviewerId,'owner');
+
+  // Snapshot the historical route on a still-ready task. Its review queue is created on submission.
+  const earlier=await assign('lead','engineer','Review a pre-upgrade assignment');
+  const {pk,sk,version,...value}=await records.get('work:tasks',earlier.id);
+  assert.ok(await records.transact([{pk,sk,expect:version,value:{...value,reviewerId:'ceo'}}]));
+  for (const task of [direct,byOwner,bySelf,indirect,earlier]) {
+    const {claimToken}=await execute('engineer','task.claim',request({taskId:task.id}));
+    await execute('engineer','task.submit',request({taskId:task.id,claimToken,evidence:['Passing checks']}));
+  }
+  const queued=async reviewer=>(await execute(reviewer,'task.list',{reviewerId:reviewer,status:'submitted'})).tasks.map(t=>t.id).sort();
+  assert.deepEqual(await queued('lead'),[direct.id]);
+  assert.deepEqual(await queued('ceo'),[byOwner.id,bySelf.id,indirect.id,earlier.id].sort());
+  await execute('lead','task.review',request({taskId:direct.id,decision:'accept',note:'Verified the implementation'}));
+  assert.deepEqual(await queued('lead'),[]);
+  assert.equal((await execute('ceo','task.get',{taskId:direct.id})).task.review.by,'lead');
+});
+
 test('resuming preserves progress and records clarifications from authenticated leaders on the original task',async t=>{
   const {execute,goal,task}=fixture(t);
   const {id:taskId}=await task((await goal()).id,'engineer');

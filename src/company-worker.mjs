@@ -19,6 +19,7 @@ const workActions = {
   plan: ['task.create','employee.hire','pass', ...shared],
   task: ['task.progress','task.wait','task.block','task.submit','task.create','employee.hire', ...shared],
   review: ['task.review','pass','browse'],
+  blocker: ['pass'],
   close: ['goal.close','task.create','pass','browse'],
 };
 
@@ -92,7 +93,7 @@ async function choose(actor, execute, workerId, now,onSettings) {
 
 async function chooseFromPage(actor, execute, queues, now) {
   for (const [kind, rows, field] of [
-    ['review',queues.reviews,'task'], ['plan',queues.unplanned,'goal'],
+    ['review',queues.reviews,'task'], ['blocker',queues.blockedTasks,'task'], ['plan',queues.unplanned,'goal'],
     ['task',queues.readyTasks,'task'], ['close',queues.closable,'goal'],
   ]) {
     for (const row of rows ?? []) {
@@ -117,6 +118,12 @@ async function chooseFromPage(actor, execute, queues, now) {
 }
 
 async function contextFor(actor, unit, execute) {
+  if (unit.kind === 'blocker') {
+    // A direct manager can receive the task even when its goal and related
+    // tasks are private to other employees.
+    const ctx = {kind:'blocker',agent:employee(actor),task:task(unit.task),runtime:unit.runtime};
+    return {...ctx,allowed:permitted(ctx)};
+  }
   if(unit.kind==='mail' && !unit.mail.trustedOwner) {
     const ctx={kind:'mail',agent:employee(actor),trustedOwner:false,message:pick(unit.mail,['subject','text','canReply'])};
     ctx.allowed=permitted(ctx);return ctx;
@@ -286,8 +293,9 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
       let entry = unit.entry ?? (await execute('journal.get', { id })).entry;
       const limit=unit.runtime?.settings?.maxSteps??maxSteps;
       const review = unit.kind === 'review';
-      const start = review ? entry.steps.filter(step => step.result).length : 0;
-      const end = review ? Math.min(start + limit,maxSteps) : limit;
+      const resumable = review || unit.kind === 'blocker';
+      const start = resumable ? entry.steps.filter(step => step.result).length : 0;
+      const end = resumable ? Math.min(start + limit,maxSteps) : limit;
       for (let index = start; index < end; index++) {
         const prior = entry.steps[index];
         if (prior?.result) { if (prior.result.finished) return 'worked'; continue; }
@@ -299,7 +307,10 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
           if (mode === 'bedrock' && !settings?.modelId) throw new Error('Missing model configuration.');
           // Use the authenticated settings even when inbound mail receives a restricted prompt.
           const options = settings && { settings: { modelId:settings.modelId, reasoningEffort:settings.reasoningEffort } };
-          const choice = checkCompanyDecision(await decide(modelContext, signal, options));
+          // An unresolved blocker stays available for a human. After five
+          // decisions, persist a pass so future idle polls spend no model calls.
+          const choice = unit.kind === 'blocker' && index === maxSteps - 1
+            ? {op:'pass',input:{}} : checkCompanyDecision(await decide(modelContext, signal, options));
           entry = (await execute('journal.stage',{ id,index,decision:choice })).entry;
         }
         let result;
@@ -316,6 +327,7 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
         if (entry.steps[index].result.finished) return 'worked';
       }
       if (review && (end < maxSteps || unit.page + 1 < maxReviewPages)) return 'worked';
+      if (unit.kind === 'blocker') return 'worked';
       if(unit.kind==='task' && ctx.task.workStep<12) {
         // A task can exceed the per-pulse decision limit. Persist only bounded
         // receipts; never copy file contents, email text or browser bodies.

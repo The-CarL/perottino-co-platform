@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { handler } from '../src/delivery-executor.mjs';
+import { createCompanyService } from '../src/company-service.mjs';
+import { capabilitiesFor, useCapability } from '../src/company-capabilities.mjs';
 import { createDeployments, createDockerExecutor, expirePreviews, serveDelivery, startLocalDelivery } from '../src/company-deployments.mjs';
 import { stableId } from '../src/project-source.mjs';
 
@@ -13,6 +15,25 @@ function snapshot(content='<main>Transit departures</main>') {
     {path:'test/app.test.mjs',content:suite}];
 }
 const execute=files=>handler({template:'static-site-v1',files});
+
+test('employees can inspect and execute the build contract, including recovery from a prohibited import',async t=>{
+  const broken=snapshot();
+  broken[2].content="import fs from 'node:fs';";
+  const {records,service}=fixture({}, {projects:{getSnapshot:async(_actor,ref)=>({...ref,files:broken})}});
+  t.after(()=>records.close());
+  const broker=createCompanyService({records,store:{employee:async()=>({id:'engineer',desiredState:'active'})}});
+  const ctx={kind:'task',agent:{id:'engineer'}};
+  assert.ok(capabilitiesFor(ctx).includes('delivery.contract'));
+  const {contract}=await useCapability('delivery.contract',{},{ctx,call:(op,args)=>broker.execute('engineer',op,args)});
+  const failed=await service.build('engineer',input);
+  assert.equal(failed.reason,'invalid_module');
+  assert.deepEqual(failed.contract,contract);
+  assert.deepEqual((await service.status('engineer',input)).build.contract,contract);
+  const working=await handler({template:contract.template,files:contract.exampleFiles});
+  assert.equal(working.status,'passed');
+  assert.equal(working.testsPassed,1);
+  assert.match(working.files.find(f=>f.path==='public/index.html').content,/<h1>Example<\/h1>/);
+});
 
 test('isolated JavaScript compiles generated public assets, imports actual source and tests it',async()=>{
   const files=snapshot().filter(x=>x.path!=='public/index.html');

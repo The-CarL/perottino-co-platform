@@ -38,11 +38,13 @@ A goal records an outcome, success criteria and one accountable employee. For a 
 | --- | --- |
 | Ready → Running | The assignee claims due work after every dependency passes review. The claim carries an expiring token and increments the attempt. A replacement claim fences the earlier worker. |
 | Running → Ready, Waiting or Blocked | The assignee records its progress or reason. A released task returns to the queue, a scheduled wait becomes eligible at its wake time, and a blocked task needs an explicit resume. On resume, the owner or a manager in the assignee’s reporting line can clarify the assignment. The latest clarification and its author accompany the task on subsequent pulses and the original progress stays in its history. |
-| Running → Submitted | The assignee supplies evidence for the deliverable. The task enters the designated review queue. |
+| Running → Submitted | The assignee supplies evidence. When a manager assigned the task to a direct report, it enters that manager's review queue. Previously issued tasks keep their recorded reviewer. |
 | Submitted → Ready or Done | An independent manager in scope or the owner inspects the submission, records a decision and explains it. Requesting changes reopens the task for the assignee. |
 | Active goal → Done | The goal has at least one task and every task has an accepted review. The accountable employee or an authorized leader can close it. |
 
 When a goal originates in a company conversation, the service verifies that both its creator and its accountable employee can read the exact source message. Closing that goal queues one completion notice in the same transaction. The notice replies to the original request. An explicitly composed handoff can carry verified PR and preview links to the owner who requested the work in a direct message. Group conversations, peer requests and closures without a handoff receive the completion status and goal ID. Company-wide work views omit the private conversation and message IDs.
+
+A new blocked transition also places the task in the direct manager's queue. The manager can clarify and resume that revision, or leave it blocked for later intervention. An untimed coordination wait still needs an explicit resume. [Worker](src/company-worker.mjs)
 
 A logical command carries a stable request ID. Goal and task mutations commit the record, indexes, request receipt, immutable work history where applicable and an audit event together. A retry with the same input returns the original result. Stale claims cannot overwrite later progress. New tasks, submissions and independent review are separate business decisions, including when different employees carry them out. [Domain](src/company-work.mjs) · [Concurrency and recovery tests](test/company-work.test.mjs)
 
