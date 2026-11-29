@@ -126,7 +126,8 @@ test('the hosted template grants cost reads only to the broker and fixes its lin
   }
   for(const [name,role] of Object.entries(r).filter(([,item])=>item.Type==='AWS::IAM::Role')) {
     const grants=role.Properties.Policies.flatMap(p=>p.PolicyDocument.Statement).filter(row=>[row.Action].flat().some(a=>a.startsWith('ce:')));
-    assert.deepEqual(grants,name==='FactoryRole'?[{Effect:'Allow',Action:'ce:GetCostAndUsage',Resource:'arn:aws:billing::'+config.account+':billingview/primary'},
+    assert.deepEqual(grants,name==='FactoryRole'?[{Effect:'Allow',Action:'ce:GetCostAndUsage',Resource:[
+      'arn:aws:billing::'+config.account+':billingview/primary','arn:aws:ce:us-east-1:'+config.account+':/GetCostAndUsage']},
       {Effect:'Allow',Action:'ce:ListCostAllocationTags',Resource:'*'}]:[]);
   }
   for(const name of ['OwnerFn','ManagerFn']) assert.equal(r[name].Properties.Environment.Variables.PEROTTINO_COST_ACCOUNT,config.account);

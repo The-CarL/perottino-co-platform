@@ -84,7 +84,11 @@ test('two commercial accounts synthesize independently, including optional HTTPS
   const to = render(t, config);
   assert.equal(to.environment.name, 'aws://222222222222/us-east-2');
   assert.deepEqual(to.template, render(t, config).template);
-  assert.doesNotMatch(JSON.stringify(to.template), /111111111111\.dkr|:111111111111:|us-east-1|carloperottino\.com/);
+  // The commercial Cost Explorer endpoint stays in us-east-1 for an Ohio deployment.
+  const templateJson=JSON.stringify(to.template);
+  const costEndpointArn='arn:aws:ce:us-east-1:222222222222:/GetCostAndUsage';
+  assert.ok(templateJson.includes(costEndpointArn));
+  assert.doesNotMatch(templateJson.replace(costEndpointArn,''), /111111111111\.dkr|:111111111111:|us-east-1|carloperottino\.com/);
   const r = to.template.Resources;
   assert.deepEqual(props(r, 'Domain').DomainNameConfigurations, [{ CertificateArn: config.customDomain.certificateArn,
     EndpointType: 'REGIONAL', SecurityPolicy: 'TLS_1_2' }]);

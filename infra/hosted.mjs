@@ -198,7 +198,11 @@ export function synthHosted(config, provenance, outdir) {
   const paymentSetupTags={StringEquals:{'aws:RequestTag/factory:s':scope,'aws:RequestTag/perottino:assessment':scope,'aws:RequestTag/perottino:purpose':'employee-payment-method'},
     'ForAllValues:StringEquals':{'aws:TagKeys':['factory:s','perottino:assessment','perottino:purpose']}};
   // The report supplies its account and tag filters server-side. Tag status has no IAM resource type.
-  const costRead=allow('ce:GetCostAndUsage','arn:aws:billing::'+account+':billingview/primary');
+  // Cost Explorer also authorizes the API operation itself in its us-east-1 endpoint region.
+  const costRead=allow('ce:GetCostAndUsage',[
+    'arn:aws:billing::'+account+':billingview/primary',
+    'arn:aws:ce:us-east-1:'+account+':/GetCostAndUsage',
+  ]);
   const costTagStatus=allow('ce:ListCostAllocationTags','*');
   const factoryRole = role('FactoryRole', lambda, [costRead,costTagStatus,logWrite, traceWrite, delivery.invokeStatement,allow('lambda:InvokeFunction',arn(gitWorker)),
     {...allow(['secretsmanager:CreateSecret','secretsmanager:TagResource'],paymentSecrets),Condition:paymentSetupTags},
