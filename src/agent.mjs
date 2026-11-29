@@ -316,7 +316,7 @@ export function createDecisionServer(decide = sdkDecision, decideCompany) {
       const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(60_000)]);
       let decision;
       if (company) {
-        if (!['message','mail','plan','task','review','close'].includes(context?.kind) || !context.agent?.id ||
+        if (!['message','mail','plan','task','review','blocker','close'].includes(context?.kind) || !context.agent?.id ||
             !Array.isArray(context.allowed)) { res.writeHead(400).end(); return; }
         const { companySdkDecision, checkCompanyDecision } = await import('./company-decisions.mjs');
         const settings=context.transportSettings;

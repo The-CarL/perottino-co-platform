@@ -277,12 +277,22 @@ test('isolated company sidecar authenticates and validates the company decision 
   delete process.env.PEROTTINO_BEDROCK_WORKER_SOCKET;
   process.env.PEROTTINO_BEDROCK_WORKER_TOKEN = randomUUID();
   const server = createDecisionServer(() => assert.fail('Legacy decision route invoked'), ctx =>
-    choice('reply',{text:'I received ' + ctx.message.text}));
+    ctx.kind==='blocker' ? choice('task.resume',{taskId:ctx.task.id,clarification:'Use the pure renderer.'}) :
+      choice('reply',{text:'I received ' + ctx.message.text}));
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   process.env.PEROTTINO_BEDROCK_WORKER_URL = 'http://127.0.0.1:' + server.address().port;
   const context = {kind:'message',agent:{id:'ceo'},message:{text:'the brief'},allowed:['reply']};
   assert.deepEqual(await requestCompanyDecision(context),choice('reply',{text:'I received the brief'}));
+  const {exec,pulse,staff}=fixture(t);
+  staff.set('engineer',{id:'engineer',handle:'eng',name:'Eng',role:'Engineer',managerId:'ceo',desiredState:'active'});
+  const {goal}=await exec('owner','goal.create',{accountableId:'ceo',outcome:'Build the app',successCriteria:'Pass tests',requestId:'goal'});
+  const {task}=await exec('ceo','task.create',{goalId:goal.id,assigneeId:'engineer',title:'Build',acceptance:'Test',requestId:'assign'});
+  await pulse('engineer',()=>choice('task.block',{note:'The renderer test failed.'}));
+  await pulse('ceo',requestCompanyDecision,{actor:{id:'ceo'},mode:'bedrock'});
+  const repaired=(await exec('owner','task.get',{taskId:task.id})).task;
+  assert.equal(repaired.status,'ready');
+  assert.equal(repaired.clarification.text,'Use the pure renderer.');
   process.env.PEROTTINO_BEDROCK_WORKER_TOKEN = randomUUID();
   await assert.rejects(requestCompanyDecision(context),/worker could not complete/);
 });
