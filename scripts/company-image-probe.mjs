@@ -34,9 +34,9 @@ async function broker() {
     KeySchema:[{AttributeName:'pk',KeyType:'HASH'},{AttributeName:'sk',KeyType:'RANGE'}] }));
   client.destroy();
   const state = createFactoryState({tableName}), store = createCloudStore({tableName,resident:true});
-  const company = await state.configure({ stackId:'company-image',requestId:'setup',enabled:true,create:true,
+  const company = await state.configure({ stackId:'company-image',requestId:'setup',enabled:true,create:true,bootstrapCeo:true,
     employeeLimit:2,deployment:{revision:'image'} });
-  await store.ensureCEO();
+  await store.ensureCEO({bootstrapRequestId:'setup'});
   const { generation } = await store.employee('ceo');
   await store.bindEmployeeTask({agentId:'ceo',taskArn,generation});
   const lock = await state.lock('ceo',Date.now());

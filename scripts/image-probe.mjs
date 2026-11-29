@@ -89,9 +89,9 @@ async function setup() {
   assert.match((await gateway('/chat.js',auth)).body, /messages\.post/);
   const {createFactoryState} = await import('./src/factory-state.mjs');
   await createFactoryState({tableName}).configure({stackId:'image-smoke',requestId:'image-setup',enabled:true,
-    deployment:{revision:'image-v1'},employeeLimit:2,create:true});
+    deployment:{revision:'image-v1'},employeeLimit:2,create:true,bootstrapCeo:true});
   const dbStore = await store();
-  await dbStore.ensureCEO();
+  await dbStore.ensureCEO({bootstrapRequestId:'image-setup'});
   const ceo = await dbStore.employee('ceo');
   await dbStore.bindEmployeeTask({agentId:'ceo', generation:ceo.generation, taskArn});
   await dbStore.hireEmployee({callerId:'owner',name:'Image verifier',handle:'image-verifier',role:'Engineer',
