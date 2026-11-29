@@ -8,6 +8,7 @@ import path from 'node:path';
 
 export const browserSessionSeconds = Object.freeze({document:90,interactive:900});
 const deadlineMs = 30_000;
+const refusedDocumentStatuses = new Set([400,401,403,404,405,406,410,413,414,415,416,422,451]);
 const deniedIPv4 = new BlockList();
 for (const [ip, prefix] of [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10],
@@ -123,9 +124,17 @@ async function fetchDocument(url, address, signal, useProxy) {
         resolve({ redirect: res.headers.location }); res.destroy(); return;
       }
       const type = (res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-      if (res.statusCode < 200 || res.statusCode >= 300 || !['text/html', 'text/plain'].includes(type) ||
+      const success = res.statusCode >= 200 && res.statusCode < 300;
+      if (!success || !['text/html', 'text/plain'].includes(type) ||
           (res.headers['content-encoding'] && res.headers['content-encoding'] !== 'identity')) {
-        reject(new Error('This page did not return a readable HTML or text document.')); res.destroy(); return;
+        const error = new Error('This page did not return a readable HTML or text document.');
+        // A GitHub rate limit may present as 403. Keep temporary responses on
+        // the existing retry path and expose only a fixed code to the employee.
+        const throttled = res.headers['retry-after'] !== undefined ||
+          (res.statusCode === 403 && res.headers['x-ratelimit-remaining'] === '0');
+        if (success || (refusedDocumentStatuses.has(res.statusCode) && !throttled))
+          Object.assign(error,{status:400,code:'BROWSER_DOCUMENT_UNREADABLE'});
+        reject(error); res.destroy(); return;
       }
       const chunks = [];
       let size = 0;

@@ -21,6 +21,41 @@ test('browser enforces URL and private-address boundaries before a request', asy
   }
 });
 
+test('the document reader distinguishes unreadable documents from transient upstream failures', async t => {
+  const unreadable = 'BROWSER_DOCUMENT_UNREADABLE';
+  const cases = [
+    { path:'/json', status:200, headers:{'content-type':'application/json'}, definitive:true },
+    { path:'/encoded', status:200, headers:{'content-encoding':'gzip'}, definitive:true },
+    { path:'/missing', status:404, definitive:true },
+    { path:'/unsupported', status:415, definitive:true },
+    ...[408,425,429,500,503].map(status => ({ path:'/status-'+status, status })),
+    { path:'/throttled', status:403, headers:{'retry-after':'60'} },
+    { path:'/limit', status:403, headers:{'x-ratelimit-remaining':'0'} },
+    { path:'/disconnect' },
+  ];
+  const secretBody = 'private-upstream-response-marker';
+  const server = http.createServer((req,res) => {
+    const route = cases.find(item => item.path===req.url);
+    if (!route?.status) { req.socket.destroy(); return; }
+    res.writeHead(route.status, {'content-type':'text/html',...route.headers}).end(secretBody);
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = 'http://127.0.0.1:'+server.address().port;
+  let renders = 0;
+  const browse = makeBrowser({fixtureOrigin:origin,render:async () => { renders++; }});
+  for (const route of cases) {
+    await assert.rejects(browse(origin+route.path), error => {
+      if (route.definitive) assert.equal(error.code,unreadable,route.path);
+      else assert.notEqual(error.code,unreadable,route.path);
+      assert.ok(!(String(error)+JSON.stringify(error)).includes(secretBody),route.path);
+      return true;
+    });
+  }
+  assert.equal(renders,0);
+});
+
 test('real Chromium reads the approved document, blocks subresources, and handles redirects and request limits', async t => {
   // This fixture is checked-in markup. CI containers commonly prohibit Chromium user
   // namespaces. Limit the override to this test process and this document.

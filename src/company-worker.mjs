@@ -321,7 +321,10 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
           // validation denial can inform the next decision without a fake reply.
           const declined = [400,403,404,409,422].includes(error.status);
           if (!declined || error.code === 'MANAGER_DENIED') throw error;
-          result = { error:'The service declined this action (' + error.status + ').' };
+          const unreadable = error.code === 'BROWSER_DOCUMENT_UNREADABLE' && ['browse','search'].includes(entry.steps[index].decision.op);
+          result = { error:unreadable
+            ? 'This URL did not provide a readable document. Choose a public HTML or plain-text page. For a GitHub pull request, use the PR page or its /files page. For a company project, inspect the producing task and commit with project.snapshot and review the current SHA when authorized.'
+            : 'The service declined this action (' + error.status + ').' };
         }
         entry = (await execute('journal.confirm',{id,index,result})).entry;
         if (entry.steps[index].result.finished) return 'worked';

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
 import { mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,6 +8,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { createCompanyService } from '../src/company-service.mjs';
+import { createEmployeeFactory } from '../src/factory.mjs';
+import { brokerDocumentReader } from '../src/agentcore-browser.mjs';
 import { createLocalProjectGit } from '../src/project-git-local.mjs';
 import { createDeployments } from '../src/company-deployments.mjs';
 import { handler as executeBuild } from '../src/delivery-executor.mjs';
@@ -43,9 +46,59 @@ function fixture(t,adapters = {}) {
     await exec('owner','messages.post',{conversationId:conversation.id,text,requestId:randomUUID()});
     return conversation;
   };
-  return { pulse,exec,send,staff,hires };
+  return { pulse,exec,send,staff,hires,records };
 }
 const choice = (op,input={}) => ({op,input});
+
+test('a reviewer changes document sources after a definitive broker refusal and completes the review',async t=>{
+  const {pulse,exec,staff,records}=fixture(t);
+  const paths=[];
+  const server=createServer((req,res)=>{
+    paths.push(req.url);
+    if (req.url==='/api/pr') res.writeHead(415,{'content-type':'application/json'}).end('private upstream diagnostic');
+    else if (req.url==='/unavailable') res.writeHead(503).end();
+    else res.writeHead(200,{'content-type':'text/plain'}).end('Reviewed change from fixture');
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const origin='http://127.0.0.1:'+server.address().port;
+  const binding={agentId:'ceo',taskArn:'task/ceo',generation:1},capability='test-reader';
+  Object.assign(staff.get('ceo'),{generation:1,taskGeneration:1,taskArn:binding.taskArn});
+  const factory=createEmployeeFactory({
+    store:{employee:id=>staff.get(id)},recordsFor:()=>records,
+    state:{company:()=>({enabled:true,version:1,epoch:1,deployment:{revision:'test'}}),
+      run:()=>({capability,stage:'started',arn:binding.taskArn,epoch:1,revision:'test',generation:1})},
+    adapters:{browser:()=>({execute:(actor,op,input)=>{
+      assert.equal(op,'browser.document');
+      return brokerDocumentReader({records,actor,input,fixtureOrigin:origin,
+        control:async()=>({start:async()=>'session',connect:async()=>({close:async()=>{}}),stop:async()=>{},close(){}}),
+        read:async(_browser,doc)=>({title:'PR files',text:doc.body.toString('utf8')})});
+    }})},
+  });
+  const command=companyCommand(binding,{functionName:'broker',capability,InvokeCommand:class{constructor(input){this.input=input;}},
+    client:{async send({input}) {
+      return {Payload:Buffer.from(JSON.stringify(await factory.manager(JSON.parse(input.Payload))))};
+    }}});
+  const browse=(url,{requestId,signal})=>command('browser.document',{url,requestId},signal);
+  await assert.rejects(browse(origin+'/unavailable',{requestId:'transient'}),{status:503});
+  staff.set('engineer',{id:'engineer',handle:'eng',role:'Engineer',managerId:'ceo',desiredState:'active'});
+  const {goal}=await exec('owner','goal.create',{accountableId:'ceo',outcome:'Review the change',successCriteria:'Read the source',requestId:'goal'});
+  const {task}=await exec('ceo','task.create',{goalId:goal.id,assigneeId:'engineer',title:'Change',acceptance:'Source reviewed',requestId:'assign'});
+  await pulse('engineer',()=>choice('task.submit',{note:'Ready for review',evidence:['Pull request']}));
+  await pulse('ceo',ctx=>{
+    assert.equal(ctx.kind,'review');
+    if (!ctx.steps.length) return choice('browse',{url:origin+'/api/pr'});
+    if (ctx.steps.length===1) {
+      assert.match(ctx.steps[0].result.error,/plain-text page.*\/files.*project\.snapshot.*current SHA/);
+      assert.doesNotMatch(ctx.steps[0].result.error,/private upstream diagnostic/);
+      return choice('browse',{url:origin+'/pr/files'});
+    }
+    assert.equal(ctx.steps[1].result.text,'Reviewed change from fixture');
+    return choice('task.review',{decision:'accept',note:'Verified the changed source.'});
+  },{browse});
+  assert.deepEqual(paths,['/unavailable','/api/pr','/pr/files']);
+  assert.equal((await exec('owner','task.get',{taskId:task.id})).task.status,'done');
+});
 
 test('a report can ask its manager for help on a task in a private goal and receive a scoped clarification',async t=>{
   const {exec,pulse,staff}=fixture(t);
