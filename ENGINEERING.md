@@ -14,7 +14,12 @@ The implementing agent owns the review of platform changes. Review the final com
 
 The owner's dashboard shows the roster, explicit work, review requests and recent work events. Directory opens a DM with any employee. Chat holds DMs and private groups the owner participates in. An employee-to-employee conversation appears for the owner only through the audited, read-only Admin view. Group members choose whether to request a reply and from whom. Conversation-scoped memories preserve the source message ID. A greeting exercises the conversation path without creating a goal or task. [Conversations](src/conversations.mjs) · [Owner console](public/index.html)
 
-The founder acceptance test begins with an emailed app brief. It follows the code review and preview, restarts the local service, advances the clock a week and requests an update on the same thread. The hosted equivalent requires a verified SES domain and a token for the projects repository. Promotion checks cover required evidence, project and role restrictions, direct-report capacity and revocation. Track outcome quality, elapsed time, actual spend and owner interventions. [Executable acceptance test](test/company-acceptance.test.mjs)
+The founder acceptance test begins with an emailed app brief. It follows the code review and preview, restarts the local service, advances the clock a week and requests an update on the same thread. The hosted test uses a verified SES domain, the existing projects PAT for pushes, PR creation and merges, and a GitHub App under the same owner's account for independent PR reviews. Promotion checks cover required evidence, project and role restrictions, direct-report capacity and revocation. Track outcome quality, elapsed time, actual spend and owner interventions. [Executable acceptance test](test/company-acceptance.test.mjs)
+
+### Open setup for the hosted end-to-end test
+
+- [ ] **Carlo — enroll the reviewer App.** Register a GitHub App under `The-CarL` with webhooks disabled and **Pull requests → Read and write**. Install it only on `The-CarL/perottino-co-projects`. Save `appId`, `installationId` and `privateKey` (the full PEM) in the existing `/perottino-co/github/reviewer` secret in `us-east-1`. [Enrollment instructions](infra/PROJECTS.md#enroll-the-github-reviewer)
+- [ ] **Kai and Mara — finish the existing test after enrollment.** Kai reviews the current tested commit on projects PR #14 again. Verify that GitHub records the App's review as `APPROVED` and that the protected merge succeeds. Mara then replies on the original founder email thread with the merge commit. [Projects PR #14](https://github.com/The-CarL/perottino-co-projects/pull/14)
 
 ## Runtime and authority
 
