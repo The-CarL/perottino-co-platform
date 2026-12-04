@@ -126,7 +126,18 @@ export function synthHosted(config, provenance, outdir) {
   const ecs = 'ecs-tasks.amazonaws.com', lambda = 'lambda.amazonaws.com';
   const ecsArn = 'arn:aws:ecs:' + region + ':' + account + ':';
   const browser = 'arn:aws:bedrock-agentcore:' + region + ':aws:browser/aws.browser.v1';
+  const gitSecret = config.projectsGitSecretArn;
+  const reviewerSecret = config.projectsGitReviewerSecretArn;
+  const localSecretArn = new RegExp('^arn:aws:secretsmanager:'+region+':'+account+':secret:[A-Za-z0-9/_.+=@-]+-[A-Za-z0-9]{6}$');
+  if (gitSecret) requireField(gitSecret !== config.ownerSecretArn && localSecretArn.test(gitSecret),'projectsGitSecretArn');
+  if (reviewerSecret !== undefined) {
+    requireField(gitSecret && typeof reviewerSecret === 'string' && localSecretArn.test(reviewerSecret) &&
+      reviewerSecret !== gitSecret && reviewerSecret !== config.ownerSecretArn,'projectsGitReviewerSecretArn');
+  }
+  const projectsRepo=config.projectsRepository ?? 'The-CarL/perottino-co-projects';
+  requireField(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(projectsRepo),'projectsRepository');
   const executionRole = role('ExecutionRole', ecs, [logWrite, allow('ecr:GetAuthorizationToken', '*'),
+    ...(gitSecret ? [allow('secretsmanager:GetSecretValue',gitSecret)] : []),
     { ...allow(['ecr:BatchCheckLayerAvailability', 'ecr:GetDownloadUrlForLayer', 'ecr:BatchGetImage'], repo),
       Condition: scopeTags('runtime-images') }], ecsArn + '*');
   // Build these two ARNs by the deterministic Lambda name to avoid an IAM/RunTask
@@ -147,9 +158,11 @@ export function synthHosted(config, provenance, outdir) {
     RequiresCompatibilities: ['FARGATE'], Cpu: cpu, Memory: memory, RuntimePlatform: { OperatingSystemFamily: 'LINUX', CpuArchitecture: 'X86_64' },
     TaskRoleArn: arn(workerRole), ExecutionRoleArn: arn(executionRole), ContainerDefinitions: [{
       Name: 'worker', Image: config.workerImage, User: '1000:1000', Command: ['node', 'src/resident.mjs'],
+      ...(gitSecret && { Secrets: [{ Name: 'GH_TOKEN', ValueFrom: gitSecret }] }),
       Essential: true, StopTimeout: 30, LinuxParameters: { InitProcessEnabled: true, Capabilities: { Drop: ['ALL'] } },
       Environment: Object.entries({ NODE_ENV: 'production', ...telemetryEnv, PEROTTINO_SERVICE: 'resident', PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1',
         PEROTTINO_FACTORY_MANAGER_ARN: functionArn('m'), PEROTTINO_BEDROCK_MODEL: config.bedrockModel,
+        PEROTTINO_WORKSPACE: '/work', PEROTTINO_PROJECTS_REPOSITORY: projectsRepo,
         PEROTTINO_BEDROCK_MODELS:models.map(m=>m.id).join(','),PEROTTINO_BROWSER_VIA_BROKER:'1' }).map(([Name, Value]) => ({ Name, Value })),
       LogConfiguration: { LogDriver: 'awslogs', Options: { 'awslogs-region': region, 'awslogs-group': logs.ref, 'awslogs-stream-prefix': 'employee' } },
     }] }));
@@ -168,16 +181,6 @@ export function synthHosted(config, provenance, outdir) {
   const taskArnPattern = ecsArn + 'task/' + clusterName + '/*';
   const sameCluster = { ArnEquals: { 'ecs:cluster': arn(cluster) } };
   const delivery = addProjectDelivery({stack,resource,role,fn,arn,allow,logWrite,state,prefix,account,region});
-  const gitSecret = config.projectsGitSecretArn;
-  const reviewerSecret = config.projectsGitReviewerSecretArn;
-  const localSecretArn = new RegExp('^arn:aws:secretsmanager:'+region+':'+account+':secret:[A-Za-z0-9/_.+=@-]+$');
-  if (gitSecret) requireField(gitSecret !== config.ownerSecretArn && localSecretArn.test(gitSecret),'projectsGitSecretArn');
-  if (reviewerSecret !== undefined) {
-    requireField(gitSecret && typeof reviewerSecret === 'string' && localSecretArn.test(reviewerSecret) &&
-      reviewerSecret !== gitSecret && reviewerSecret !== config.ownerSecretArn,'projectsGitReviewerSecretArn');
-  }
-  const projectsRepo=config.projectsRepository ?? 'The-CarL/perottino-co-projects';
-  requireField(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(projectsRepo),'projectsRepository');
   const gitRole = role('GitRole',lambda,[logWrite,
     ...(gitSecret ? [allow('secretsmanager:GetSecretValue',gitSecret)] : []),
     ...(reviewerSecret ? [allow('secretsmanager:GetSecretValue',reviewerSecret)] : []),

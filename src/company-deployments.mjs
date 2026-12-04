@@ -47,8 +47,8 @@ export function createDeployments({records,projects,execute,origin,policy={},now
   insist(Array.isArray(productionAgents) && productionAgents.every(item => typeof item?.agentId === 'string' &&
     projectFormat.test(item.projectId)),400,'Production policy requires exact project and employee IDs.');
 
-  async function authorized(actor,input) {
-    const snapshot = await projects.getSnapshot(actor,{projectId:input.projectId,taskId:input.taskId,commitSha:input.commitSha});
+  async function authorized(actor,input,source=false) {
+    const snapshot = await projects.getSnapshot(actor,{projectId:input.projectId,taskId:input.taskId,commitSha:input.commitSha},{source});
     insist(snapshot?.projectId===input.projectId && snapshot.taskId===input.taskId && snapshot.commitSha===input.commitSha,
       403,'Snapshot does not match the authorized task.');
     return snapshot;
@@ -57,7 +57,7 @@ export function createDeployments({records,projects,execute,origin,policy={},now
     const pk=identity(input);
     request(input);
     insist(shaFormat.test(input.commitSha),400,'A committed Git SHA is required.');
-    const snapshot=await authorized(actor,input);
+    const snapshot=await authorized(actor,input,true);
     const buildId=stableId('b',templateId,input.projectId,input.taskId,input.commitSha);
     const binding={projectId:input.projectId,taskId:input.taskId,commitSha:input.commitSha,buildId};
     for(let retry=0;retry<12;retry++) {

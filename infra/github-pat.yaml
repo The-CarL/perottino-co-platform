@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Retained writer and reviewer credential slots for the Perottino & Co. projects Git worker.
+Description: Retained writer and reviewer credential slots for employee checkouts and independent GitHub reviews.
 Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
@@ -22,10 +22,10 @@ Resources:
           - The owner supplies the credential value separately.
     Properties:
       Name: /perottino-co/github/reviewer
-      Description: Independent GitHub reviewer for project PRs. The owner supplies GitHub App credentials or a fine-grained reviewer token.
+      Description: GitHub App signing credentials for independent project PR reviews. The owner supplies the App ID, installation ID and private key.
 Outputs:
   ProjectsGitTokenArn:
-    Description: Secret reference for a future Git worker IAM policy.
+    Description: Writer secret ARN for ECS employee credential injection and trusted GitHub API reads.
     Value: !Ref ProjectsGitToken
   ProjectsGitReviewerSecretArn:
     Description: Reviewer secret reference for the trusted Git worker.

@@ -28,6 +28,8 @@ export const capabilityFields = {
   'project.review.status':{projectId:'string',taskId:'string',commitSha:'string'},
   'project.review':{projectId:'string',taskId:'string',commitSha:'string',decision:'codeReview',note:'string'},
   'project.merge':{projectId:'string',taskId:'string',commitSha:'string'},
+  'project.merge.confirm':{projectId:'string',taskId:'string',commitSha:'string'},
+  'project.handoff':{projectId:'string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
   'project.commit':{projectId:'string',baseSha:'?string',files:'files',remove:'?array'},
   'delivery.contract':{},'delivery.build':{projectId:'string',commitSha:'string'},
   'delivery.preview':{projectId:'string',buildId:'string',ttlHours:'?integer'},
@@ -46,9 +48,9 @@ export function capabilitiesFor(ctx) {
       (!ctx.agent.managerId || ctx.message.senderId !== ctx.agent.managerId)) return [];
   const ops = [...read];
   if (ctx.canReadAwsCosts===true) ops.push('cost.report');
-  if (ctx.kind === 'task' || ctx.kind === 'review') ops.push('messages.receipts','project.review','project.merge');
+  if (ctx.kind === 'task' || ctx.kind === 'review') ops.push('messages.receipts','project.review',ctx.nativeWorkspace ? 'project.merge.confirm' : 'project.merge');
   if (!['review','close'].includes(ctx.kind)) ops.push(...write);
-  if (ctx.kind === 'task') ops.push('project.create','project.commit','delivery.build','delivery.preview','delivery.release','delivery.rollback','infra.provision');
+  if (ctx.kind === 'task') ops.push('project.create',ctx.nativeWorkspace ? 'project.handoff' : 'project.commit','delivery.build','delivery.preview','delivery.release','delivery.rollback','infra.provision');
   if (['message','plan','mail','task'].includes(ctx.kind)) ops.push('project.attach','task.resume');
   if (isChiefExecutive(ctx.agent) && ['message','plan','mail','task'].includes(ctx.kind)) ops.push('promotion.approve','grant.revoke');
   return ops;
@@ -102,7 +104,8 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   }
   if (op === 'project.list') return small(await execute(op,{...input,goalId:input.goalId??ctx.goal?.id,limit:12}));
   if (op === 'project.create') return small(await call(op,{name:input.name,goalId:ctx.goal.id,taskId:unit.task.id}));
-  if (op === 'project.review' || op === 'project.merge') {
+  if (op === 'project.handoff') return small(await call(op,{...input,taskId:unit.task.id}));
+  if (['project.review','project.merge','project.merge.confirm'].includes(op)) {
     if (ctx.kind === 'review') {
       if (input.taskId !== unit.task.id) return {error:'Use the producing task currently under review.'};
       return small(await call(op,input));
@@ -112,7 +115,7 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   if (op === 'project.snapshot') {
     if (!shaFormat.test(input.commitSha)) {
       const {project} = await execute('project.get',{projectId:input.projectId});
-      if (!project.latestHandoff) return {error:firstCommitHelp};
+      if (!project.latestHandoff) return {error:ctx?.nativeWorkspace ? 'No pull request is recorded. Open a PR from your checkout and record its number and SHA with project.handoff.' : firstCommitHelp};
       const {taskId,sha} = project.latestHandoff;
       return {error:'Use the producing task ID and exact commit SHA from a project handoff.',latest:{taskId,commitSha:sha}};
     }

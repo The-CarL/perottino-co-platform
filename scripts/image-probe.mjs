@@ -1,8 +1,9 @@
 // Runs inside the built images. DynamoDB Local and the synthetic service endpoints
 // share an isolated loopback network. Explicit memory commands need no model.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { rootCertificates } from 'node:tls';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -112,6 +113,36 @@ async function native() {
   const {chromium} = await import('playwright-core');
   assert.equal(typeof chromium.connectOverCDP,'function');
   assert.match(execFileSync('node',['node_modules/@openai/codex/bin/codex.js','--version'],{encoding:'utf8'}), /codex/);
+}
+
+function checkout() {
+  // Run as the image's employee UID in its real Fargate workspace, offline.
+  const dir = mkdtempSync(join(process.env.PEROTTINO_WORKSPACE, 'smoke-'));
+  const origin = join(dir, 'remote.git');
+  const repo = join(dir, 'checkout');
+  const run = (args, cwd = dir) => execFileSync('git', args, {cwd, encoding:'utf8', stdio:['ignore','pipe','pipe']}).trim();
+  assert.equal(run(['config','--get-urlmatch','credential.helper','https://github.com/example/projects.git']), '!/usr/bin/gh auth git-credential');
+  const syntheticWriter = 'synthetic-packaged-checkout-credential';
+  const credential = execFileSync('git',['credential','fill'],{
+    cwd:dir, encoding:'utf8', input:'protocol=https\nhost=github.com\n\n',
+    env:{PATH:process.env.PATH,HOME:dir,GH_TOKEN:syntheticWriter,GIT_TERMINAL_PROMPT:'0'},
+  });
+  assert.ok(credential.split('\n').includes('password='+syntheticWriter),'Git must obtain the injected token through GitHub CLI');
+  assert.match(execFileSync('gh',['pr','merge','--help'],{encoding:'utf8'}), /--match-head-commit/);
+  run(['init','--bare','--initial-branch=main',origin]);
+  run(['clone',origin,repo]);
+  run(['switch','-c','work/employee'],repo);
+  const file = join(repo,'hello.test.mjs');
+  const command = ['--test',file];
+  writeFileSync(file,"import assert from 'node:assert/strict'; assert.equal(1+1,3);");
+  assert.equal(spawnSync('node',command).status,1);
+  writeFileSync(file,"import assert from 'node:assert/strict'; assert.equal(1+1,2);");
+  execFileSync('node',command);
+  assert.equal(run(['--git-dir='+origin,'branch','--list']), '');
+  run(['add','hello.test.mjs'],repo);
+  run(['-c','user.name=Employee','-c','user.email=employee@example.invalid','commit','-m','Test hello'],repo);
+  run(['push','--set-upstream','origin','work/employee'],repo);
+  assert.equal(run(['--git-dir='+origin,'rev-parse','refs/heads/work/employee']),run(['rev-parse','HEAD'],repo));
 }
 
 async function secondMessage() {
@@ -240,6 +271,6 @@ async function deliveryExecutor() {
   assert.equal(report.testsPassed,1);
   assert.deepEqual(report.files,[page]);
 }
-const phases = {fixtures, setup, native, secondMessage, verify, pause, goals, factory, owner, manager, mail, mailSender, projectGit, deliveryExecutor};
+const phases = {fixtures, setup, native, checkout, secondMessage, verify, pause, goals, factory, owner, manager, mail, mailSender, projectGit, deliveryExecutor};
 if (!Object.hasOwn(phases, phase)) throw new Error('Unknown image smoke phase');
 await phases[phase]();

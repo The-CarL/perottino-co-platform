@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
-import {createLocalProjectGit} from '../src/project-git-local.mjs';
+import {createLocalProjectGit,localPullNumber} from '../src/project-git-local.mjs';
+
+import { pathFor, taskBranch } from '../src/project-source.mjs';
 
 const exec = promisify(execFile);
 
@@ -26,7 +28,7 @@ async function fixture(t) {
     };
     return {...job, ...await git.deliver(job)};
   }
-  return {open, git, initial, inspect, deliver};
+  return {open,git,initial,inspect,deliver,directory,repo};
 }
 
 test('concurrent local PR merges preserve both projects and replay their individual Git receipts', async t => {
@@ -70,7 +72,7 @@ test('a local peer review records the exact decision once and rejects a changed 
   const handoff = await deliver('a','1','An app');
   const reviewId = 'r-' + 'd'.repeat(32);
   const review = {reviewerId:'reviewer', decision:'approve', reviewId};
-  const receipt = {id:reviewId, url:null, sha:handoff.sha, prNumber:handoff.pr.number,state:'COMMENTED'};
+  const receipt = {id:reviewId, url:null, sha:handoff.sha, prNumber:handoff.pr.number,state:'APPROVED'};
   assert.deepEqual(await Promise.all([git.publishReview(handoff,review), open().publishReview(handoff,review)]), [receipt, receipt]);
   const marker = 'refs/perottino/peer-reviews/'+handoff.jobId+'/'+reviewId;
   assert.deepEqual(JSON.parse(await inspect('cat-file','-p',marker)), {...review,sha:handoff.sha,prNumber:handoff.pr.number});
@@ -84,4 +86,36 @@ test('a local peer review records the exact decision once and rejects a changed 
   await git.merge(handoff);
   assert.deepEqual(await open().publishReview(handoff,review),receipt);
   await assert.rejects(git.publishReview(handoff,{...review,reviewId:'r-'+'e'.repeat(32)}), conflict);
+});
+
+test('the local adapter verifies a native checkout, independently reviews it, and observes an ordinary Git merge', async t => {
+  const {git,repo,directory,initial} = await fixture(t);
+  const checkout = join(directory,'checkout');
+  const run = async (...args) => (await exec('git',['-C',checkout,...args])).stdout.trim();
+  await exec('git',['clone',repo,checkout]);
+  await run('config','user.name','Test engineer');
+  await run('config','user.email','engineer@example.invalid');
+  const work = {projectId:'p-'+'d'.repeat(32),taskId:'work-1'};
+  const branch = taskBranch(work), path = pathFor(work.projectId);
+  await run('switch','-c',branch);
+  await mkdir(join(checkout,path),{recursive:true});
+  await writeFile(join(checkout,path,'index.html'),'Hello\n');
+  await run('add',path);
+  await run('commit','-m','Create project');
+  const sha = await run('rev-parse','HEAD');
+  await run('push','origin',branch);
+  const binding = {...work,sha,prNumber:localPullNumber(work)};
+  const observed = await git.inspectPull(binding);
+  assert.equal(observed.baseSha,initial);
+  const handoff={...work,jobId:'j-'+'e'.repeat(32),native:true,...observed};
+  assert.deepEqual(await git.readSnapshot(handoff),[{path:'index.html',content:'Hello\n'}]);
+  const proof = await git.publishReview(handoff,{reviewId:'r-'+'f'.repeat(32),reviewerId:'test-reviewer',decision:'approve'});
+  assert.equal(proof.state,'APPROVED');
+  await assert.rejects(git.confirmMerge(handoff),{status:409});
+  await run('switch','main');
+  await run('merge','--no-ff','-m','Merge reviewed branch',branch);
+  const mergeSha = await run('rev-parse','HEAD');
+  await run('push','origin','main');
+  assert.deepEqual(await git.confirmMerge(handoff),{sha,mergeSha,prNumber:binding.prNumber});
+  await assert.rejects(git.inspectPull(binding),{status:409});
 });

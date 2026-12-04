@@ -1,16 +1,15 @@
-import { author, branchFor, commitMessage, fault, insist, jobSpec, mergeAttribution, mergeSpec, mergeTrailers, pathFor, projectsRepository, reviewSpec, shaFormat } from './project-source.mjs';
+import { fault, inspectSpec, insist, mergeSpec, pathFor, projectsRepository, reviewSpec, shaFormat, sourceFiles, taskBranch } from './project-source.mjs';
 import { operationEvent, operationFailure } from './telemetry.mjs';
 import { getProjectsReviewerCredential } from './project-reviewer-credential.mjs';
 
 export function createGitHubProjects({ repository: configured, getToken, getReviewerToken, fetchImpl=fetch }) {
   const repository=projectsRepository(configured);
   const apiRoot='https://api.github.com/repos/'+repository;
-  const owner=repository.split('/')[0];
   async function session(credential) {
     const token=credential ?? await getToken();
     insist(typeof token==='string' && token.length>0 && token.length<=4096 && !/[\r\n]/.test(token),503,'Projects Git credential unavailable.');
     return async function request(path,{method='GET',body,allow=[]}={}) {
-      const url = ['/user','/graphql'].includes(path) ? 'https://api.github.com'+path : apiRoot+path;
+      const url = apiRoot+path;
       const result=await fetchImpl(url,{method,redirect:'error',signal:AbortSignal.timeout(12_000),
         headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'perottino-projects',
           Authorization:'Bearer '+token,...(body && {'Content-Type':'application/json'})},...(body && {body:JSON.stringify(body)})});
@@ -33,7 +32,6 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
       && !info.default_branch.includes('..'),502,'Invalid default branch.');
     return info;
   }
-  const ref=branch=>'/git/ref/heads/'+branch.split('/').map(encodeURIComponent).join('/');
   function treeSha(obj) { insist(shaFormat.test(obj?.sha),502,'Invalid Git object identity.');return obj.sha; }
   async function checkDirectory(api,tree,name) {
     const folder=await api('/git/trees/'+tree);
@@ -43,8 +41,7 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
     insist(entry.type==='tree' && entry.mode==='040000',409,'Project destination is not a directory.');
     return treeSha(entry);
   }
-  async function openSession(input,credential) {
-    const handoff = mergeSpec(input,repository);
+  async function pullSession(handoff,credential) {
     const api = await session(credential);
     const info = await repoInfo(api);
     const path = '/pulls/' + handoff.pr.number;
@@ -54,32 +51,74 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
         pr.head?.ref === handoff.branch && pr.head.sha === handoff.sha &&
         pr.head.repo?.full_name?.toLowerCase() === repository.toLowerCase() &&
         pr.base.repo?.full_name?.toLowerCase() === repository.toLowerCase(),
-      409,'The pull request target or head has changed since review.');
+      409,'The pull request target or head has changed.');
       return pr;
     }
-    return {handoff,api,info,path,readPull};
+    return {api,path,readPull};
+  }
+  async function inspectPull(input) {
+    const binding = inspectSpec(input);
+    const {projectId,prNumber,sha} = binding;
+    const branch = taskBranch(binding);
+    const pr = {number:prNumber,url:'https://github.com/'+repository+'/pull/'+prNumber};
+    const {readPull} = await pullSession({pr,branch,sha});
+    const pull = await readPull();
+    insist(pull.state === 'open' && !pull.merged,409,'An open pull request is required.');
+    insist(shaFormat.test(pull.base.sha),502,'Invalid GitHub base commit.');
+    return {repo:repository,path:pathFor(projectId),baseSha:pull.base.sha,branch,sha,pr};
+  }
+  async function readSnapshot(input) {
+    const handoff = mergeSpec(input,repository);
+    const api = await session();
+    const commit = await api('/git/commits/'+handoff.sha);
+    insist(treeSha(commit) === handoff.sha,502,'Unexpected GitHub commit.');
+    const apps = await checkDirectory(api,treeSha(commit.tree),'apps');
+    const projectTree = apps && await checkDirectory(api,apps,handoff.projectId);
+    insist(projectTree,409,'The project directory is missing from this commit.');
+    const listing = await api('/git/trees/'+projectTree+'?recursive=1');
+    insist(!listing.truncated && Array.isArray(listing.tree),409,'The project exceeds preview limits.');
+    const blobs = listing.tree.filter(entry => entry.type !== 'tree');
+    insist(blobs.length > 0 && blobs.length <= 64,400,'A preview supports 1–64 files.');
+    let total = 0;
+    for (const entry of blobs) {
+      insist(entry.type === 'blob' && ['100644','100755'].includes(entry.mode) &&
+        typeof entry.path === 'string' && Number.isSafeInteger(entry.size) && entry.size >= 0,
+      400,'The preview requires regular project files.');
+      treeSha(entry);
+      total += entry.size + Buffer.byteLength(entry.path);
+    }
+    insist(total <= 65_536,400,'The preview exceeds 64 KiB.');
+    const files = await Promise.all(blobs.map(async entry => {
+      const blob = await api('/git/blobs/'+entry.sha);
+      insist(treeSha(blob) === entry.sha && blob.encoding === 'base64' && typeof blob.content === 'string',
+        502,'Invalid GitHub blob.');
+      const bytes = Buffer.from(blob.content,'base64');
+      insist(bytes.length === entry.size,502,'GitHub returned an incomplete blob.');
+      let content;
+      try { content = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes); }
+      catch { throw fault(400,'The preview requires UTF-8 project files.'); }
+      return {path:entry.path,content};
+    }));
+    return sourceFiles(files);
   }
   async function publishReview(input,decision) {
+    const handoff = mergeSpec(input,repository);
     const {reviewerId,reviewId,decision:outcome} = reviewSpec(decision);
-    // The trusted credential helper verifies the installation bot identity. PAT identity is verified below.
     const reviewer = await getReviewerToken?.();
-    const installation = reviewer != null && typeof reviewer === 'object';
-    if (installation) insist(typeof reviewer.token === 'string' && Number.isSafeInteger(reviewer.actorId) &&
-      reviewer.actorId > 0,503,'Could not verify the GitHub App reviewer.');
-    const {handoff,api,path,readPull} = await openSession(input,installation ? reviewer.token : reviewer);
+    insist(typeof reviewer?.token === 'string' && Number.isSafeInteger(reviewer.actorId) &&
+      reviewer.actorId > 0,503,'Enroll the projects reviewer GitHub App to publish a review.','reviewer_unconfigured');
+    const {api,path,readPull} = await pullSession(handoff,reviewer.token);
     async function readOpenPull() {
       const pull = await readPull();
       insist(pull.state === 'open' && !pull.merged,409,'The reviewed pull request is closed.');
       return pull;
     }
     const pull = await readOpenPull();
-    const actorId = installation ? reviewer.actorId : (await api('/user')).id;
-    insist(Number.isSafeInteger(actorId) && actorId > 0 && Number.isSafeInteger(pull.user?.id) &&
-      pull.user.id > 0,503,'Could not verify the GitHub review identity.');
-    const native = reviewer != null;
-    if (native) insist(actorId !== pull.user.id,409,'Configure a GitHub reviewer distinct from the pull request author.');
-    const event = native ? (outcome === 'approve' ? 'APPROVE' : 'REQUEST_CHANGES') : 'COMMENT';
-    const state = {APPROVE:'APPROVED',REQUEST_CHANGES:'CHANGES_REQUESTED',COMMENT:'COMMENTED'}[event];
+    const actorId = reviewer.actorId;
+    insist(Number.isSafeInteger(pull.user?.id) && pull.user.id > 0,503,'Could not verify the GitHub PR author.');
+    insist(actorId !== pull.user.id,409,'The App cannot review its own pull request.');
+    const event = outcome === 'approve' ? 'APPROVE' : 'REQUEST_CHANGES';
+    const state = outcome === 'approve' ? 'APPROVED' : 'CHANGES_REQUESTED';
     const text = 'Project peer review by `' + reviewerId + '` for `' + handoff.sha + '`: ' +
       (outcome === 'approve' ? 'approved.' : 'changes requested.') + '\n\n<!-- perottino-peer-review:' + reviewId + ' -->';
     const reviews = path + '/reviews';
@@ -98,7 +137,7 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
       insist(Array.isArray(rows),502,'Invalid GitHub review list.');
       for (const row of rows) {
         const existing = receipt(row);
-        if (existing) return existing;
+        if (existing) { await readOpenPull(); return existing; }
       }
       if (rows.length < 100) break;
       insist(page < 5,409,'Could not reconcile the full GitHub review history.');
@@ -111,85 +150,16 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
     await readOpenPull();
     return published;
   }
-  async function merge(input,attribution) {
-    const actors = mergeAttribution(attribution);
-    const {handoff,api,info,path,readPull} = await openSession(input);
-    function mergedReceipt(pr) {
-      insist(pr.merged === true && shaFormat.test(pr.merge_commit_sha),503,'GitHub has not confirmed the merge.');
-      return {sha:handoff.sha,mergeSha:pr.merge_commit_sha,prNumber:pr.number};
-    }
+  async function confirmMerge(input) {
+    const handoff = mergeSpec(input,repository);
+    const {readPull} = await pullSession(handoff);
     const pr = await readPull();
-    if (pr.merged) return mergedReceipt(pr);
-    insist(pr.state === 'open' && !pr.draft,409,'The reviewed pull request must be open and ready for merge.');
-    insist(pr.mergeable !== false && !['blocked','behind','dirty','draft'].includes(pr.mergeable_state),
-      409,'GitHub merge rules or conflicts prevent this merge.','branch_blocked');
-    insist(pr.mergeable === true && typeof pr.mergeable_state === 'string' && pr.mergeable_state !== 'unknown',
-      503,'GitHub is still evaluating merge readiness.');
-    // Ask for the repository's aggregate review decision rather than counting reviews or using an admin bypass.
-    const query = 'query($owner:String!, $repo:String!, $number:Int!) { repository(owner:$owner, name:$repo) { pullRequest(number:$number) { headRefOid baseRefName reviewDecision } } }';
-    const rules = await api('/graphql',{method:'POST',body:{query,variables:{
-      owner,repo:repository.split('/')[1],number:handoff.pr.number,
-    }}});
-    const gate = rules?.data?.repository?.pullRequest;
-    insist(!rules?.errors?.length && gate && Object.hasOwn(gate,'reviewDecision'),503,'Could not confirm GitHub review requirements.');
-    insist(gate.headRefOid === handoff.sha && gate.baseRefName === info.default_branch,409,'The reviewed pull request has changed.');
-    insist(gate.reviewDecision === null || gate.reviewDecision === 'APPROVED',409,'GitHub requires an approving review.','review_required');
-    // The SHA condition is enforced by GitHub on the write. Do not update the base ref directly.
-    const mergeMethod = info.allow_merge_commit !== false ? 'merge' : info.allow_squash_merge ? 'squash' : 'rebase';
-    const body = {sha:handoff.sha,merge_method:mergeMethod};
-    if (actors && mergeMethod !== 'rebase') body.commit_message = mergeTrailers(actors);
-    const result = await api(path + '/merge',{method:'PUT',body,
-      allow:[403,404,405,409,422]});
-    // Re-read the actual PR when GitHub rejects a request or a prior response was lost.
-    const after = await readPull();
-    if (after.merged) return mergedReceipt(after);
-    if (!result?.merged) throw fault(409,'GitHub declined the merge. Verify the PR head, checks and required reviews.','provider_rejected');
-    throw fault(503,'GitHub has not confirmed the merge.');
+    insist(pr.merged === true && pr.state === 'closed',409,'The reviewed pull request has not merged.');
+    insist(shaFormat.test(pr.merge_commit_sha),503,'GitHub has not confirmed the merge commit.');
+    return {sha:handoff.sha,mergeSha:pr.merge_commit_sha,prNumber:pr.number,
+      ...(typeof pr.merged_at === 'string' && Number.isFinite(Date.parse(pr.merged_at)) && {mergedAt:pr.merged_at})};
   }
-  return {
-    repo:repository,
-    merge,
-    publishReview,
-    async head() {
-      const api=await session();
-      const branch=(await repoInfo(api)).default_branch;
-      return treeSha((await api(ref(branch))).object);
-    },
-    async deliver(input) {
-      const job=jobSpec(input), api=await session();
-      const base=(await repoInfo(api)).default_branch, branch=branchFor(job), path=pathFor(job.projectId);
-      const parent=await api('/git/commits/'+job.baseSha);
-      insist(treeSha(parent)===job.baseSha,502,'Unexpected Git parent.');
-      const root=treeSha(parent.tree), apps=await checkDirectory(api,root,'apps');
-      if (apps) await checkDirectory(api,apps,job.projectId);
-      // Build only regular blobs under this project, then replace precisely its subtree in the base snapshot.
-      const projectTree=treeSha(await api('/git/trees',{method:'POST',body:{tree:job.files.map(f=>({
-        path:f.path,content:f.content,mode:'100644',type:'blob'}))}}));
-      const tree=treeSha(await api('/git/trees',{method:'POST',body:{base_tree:root,tree:[{path,mode:'040000',type:'tree',sha:projectTree}]}}));
-      const who={...author,date:job.createdAt};
-      const sha=treeSha(await api('/git/commits',{method:'POST',body:{message:commitMessage(job),tree,parents:[job.baseSha],author:who,committer:who}}));
-      await api('/git/refs',{method:'POST',body:{ref:'refs/heads/'+branch,sha},allow:[422]});
-      const tip=await api(ref(branch));
-      insist(tip.ref==='refs/heads/'+branch && tip.object?.type==='commit' && tip.object.sha===sha,409,'Job branch has a different commit.');
-      const query=new URLSearchParams({state:'all',base,head:owner+':'+branch,per_page:'10'}).toString();
-      const find=async()=>{
-        const pulls=await api('/pulls?'+query);
-        insist(Array.isArray(pulls),502,'Invalid GitHub pull request list.');
-        return pulls.find(p=>p.head?.ref===branch && p.base?.ref===base &&
-          p.head?.repo?.full_name?.toLowerCase()===repository.toLowerCase() && p.base?.repo?.full_name?.toLowerCase()===repository.toLowerCase());
-      };
-      let pr=await find();
-      if (!pr) {
-        pr=await api('/pulls',{method:'POST',allow:[422],body:{head:branch,base,title:'Update '+job.projectId,
-          body:'Company task '+job.taskId+'\n\nEmployee '+job.agentId+'\n\nJob '+job.jobId,maintainer_can_modify:false}});
-        if (!pr) pr=await find();
-      }
-      insist(pr?.head?.sha===sha && pr.head.ref===branch && pr.base?.ref===base &&
-        pr.head.repo?.full_name?.toLowerCase()===repository.toLowerCase() && pr.base.repo?.full_name?.toLowerCase()===repository.toLowerCase() &&
-        Number.isSafeInteger(pr.number) && pr.number>0,409,'Could not reconcile the project pull request.');
-      return {repo:repository,path,baseSha:job.baseSha,branch,sha,pr:{number:pr.number,url:'https://github.com/'+repository+'/pull/'+pr.number}};
-    },
-  };
+  return {repo:repository,inspectPull,readSnapshot,publishReview,confirmMerge};
 }
 
 export function createRemoteProjectGit({functionName=process.env.PEROTTINO_PROJECTS_GIT_ARN,repository:configured=process.env.PEROTTINO_PROJECTS_REPOSITORY,client}={}) {
@@ -203,16 +173,24 @@ export function createRemoteProjectGit({functionName=process.env.PEROTTINO_PROJE
         ...(work?.taskId && {observation:{taskId:work.taskId,goalId:work.goalId}})}))}));
       insist(result.StatusCode===200 && !result.FunctionError,503,'Projects Git worker is unavailable.');
       const reply=JSON.parse(Buffer.from(result.Payload).toString('utf8'));
-      if (!reply?.ok) throw fault([400,403,409].includes(reply?.status)?reply.status:503,'Projects Git worker declined the operation.');
+      if (!reply?.ok) {
+        if (reply?.reason === 'reviewer_unconfigured') throw fault(503,'Enroll the projects reviewer GitHub App to publish a review.',reply.reason);
+        throw fault([400,403,409].includes(reply?.status)?reply.status:503,'Projects Git worker declined the operation.');
+      }
       return reply.result;
     } finally { if (!client) transport.destroy(); }
   }
-  return {repo:repository,head:()=>invoke('head'),deliver:job=>invoke('deliver',jobSpec(job)),
-    merge:(handoff,actors)=>invoke('merge',mergeSpec(handoff,repository),mergeAttribution(actors),handoff),
-    publishReview:(handoff,review)=>invoke('publishReview',mergeSpec(handoff,repository),reviewSpec(review),handoff)};
+  return {
+    repo:repository,
+    inspectPull:input=>invoke('inspectPull',inspectSpec(input),undefined,input),
+    readSnapshot:handoff=>invoke('readSnapshot',mergeSpec(handoff,repository),undefined,handoff),
+    confirmMerge:handoff=>invoke('confirmMerge',mergeSpec(handoff,repository),undefined,handoff),
+    publishReview:(handoff,review)=>invoke('publishReview',mergeSpec(handoff,repository),reviewSpec(review),handoff),
+  };
 }
 
-const gitOperations=new Map([['head','git.head'],['deliver','git.handoff'],['publishReview','git.review'],['merge','git.merge']]);
+const gitOperations=new Map([['inspectPull','git.inspect'],['readSnapshot','git.snapshot'],
+  ['publishReview','git.review'],['confirmMerge','git.confirm_merge']]);
 
 function configuredGit() {
   return createGitHubProjects({
@@ -242,12 +220,12 @@ export async function runGitWorker(event,getGit=configuredGit) {
   const ids={projectId:job?.projectId,jobId:job?.jobId,
     taskId:job?.taskId ?? event.observation?.taskId,goalId:job?.goalId ?? event.observation?.goalId,
     agentId:actors?.mergedBy ?? actors?.reviewerId ?? job?.agentId,reviewId:actors?.reviewId,
-    commitSha:job?.sha,prNumber:job?.pr?.number};
+    commitSha:job?.sha,prNumber:job?.pr?.number ?? job?.prNumber};
   const start=performance.now();
   try {
     const result=await getGit()[event.operation](job,actors);
-    const status=operation==='git.merge' ? 'merged' : result?.state?.toLowerCase();
-    operationEvent(operation,{...ids,commitSha:result?.sha ?? (operation==='git.head' ? result : ids.commitSha),
+    const status=operation==='git.confirm_merge' ? 'merged' : result?.state?.toLowerCase();
+    operationEvent(operation,{...ids,commitSha:result?.sha ?? ids.commitSha,
       prNumber:result?.pr?.number ?? result?.prNumber ?? ids.prNumber,mergeSha:result?.mergeSha,
       outcome:'success',status},Math.round(performance.now()-start));
     return {ok:true,result};
@@ -257,7 +235,7 @@ export async function runGitWorker(event,getGit=configuredGit) {
     const reason=error?.reason ?? ({400:'invalid_request',403:'denied',409:'conflict',503:'service_unavailable'})[status];
     operationFailure(operation,{...ids,reason,httpStatus:error?.providerStatus ?? error?.$metadata?.httpStatusCode ?? status},
       performance.now()-start);
-    return {ok:false,status};
+    return {ok:false,status,...(reason==='reviewer_unconfigured' && {reason})};
   }
 }
 

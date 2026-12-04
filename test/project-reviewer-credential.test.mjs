@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { getProjectsReviewerCredential } from '../src/project-reviewer-credential.mjs';
 
-test('an unenrolled reviewer uses the shared identity while invalid configured secrets fail explicitly', async () => {
+test('an empty review slot is reported and only GitHub App credentials are accepted', async () => {
   const get = value => getProjectsReviewerCredential({ secretArn:'slot', readSecret:async () => value });
   assert.equal(await getProjectsReviewerCredential({readSecret:assert.fail}), null);
   assert.equal(await get(null), null);
-  assert.equal(await get('github_pat_example'), 'github_pat_example');
-  for (const value of ['', 'github_pat_bad\n', '{"token":"unrecognized"}', undefined]) {
+  for (const value of ['', 'github_pat_example', 'github_pat_bad\n', '{"token":"unrecognized"}', undefined]) {
     await assert.rejects(get(value), {status:503, message:'Could not use the configured projects reviewer credential.'});
   }
   await assert.rejects(getProjectsReviewerCredential({secretArn:'slot',readSecret:async()=>{throw Error('sensitive fixture');}}),

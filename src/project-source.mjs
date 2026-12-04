@@ -52,15 +52,26 @@ export function jobSpec(value) {
 }
 export const branchFor = job => 'jobs/' + job.projectId + '/' + job.jobId;
 export const pathFor = projectId => 'apps/' + projectId;
+export function inspectSpec(value) {
+  insist(typeof value?.projectId === 'string' && projectFormat.test(value.projectId) && typeof value.taskId === 'string' &&
+    /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value.taskId) && !value.taskId.includes('..') &&
+    !value.taskId.endsWith('.') && !value.taskId.endsWith('.lock') && typeof value.sha === 'string' && shaFormat.test(value.sha) &&
+    Number.isSafeInteger(value.prNumber) && value.prNumber > 0,400,'Invalid native pull request binding.');
+  const {projectId,taskId,prNumber,sha} = value;
+  return {projectId,taskId,prNumber,sha};
+}
+export const taskBranch = ({projectId,taskId}) => 'jobs/' + projectId + '/' + taskId;
 export function mergeSpec(value, repo) {
   insist(typeof value?.projectId === 'string' && projectFormat.test(value.projectId) &&
     typeof value.jobId === 'string' && jobFormat.test(value.jobId) &&
     typeof value.sha === 'string' && shaFormat.test(value.sha) &&
     Number.isSafeInteger(value.pr?.number) && value.pr.number > 0,400,'Invalid reviewed project handoff.');
   const {projectId,jobId,branch,sha,path,pr} = value;
-  insist(value.repo === repo && branch === branchFor(value) && path === pathFor(projectId),
+  const native = value.native === true;
+  if (native) inspectSpec({...value,prNumber:pr.number});
+  insist(value.repo === repo && branch === (native ? taskBranch(value) : branchFor(value)) && path === pathFor(projectId),
     409, 'The handoff does not belong to this project branch and repository.');
-  return {projectId,jobId,branch,sha,pr:{number:pr.number},repo,path};
+  return {projectId,jobId,branch,sha,pr:{number:pr.number},repo,path,...(native && {native,taskId:value.taskId})};
 }
 export function mergeAttribution(value) {
   if (value === undefined) return undefined;

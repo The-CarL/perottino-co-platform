@@ -27,7 +27,7 @@ test('home page renders its heading', () => {
   assert.ok(home.content.includes('<h1>Example</h1>'));
 });`},
   ],
-  repair:'Read project.get and the current project.snapshot. Keep the project and task, commit the corrected files with the latest handoff SHA as baseSha, then build the returned SHA. A new commit job produces a new branch and PR. Use its returned URLs.',
+  repair:'Read project.get for the current handoff. Correct the files and tests in your checkout, push the fix to the same PR, record its new SHA with project.handoff, then run delivery.build for that SHA.',
 };
 
 export function publicFiles(files) {

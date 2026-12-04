@@ -628,3 +628,29 @@ test('review decisions stay bounded across pulses and later changes require the 
     return choice('task.review',{decision:'accept',note:'Revised report passes'});
   }),'worked');
 });
+
+test('a native employee gets a checkout and a busy heartbeat only for assigned work', async t => {
+  const {exec,pulse} = fixture(t);
+  const {goal} = await exec('owner','goal.create',{requestId:randomUUID(),accountableId:'ceo',outcome:'Build',successCriteria:'Test passes'});
+  const {task} = await exec('owner','task.create',{requestId:randomUUID(),goalId:goal.id,assigneeId:'ceo',title:'Build',acceptance:'Run tests'});
+  const leases = [], heartbeats = [];
+  const options = { nativeWorkspace: true, execute: async (op,input) => {
+    if (op === 'worker.heartbeat') heartbeats.push(input.summary);
+    const result = await exec('ceo',op,input);
+    if (op === 'task.claim') leases.push(result.task.leaseUntil - Date.now());
+    return result;
+  } };
+  await pulse('ceo',ctx => {
+    assert.equal(ctx.task.id,task.id);
+    assert.equal(ctx.nativeWorkspace,true);
+    assert.ok(ctx.allowed.includes('project.handoff'));
+    assert.ok(!ctx.allowed.includes('project.commit'));
+    return choice('task.progress',{note:'Tested checkout'});
+  },options);
+  assert.deepEqual(heartbeats,['busy']);
+  assert.ok(leases[0] > 650_000 && leases[0] <= 660_000);
+  await exec('owner','settings.update',{scope:'company',settings:{networkAccess:false},requestId:randomUUID()});
+  await pulse('ceo',() => choice('task.block',{note:'Access disabled'}),options);
+  assert.deepEqual(heartbeats,['busy']);
+  assert.ok(leases[1] > 140_000 && leases[1] <= 150_000);
+});

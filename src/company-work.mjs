@@ -260,7 +260,10 @@ export function createWork({records,employee,ceoId = () => 'ceo',event = eventRo
       requireThat(claimable(task,time) && await dependenciesDone(task),409,'Task is unavailable or has pending dependencies.');
       claimToken = randomBytes(32).toString('hex');
       task.claimDigest = digest(claimToken);
-      task.status = 'running'; task.leaseUntil = time+leaseMs; task.attempt++;
+      // Native coding pulses may run for ten minutes while local builds/tests finish.
+      task.status = 'running';
+      task.leaseUntil = time + (input.checkout === true ? Math.max(660_000,leaseMs) : leaseMs);
+      task.attempt++;
       delete task.wakeAt;
       kind = 'task.claimed';
     } else if (op === 'task.review') {

@@ -298,7 +298,7 @@ test('a review is bound to its provider receipt before it can authorize a merge'
   }},f.getBuild);
   const {review}=await recovered.execute('ceo','project.review',f.approve);
   assert.equal(review.publicationStatus,'published');
-  assert.deepEqual(review.publication,{id:review.reviewId,url:null,sha:f.target.commitSha,prNumber:f.handoff.pr.number,state:'COMMENTED'});
+  assert.deepEqual(review.publication,{id:review.reviewId,url:null,sha:f.target.commitSha,prNumber:f.handoff.pr.number,state:'APPROVED'});
   const publicMetadata={reviewId:review.reviewId,reviewerId:'ceo',decision:'approve'};
   assert.deepEqual(attempts,[publicMetadata,publicMetadata]);
   assert.equal((await recovered.execute('ceo','project.merge',f.merge)).merge.sha,f.target.commitSha);
@@ -344,4 +344,63 @@ test('enrolling a separate reviewer allows a fresh native review and preserves t
   assert.deepEqual((await service.execute('engineer','project.review.status',input)).review,native);
   providerState='CHANGES_REQUESTED';
   await rejects(service.execute('ceo','project.review',{...input,requestId:'wrong-provider-state'}),502);
+});
+
+test('native PR handoffs retain task ownership, retry receipts and immutable snapshots across updates',async t=>{
+  const f=await fixture(t);
+  let reads=0,lookups=0;
+  const service=f.open({
+    repo:'local:projects',
+    async inspectPull({projectId,taskId,prNumber,sha}) {
+      lookups++;
+      return {repo:this.repo,path:'apps/'+projectId,branch:'jobs/'+projectId+'/'+taskId,baseSha:'0'.repeat(40),
+        sha,pr:{local:true,url:null,number:prNumber}};
+    },
+    async readSnapshot() { reads++;return files; },
+  });
+  const op='project.handoff';
+  const first={projectId:f.projectId,taskId:f.taskId,prNumber:7,commitSha:'a'.repeat(40),requestId:'one'};
+  const next={...first,commitSha:'b'.repeat(40),requestId:'two',previousSha:first.commitSha};
+  await rejects(service.execute('ceo',op,first),403);
+  assert.equal(lookups,0);
+  const [a,b]=await Promise.all([service.execute('engineer',op,first),service.execute('engineer',op,first)]);
+  assert.deepEqual(a.handoff,b.handoff);
+  assert.equal(a.handoff.agentId,'engineer');
+  assert.equal(a.handoff.native,true);
+  assert.equal(reads,0);
+  await rejects(service.execute('engineer',op,{...next,requestId:'one'}),409);
+  await rejects(service.execute('engineer',op,{...next,previousSha:null}),409);
+  await rejects(service.execute('engineer',op,{...first,requestId:'other-pr',prNumber:99}),409);
+  const follow=await service.execute('engineer',op,next);
+  assert.equal(follow.handoff.sha,next.commitSha);
+  assert.equal(follow.handoff.pr.number,a.handoff.pr.number);
+  const recovered=await service.execute('engineer',op,{...first,requestId:'alias'});
+  assert.deepEqual(recovered.handoff,a.handoff);
+  assert.equal(recovered.project.latestSha,next.commitSha);
+  await rejects(service.execute('engineer',op,{...next,requestId:'alias'}),409);
+  const history=await service.execute('ceo','project.history',{projectId:f.projectId});
+  assert.equal(history.handoffs.length,2);
+  assert.equal((await service.getSnapshot('ceo',first,{source:false})).commitSha,first.commitSha);
+  assert.equal(reads,0);
+  for(let i=0;i<2;i++) assert.deepEqual((await service.getSnapshot('ceo',first)).files,files);
+  assert.equal(reads,1);
+  f.advance(24*3600_000);
+  assert.deepEqual((await service.execute('engineer',op,first)).handoff,a.handoff);
+  await rejects(service.execute('engineer',op,{...next,commitSha:'c'.repeat(40),requestId:'expired'}),409);
+});
+
+test('a missing reviewer App produces an actionable unapproved receipt until a later enrollment',async t=>{
+  const f=await reviewFixture(t);
+  const unavailable=f.open({...f.git,publishReview:async()=>{
+    throw Object.assign(new Error('App enrollment required'),{status:503,reason:'reviewer_unconfigured'});
+  }},f.getBuild);
+  const {review}=await unavailable.execute('ceo','project.review',f.approve);
+  assert.equal(review.reason,'reviewer_unconfigured');
+  assert.equal(review.publicationStatus,'refused');
+  assert.equal(review.publication,null);
+  await rejects(unavailable.execute('ceo','project.merge.confirm',{...f.target,requestId:'blocked'}),409);
+  assert.deepEqual((await unavailable.execute('owner','project.review.status',f.target)).review,review);
+  const {review:after}=await f.service.execute('ceo','project.review',f.approve);
+  assert.equal(after.publication.state,'APPROVED');
+  assert.equal(after.reason,undefined);
 });

@@ -208,8 +208,8 @@ export async function runTurn(job, { mode = process.env.PEROTTINO_AGENT_MODE || 
   }
 }
 
-// Runs inside the trusted model worker, including a resident Fargate employee task.
-// Keep owner credentials out of this task; model-callable filesystem tools are confined below.
+// Codex runs inside the resident task or the separate model worker. Only an assigned
+// project turn in its own employee container receives a persistent working directory.
 export async function sdkDecision(context, signal, CodexImplementation, protocol = {
   instructions, schema: decisionSchema, validate: checkDecision,
 }) {
@@ -228,21 +228,39 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
   const Codex = CodexImplementation ?? (await import('@openai/codex-sdk')).Codex;
   const base = await mkdtemp(path.join(tmpdir(), 'perottino-codex-'));
   try {
-    const workspace = path.join(base, 'work');
+    const employeeWork = protocol.employeeWorkspace;
+    const workspace = employeeWork?.path ?? path.join(base, 'work');
     const codexHome = path.join(base, 'codex');
-    await Promise.all([mkdir(workspace), mkdir(codexHome)]);
+    await Promise.all([mkdir(workspace, { recursive: true }), mkdir(codexHome)]);
     // The native CLI derives some tool definitions (including apply_patch) from its
     // model catalog, independently of the shell feature and filesystem permissions.
     const catalog = path.join(codexHome, 'decision-model.json');
     await writeFile(catalog, JSON.stringify({ models: [{
       slug: model, display_name: model, supported_in_api: true, visibility: 'list', priority: 1,
       base_instructions: 'Return the employee decision requested by the application.',
-      supported_reasoning_levels: protocol.settings ? ['low','medium','high'].map(effort=>({effort,description:effort})) : [], support_verbosity: false, shell_type: 'disabled',
-      apply_patch_tool_type: null, experimental_supported_tools: [],
+      supported_reasoning_levels: protocol.settings ? ['low','medium','high'].map(effort=>({effort,description:effort})) : [], support_verbosity: false,
+      shell_type: employeeWork ? 'unified_exec' : 'disabled',
+      apply_patch_tool_type: employeeWork ? 'freeform' : null, experimental_supported_tools: [],
       truncation_policy: { mode: 'tokens', limit: 10_000 },
     }] }));
     const env = { PATH: '/usr/bin:/bin', HOME: base, CODEX_HOME: codexHome, TMPDIR: base, AWS_REGION: region };
-    // ECS task-role credentials only. No application secrets, OpenAI credentials or inherited user config.
+    // Git uses the image's github.com credential helper. Forward the writer token
+    // through process environments only; never interpolate it into CLI flags or prompts.
+    let shellEnvironment = { inherit: 'none' };
+    if (employeeWork) {
+      Object.assign(env, {
+        PATH: [path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'].join(':'),
+        GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0',
+        GIT_AUTHOR_NAME: employeeWork.name, GIT_COMMITTER_NAME: employeeWork.name,
+        GIT_AUTHOR_EMAIL: employeeWork.email, GIT_COMMITTER_EMAIL: employeeWork.email,
+        ...(process.env.GH_TOKEN && { GH_TOKEN: process.env.GH_TOKEN }),
+      });
+      // Codex normally drops variables containing TOKEN. Select the employee shell
+      // environment explicitly; the CLI's Bedrock credential settings stay outside it.
+      shellEnvironment = { inherit: 'all', ignore_default_excludes: true,
+        include_only: ['PATH', 'HOME', 'TMPDIR', 'GH_TOKEN', 'GH_PROMPT_DISABLED', 'GIT_*'] };
+    }
+    // The CLI uses the ECS task role for Bedrock. The process never inherits operator credentials.
     for (const key of ['AWS_CONTAINER_CREDENTIALS_RELATIVE_URI', 'AWS_CONTAINER_CREDENTIALS_FULL_URI',
       'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE', 'AWS_CONTAINER_AUTHORIZATION_TOKEN']) {
       if (process.env[key]) env[key] = process.env[key];
@@ -250,25 +268,32 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
     const client = new Codex({
       env, config: {
         model_provider: 'amazon-bedrock-runtime', model, model_catalog_json: catalog,
-        // This empty workdir has no project instructions. Looking for AGENTS.md
-        // otherwise launches a filesystem helper that requires user namespaces.
+        // The employee receives company instructions from the broker. Inspect any
+        // repository-local contribution guidance as part of the assigned work.
         project_doc_max_bytes: 0,
         tools: { experimental_request_user_input: { enabled: false } },
         model_providers: { 'amazon-bedrock-runtime': { aws: { region } } },
-        default_permissions: 'decision',
-        permissions: { decision: { network: { enabled: false } } },
-        web_search: 'disabled', shell_environment_policy: { inherit: 'none' },
-        features: { shell_tool: false, unified_exec: false, multi_agent: false, plugins: false, apps: false,
+        ...(!employeeWork && { default_permissions: 'decision', permissions: { decision: { network: { enabled: false } } } }),
+        web_search: 'disabled', shell_environment_policy: shellEnvironment,
+        features: { shell_tool: Boolean(employeeWork), unified_exec: Boolean(employeeWork), multi_agent: false, plugins: false, apps: false,
           view_image: false, goals: false },
       },
       // The legacy read-only mode permits reading all files. Restrict local tool reads
       // to this empty workdir, excluding other runs, process environments and the IPC volume.
-      configOverrides: ['permissions.decision.filesystem={":root"="deny",":workspace_roots"="read"}'],
+      ...(!employeeWork && { configOverrides: ['permissions.decision.filesystem={":root"="deny",":workspace_roots"="read"}'] }),
     });
     const thread = client.startThread({ workingDirectory: workspace, skipGitRepoCheck: true,
+      ...(employeeWork && { sandboxMode: 'danger-full-access' }),
       approvalPolicy: 'never', webSearchMode: 'disabled', ...(protocol.settings?.reasoningEffort&&{modelReasoningEffort:protocol.settings.reasoningEffort}) });
     const result = await thread.run(protocol.instructions + '\n\n' + JSON.stringify(context),
       { outputSchema: protocol.schema, signal });
+    if (employeeWork) {
+      const commands = result.items?.filter(item => item.type === 'command_execution') ?? [];
+      // Command strings, output, file paths and diffs may contain private data.
+      spanAttributes({ shellCommands: commands.length,
+        failedShellCommands: commands.filter(item => item.status === 'failed' || (item.exit_code ?? 0) !== 0).length,
+        fileEdits: result.items?.filter(item => item.type === 'file_change' && item.status === 'completed').length ?? 0 });
+    }
     const usage = result.usage;
     spanAttributes({ inputTokens: usage?.input_tokens, outputTokens: usage?.output_tokens,
       cachedInputTokens: usage?.cached_input_tokens, reasoningOutputTokens: usage?.reasoning_output_tokens });

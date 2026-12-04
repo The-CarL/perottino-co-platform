@@ -120,6 +120,7 @@ test('invalid AWS bindings, PAT reuse, mutable image tags and a namespace too lo
     c => { c.residentLimit = 1.5; },
     c => { c.employeeLimit = 2; c.residentLimit = 3; },
     c => { c.ownerSecretArn = c.ownerSecretArn.replace('example/owner', '/perottino-co/github/pat'); },
+    c => { c.projectsGitSecretArn = c.projectsGitSecretArn.replace(/-[A-Za-z0-9]{6}$/, ''); },
     c => { c.bedrockResourceArns.push('*'); },
     c => { c.customDomain = { hostname: 'test.example.com', certificateArn: '*' }; },
     c => { c.permissionsBoundaryArn += '*'; },
@@ -162,18 +163,21 @@ test('the resident task runs at the configured size with no incoming network con
   assert.equal(task.ContainerDefinitions.length, 1);
   const [worker] = task.ContainerDefinitions;
   assert.equal(worker.PortMappings, undefined);
-  assert.equal(worker.Secrets, undefined);
+  assert.deepEqual(worker.Secrets, [{ Name: 'GH_TOKEN', ValueFrom: sample().projectsGitSecretArn }]);
   assert.deepEqual(worker.Command, ['node', 'src/resident.mjs']);
   const vars = Object.fromEntries(worker.Environment.map(v => [v.Name, v.Value]));
   assert.equal(vars.PEROTTINO_RESIDENT, '1');
   assert.equal(vars.PEROTTINO_COMPANY_GATE, '1');
   assert.match(vars.PEROTTINO_FACTORY_MANAGER_ARN, /-r-m$/);
   assert.equal(vars.PEROTTINO_EMPLOYEE_CAPABILITY, undefined);
+  assert.equal(vars.PEROTTINO_WORKSPACE, '/work');
+  assert.equal(vars.PEROTTINO_PROJECTS_REPOSITORY, 'The-CarL/perottino-co-projects');
+  assert.equal(vars.GH_TOKEN, undefined);
   assert.equal(props(r, 'WorkerSecurityGroup').SecurityGroupIngress, undefined);
   assert.deepEqual(props(r, 'WorkerSecurityGroup').SecurityGroupEgress.map(e => e.ToPort), [80, 443]);
 });
 
-test('only the trusted Git worker can read the configured writer and reviewer secrets', t => {
+test('ECS injects the writer when configured and only the Git Lambda can read the reviewer', t => {
   const config = sample();
   const { projectsGitSecretArn:writer, projectsGitReviewerSecretArn:reviewer, ...withoutGit } = config;
   for (const [options, expected] of [[withoutGit,[]],[{...withoutGit,projectsGitSecretArn:writer},[writer]],[config,[writer,reviewer]]]) {
@@ -182,10 +186,12 @@ test('only the trusted Git worker can read the configured writer and reviewer se
     assert.equal(vars.PEROTTINO_PROJECTS_GIT_SECRET_ARN, options.projectsGitSecretArn);
     assert.equal(vars.PEROTTINO_PROJECTS_GIT_REVIEWER_SECRET_ARN, options.projectsGitReviewerSecretArn);
     assert.deepEqual(grants(r,'GitRole').filter(s=>s.Action==='secretsmanager:GetSecretValue').map(s=>s.Resource),expected);
+    assert.deepEqual(props(r,'WorkerTask').ContainerDefinitions[0].Secrets, options.projectsGitSecretArn ? [{Name:'GH_TOKEN',ValueFrom:writer}] : undefined);
+    assert.deepEqual(grants(r,'ExecutionRole').filter(s=>s.Action==='secretsmanager:GetSecretValue').map(s=>s.Resource),options.projectsGitSecretArn ? [writer] : []);
     for (const [id,resource] of Object.entries(r)) {
       if (id !== 'GitRole' && id !== 'GitFn') {
         assert.ok(!JSON.stringify(resource).includes(reviewer),id);
-        assert.ok(!JSON.stringify(resource).includes(writer),id);
+        if (!['ExecutionRole','WorkerTask'].includes(id)) assert.ok(!JSON.stringify(resource).includes(writer),id);
       }
     }
   }
@@ -210,7 +216,7 @@ test('the owner, employees and trusted control code have disjoint entry points a
   assert.equal(owner.Resource, config.ownerSecretArn);
   assert.equal(owner.Condition.StringEquals['aws:ResourceTag/perottino:purpose'], 'owner-verifier');
   for (const id of ['FactoryRole', 'ExecutionRole', 'WorkerRole']) {
-    assert.ok(!actions(r, id).includes('secretsmanager:GetSecretValue'));
+    if (id !== 'ExecutionRole') assert.ok(!actions(r, id).includes('secretsmanager:GetSecretValue'));
     assert.equal(props(r, id).PermissionsBoundary, config.permissionsBoundaryArn);
   }
   for (const [id, suffix] of [['WebRole', 'o'], ['WorkerRole', 'm']]) {

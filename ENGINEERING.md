@@ -19,7 +19,7 @@ The founder acceptance test begins with an emailed app brief. It follows the cod
 ### Open setup for the hosted end-to-end test
 
 - [ ] **Carlo — enroll the reviewer App.** Register a GitHub App under `The-CarL` with webhooks disabled and **Pull requests → Read and write**. Install it only on `The-CarL/perottino-co-projects`. Save `appId`, `installationId` and `privateKey` (the full PEM) in the existing `/perottino-co/github/reviewer` secret in `us-east-1`. [Enrollment instructions](infra/PROJECTS.md#enroll-the-github-reviewer)
-- [ ] **Kai and Mara — finish the existing test after enrollment.** Kai reviews the current tested commit on projects PR #14 again. Verify that GitHub records the App's review as `APPROVED` and that the protected merge succeeds. Mara then replies on the original founder email thread with the merge commit. [Projects PR #14](https://github.com/The-CarL/perottino-co-projects/pull/14)
+- [ ] **Kai and Mara — finish the existing test after enrollment.** Resume Kai's blocked review assignment. Kai fetches the current head of projects PR #14, reruns its tests, and submits a fresh review on that SHA. Verify that GitHub records the App's review as `APPROVED` and that the protected merge succeeds. Resume Mara's waiting coordination task so she can reply on the original founder email thread with the merge commit. [Projects PR #14](https://github.com/The-CarL/perottino-co-projects/pull/14)
 
 ## Runtime and authority
 
@@ -85,7 +85,7 @@ In the destination account, verify HTTPS and owner sign-in, an actual model repl
 
 Platform deployments use the cumulative `feature/reproducible-ceo` branch and its single PR into `main`. Agent-built products use separate task branches and PRs in the projects repository. [Platform deployment PR](https://github.com/The-CarL/perottino-co-platform/pull/1)
 
-The trusted Git worker reads the projects-only PAT from the retained Secrets Manager slot, writes a task branch and opens a pull request. Independent employees can approve or request changes to an exact product commit, and merge a passing approved revision under the projects repository’s branch rules. The broker records the reviewing and merging employee identities. With a separate GitHub reviewer credential, the PR receives a formal approval or request for changes. The single-PAT configuration publishes the decision as a GitHub review comment. A separate executor runs isolated JavaScript builds and tests. The delivery service publishes successful static builds at an expiring preview URL. Production release authority is configurable per project. [Projects and Git setup](infra/PROJECTS.md) · [Delivery and preview contracts](infra/DELIVERY.md)
+During coding and review work each employee uses Git, GitHub CLI and the language toolchain in its own Fargate container. ECS injects the projects PAT into the worker. Pushed branches and task handoffs survive task replacement. The assigned peer inspects the diff and tests the submitted commit in a separate checkout. The review Lambda signs the verdict using the GitHub App. The peer merges the approved head with GitHub CLI under the repository's branch rules and the broker verifies the merge against GitHub. A separate executor runs isolated JavaScript builds and tests. The delivery service publishes successful static builds at an expiring preview URL. Production release authority is configurable per project. [Projects and Git setup](infra/PROJECTS.md) · [Delivery and preview contracts](infra/DELIVERY.md)
 
 ## AWS pilot retirement
 

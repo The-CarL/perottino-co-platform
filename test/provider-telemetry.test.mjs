@@ -21,16 +21,16 @@ test('provider operations record confirmed outcomes and safe correlation, includ
   const ids={projectId:'p-'+'a'.repeat(32),jobId:'j-'+'b'.repeat(32),taskId:'c'.repeat(64),agentId:'ceo'};
   const sha='d'.repeat(40),pr={number:3,url:privateText};
   const git={
-    deliver:()=>({sha,pr}),
-    publishReview:()=>({sha,prNumber:3,state:'COMMENTED',url:privateText}),
-    merge:()=>{throw Object.assign(new Error(privateText),{status:409,reason:'review_required'});},
+    inspectPull:()=>({sha,pr}),
+    publishReview:()=>({sha,prNumber:3,state:'APPROVED',url:privateText}),
+    confirmMerge:()=>{throw Object.assign(new Error(privateText),{status:409,reason:'review_required'});},
   };
-  await runGitWorker({operation:'deliver',job:{...ids,files:[{path:privateText,content:privateText}]}},()=>git);
+  await runGitWorker({operation:'inspectPull',job:{...ids,files:[{path:privateText,content:privateText}]}},()=>git);
   await runGitWorker({operation:'publishReview',job:{...ids,sha,pr},actors:{reviewerId:'ceo',note:privateText}},()=>git);
-  await runGitWorker({operation:'merge',job:{...ids,sha,pr},actors:{mergedBy:'ceo'}},()=>git);
+  await runGitWorker({operation:'confirmMerge',job:{...ids,sha,pr},actors:{mergedBy:'ceo'}},()=>git);
   await runGitWorker({operation:privateText},()=>git);
   assert.equal(rows[0].commitSha,sha);assert.equal(rows[0].jobId,ids.jobId);assert.equal(rows[0].prNumber,3);
-  assert.equal(rows[1].status,'commented');
+  assert.equal(rows[1].status,'approved');
   assert.equal(rows[2].reason,'review_required');assert.equal(rows[2].Failures,1);
   assert.equal(rows[3].operation,'git.reject');
 

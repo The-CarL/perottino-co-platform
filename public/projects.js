@@ -136,7 +136,8 @@ async function projectConversations(project) {
 }
 
 async function handoffDialog(p, h) {
-  const snapshot = await api('project.snapshot', { projectId: p.id, taskId: h.taskId, commitSha: h.sha });
+  const sourceUrl = h.native && !h.pr?.local ? 'https://github.com/'+h.repo+'/tree/'+h.sha+'/'+h.path : null;
+  const snapshot = sourceUrl ? null : await api('project.snapshot', { projectId: p.id, taskId: h.taskId, commitSha: h.sha });
   const body = el('div', { class: 'stack' });
   showDialog(
     'Source handoff',
@@ -152,7 +153,7 @@ async function handoffDialog(p, h) {
       ],
     ]),
     el('h3', {}, 'Committed files'),
-    resourceList(
+    sourceUrl ? webLink(sourceUrl, 'View files at this commit') : resourceList(
       snapshot.files,
       (f) =>
         rowChoice(f.path, null, () =>
@@ -261,10 +262,12 @@ async function deliveryPanel(p, taskId, commitSha, body) {
     ['Reviewer', review && nameOf(review.reviewerId)],
     ['Reviewed', review && date(review.at)],
     ['Review note', review?.note],
+    ['GitHub publication', review?.reason === 'reviewer_unconfigured' ? 'Reviewer App enrollment required' : review?.publicationStatus && label(review.publicationStatus)],
     ['GitHub decision', review?.publication?.url && label(review.publication.state.toLowerCase())],
     ['GitHub review', review?.publication?.url && webLink(review.publication.url, 'View review on GitHub')],
     ['Merge', merge && label(merge.status)],
-    ['Merged by', merge?.mergedAt && nameOf(merge.mergedBy)],
+    ['Merged by', merge?.mergedBy && nameOf(merge.mergedBy)],
+    ['Confirmed by', merge?.confirmedBy && nameOf(merge.confirmedBy)],
     ['Merge commit', merge?.mergeSha],
   ];
   body.replaceChildren(el('h3', {}, 'Pull request review'), facts(reviewDetails),

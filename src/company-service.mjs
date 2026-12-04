@@ -53,7 +53,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
   const settings = createSettings({records,employee,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
   const mail = createCompanyMail({records,store,...adapters.mail,transport:adapters.mailTransport?.(records)});
   const work = createWork({ records, employee, ceoId, canReadSource, canUseMailSource:mail.canUseSource });
-  const projects = createProjects({records,store,work,git:adapters.git,
+  const projects = createProjects({records,store,work,git:adapters.git,nativeAuthoring:adapters.nativeAuthoring,
     getBuild:async (actor,input)=>(await deployments()?.status(actor,input))?.build});
   const payments=createPayments({records,projects,slots:adapters.paymentSlots});
   const infrastructure=createInfrastructure({records,projects,provider:adapters.infrastructure});

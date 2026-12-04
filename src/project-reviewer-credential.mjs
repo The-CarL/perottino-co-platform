@@ -40,10 +40,6 @@ export async function getProjectsReviewerCredential({
     const value = await readSecret(secretArn);
     if (value === null) return null;
     insist(typeof value === 'string' && value.length > 0 && value.length <= 32_768, 503, 'Invalid reviewer secret.');
-    if (!value.trimStart().startsWith('{')) {
-      insist(value.startsWith('github_pat_') && !/\s/.test(value) && value.length <= 4096, 503, 'Invalid reviewer PAT.');
-      return value;
-    }
     const { appId, installationId, privateKey } = JSON.parse(value);
     const [owner, name] = projectsRepository(repository).split('/');
     insist(numericId(appId) && numericId(installationId) && typeof privateKey === 'string', 503, 'Invalid reviewer App settings.');

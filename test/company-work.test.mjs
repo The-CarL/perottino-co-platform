@@ -325,3 +325,17 @@ test('a new executive owns new goals and has no automatic access to the former e
   assert.deepEqual((await work.execute(chief,'goal.list',{accountableId:chief,unplanned:true})).goals.map(g=>g.id),[goal.id]);
   assert.equal((await work.execute(chief,'task.list',{assigneeId:chief,available:true})).tasks.length,0);
 });
+
+test('a longer checkout claim remains exclusive during a build and fences the stale checkout on expiry', async t => {
+  const f = fixture(t);
+  const task = await f.task((await f.goal()).id,'engineer');
+  const claim = () => f.execute('engineer','task.claim',request({taskId:task.id,checkout:true}));
+  const first = await claim();
+  assert.equal(first.task.leaseUntil, f.now()+660_000);
+  f.advance(600_000);
+  await rejects(claim(),409);
+  f.advance(60_001);
+  const next = await claim();
+  assert.notEqual(next.claimToken,first.claimToken);
+  await rejects(f.execute('engineer','task.progress',request({taskId:task.id,claimToken:first.claimToken,note:'stale'})),409);
+});

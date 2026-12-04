@@ -23,7 +23,7 @@ Pass the complete project provenance through the stack’s `--tags` option at cr
 | Template | What it provisions |
 | --- | --- |
 | [Runtime bootstrap](runtime-bootstrap.yaml) | A provider-named immutable ECR repository, a private versioned release-template bucket and an empty Secrets Manager slot for the owner verifier. |
-| [Git credential](github-pat.yaml) | The retained projects Git credential slot at `/perottino-co/github/pat`. The owner supplies the value separately. Only the configured projects Git worker reads its exact ARN. Reuse its owning stack if it already exists in the destination account and region. |
+| [Git credential](github-pat.yaml) | The retained projects Git credential slot at `/perottino-co/github/pat`. The owner supplies the value separately. The configured task execution role resolves it at startup, and the Git Lambda reads it for repository inspection. Reuse its owning stack if it already exists in the destination account and region. |
 
 For a fresh target, create the runtime bootstrap stack with the scope used in hosted synthesis. The Git credential template takes no parameters. Use a distinct stack name for each. For existing stacks, review a change set against the recorded stack instead of creating another copy.
 
@@ -35,7 +35,7 @@ aws cloudformation wait stack-create-complete --region "$AWS_REGION" --stack-nam
 aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$BOOTSTRAP_STACK" --query 'Stacks[0].Outputs'
 ```
 
-Before initializing owner access, check the owner slot's version metadata. For a new installation, use the owner setup command with a temporary protected `DATA_DIR` and a password supplied on stdin. Save the resulting `owner.json` as the bootstrap `OwnerSecretArn`'s value from a protected file. This JSON contains only `username` and the salted Argon2id `passwordHash`. Preserve existing secrets across ordinary releases. Set the projects Git worker’s `projectsGitSecretArn` and `projectsRepository` when enabling GitHub delivery. Pass a raw fine-grained PAT scoped to the selected repository. A public projects repository publishes the committed code and PR publicly. [Projects and handoffs](PROJECTS.md)
+Before initializing owner access, check the owner slot's version metadata. For a new installation, use the owner setup command with a temporary protected `DATA_DIR` and a password supplied on stdin. Save the resulting `owner.json` as the bootstrap `OwnerSecretArn`'s value from a protected file. This JSON contains only `username` and the salted Argon2id `passwordHash`. Preserve existing secrets across ordinary releases. Set the deployment's `projectsGitSecretArn` and `projectsRepository` when enabling GitHub delivery. Pass a raw fine-grained PAT scoped to the selected repository. A public projects repository publishes the committed code and PR publicly. [Projects and handoffs](PROJECTS.md)
 
 ## Publish and synthesize
 

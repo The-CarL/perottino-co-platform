@@ -8,7 +8,7 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { PutTraceSegmentsCommand, XRayClient } from '@aws-sdk/client-xray';
 
 const operations = new Set([
-  'git.head','git.handoff','git.review','git.merge','git.reject','build.execute','mail.ingress','mail.dispatch','mail.receipt',
+  'git.head','git.handoff','git.inspect','git.snapshot','git.review','git.merge','git.confirm_merge','git.reject','build.execute','mail.ingress','mail.dispatch','mail.receipt',
   'company.command', 'company.admin_read', 'worker.work', 'worker.decision', 'work.process', 'work.failure',
   'model.decision', 'browser.read', 'tool.execute', 'factory.hire', 'factory.reconcile',
   'resident.start', 'resident.heartbeat', 'resident.stop', 'deployment.probe',
@@ -17,7 +17,7 @@ const knownValues = new Set([
   'commented','merged','passed','sent','delivered','bounced','complained','received','ignored','uncertain',
   'invalid_request','invalid_source','invalid_public_files','invalid_module','build_failed','missing_tests','test_failed','time_limit','invalid_result',
   'mail_filtered','invalid_sender','unknown_recipient','setup_notice',
-  'review_required','branch_blocked','sender_unready','sender_unavailable','provider_rejected','stale_attempt',
+  'review_required','reviewer_unconfigured','branch_blocked','sender_unready','sender_unavailable','provider_rejected','stale_attempt',
   'message', 'goal', 'task', 'review', 'blocker', 'owner', 'employee', 'system', 'ceo', 'factory', 'chat', 'inbox',
   'hire', 'fire', 'pause', 'resume', 'plan', 'create_goal', 'create_task', 'submit', 'progress', 'browse',
   'remember', 'recall', 'reply', 'wait', 'finish', 'work', 'blocked', 'create', 'send', 'assign', 'retry',
@@ -46,7 +46,7 @@ const commandNames = new Set([
   'browser.document','browser.read','browser.frame','browser.screenshot','browser.download','governance.get','policy.get','policy.set',
   'promotion.list','promotion.propose','promotion.approve','grant.revoke',
   'project.create','project.list','project.get','project.history',
-  'project.attach','project.commit','project.snapshot','project.review','project.merge','project.review.status','delivery.contract','delivery.build','delivery.preview','delivery.status',
+  'project.attach','project.handoff','project.merge.confirm','project.commit','project.snapshot','project.review','project.merge','project.review.status','delivery.contract','delivery.build','delivery.preview','delivery.status',
   'delivery.release','delivery.rollback','delivery.withdraw','delivery.expire','infra.list','infra.provision','infra.status','infra.remove',
   'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup',
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',
@@ -57,7 +57,7 @@ const idKeys = new Set(['work_id', 'agent_id', 'agentId', 'goalId', 'taskId', 'c
 const domainIds = {commitSha:/^[a-f0-9]{40}$/,mergeSha:/^[a-f0-9]{40}$/,threadId:/^[a-f0-9]{64}$/,reviewId:/^r-[a-f0-9]{32}$/,ecsTaskId:/^[a-f0-9]{32}$/,projectId:/^p-[a-f0-9]{32}$/,jobId:/^j-[a-f0-9]{32}$/,buildId:/^b-[a-f0-9]{32}$/,
   resourceId:/^i-[a-f0-9]{32}$/,browserSessionId:/^bs-[a-f0-9]{32}$/,browserProfileId:/^bp-[a-f0-9]{32}$/};
 const enumKeys = new Set(['work_kind', 'workKind', 'action', 'reason', 'outcome', 'status']);
-const counts = new Set(['prNumber','testsPassed','ignoredCount','attempt', 'generation', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'reasoningOutputTokens']);
+const counts = new Set(['prNumber','testsPassed','shellCommands','failedShellCommands','fileEdits','ignoredCount','attempt', 'generation', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'reasoningOutputTokens']);
 const identifier = /^(?:ceo|owner|[0-9a-f]{24,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[acdegmtw]-[0-9a-f]{16,64})$/;
 const releasePattern = /^[0-9a-f]{40,64}$/;
 const scopePattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[a-z][a-z0-9-]{0,30}$/;

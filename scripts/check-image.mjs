@@ -44,12 +44,13 @@ try {
   const generation = runProbe(api,'setup');
   assert.match(generation,/^\d+$/);
   const employee = start('ceo',[...common,'--cpus','0.25','--memory','1g',
-    '--read-only','--tmpfs','/tmp:rw,mode=1777','--cap-drop=ALL','--security-opt','no-new-privileges',
+    '--tmpfs','/tmp:rw,mode=1777','--cap-drop=ALL','--security-opt','no-new-privileges',
     '--env','PEROTTINO_COMPANY_GATE=1','--env','PEROTTINO_COMPANY_EPOCH=1','--env','AGENT_ID=ceo','--env','EMPLOYEE_GENERATION=' + generation,'--env','NODE_ENV=test',
     '--env','PEROTTINO_EMPLOYEE_CAPABILITY=' + 'a'.repeat(64),'--env','PEROTTINO_FACTORY_MANAGER_ARN=arn:aws:lambda:us-east-1:111111111111:function:test-manager',
     '--env','ECS_CONTAINER_METADATA_URI_V4=http://127.0.0.1:8099/v4/employee',worker]);
   try {
     runProbe(employee,'native');
+    runProbe(employee,'checkout');
     const processBefore = docker(['inspect','--format','{{.State.Pid}} {{.State.StartedAt}}',employee]);
     runProbe(api,'secondMessage');
     runProbe(api,'verify');
@@ -60,6 +61,7 @@ try {
   } catch (error) {
     throw new Error(error.message + '\nResident: ' + docker(['logs','--tail','20',employee]),{cause:error});
   }
+  stop(employee);
   // This worker also executes bounded goal steps with a deterministic model callback.
   docker(['run','--rm','--pull=never',...common,'--cpus','0.25','--memory','1g','--cap-drop=ALL',
     '--security-opt','no-new-privileges','--read-only','--tmpfs','/tmp:rw,mode=1777',

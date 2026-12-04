@@ -44,14 +44,17 @@ export function createProjectReviews({records,work,git,getBuild,project,claimed,
       const [state,record]=await Promise.all([records.get(pk,h.sha),records.get(requests,key)]);
       if (record?.review.publication) return record.review;
       insist(state?.reviewDispatch===dispatchId && state.review.reviewId===key,409,'Another worker is reconciling this review.');
-      const refused=[400,403,409,422].includes(error?.status);
-      const result={...review,publicationStatus:publication?'published':refused?'refused':'pending',publication};
+      const needsEnrollment=error?.reason==='reviewer_unconfigured';
+      const refused=needsEnrollment || [400,403,409,422].includes(error?.status);
+      const {reason:oldReason,...decision}=review;
+      const result={...decision,publicationStatus:publication?'published':refused?'refused':'pending',publication,
+        ...(needsEnrollment && {reason:'reviewer_unconfigured'})};
       const changes=[write(pk,h.sha,state,{review:result}),
         write(requests,key,record,{signature:record.signature,review:result})];
       if (publication || refused) changes.push(...eventRows(publication?'project.review_published':'project.review_refused',
-        audit(review.reviewerId,h,result.publicationStatus),dispatchId));
+        {...audit(review.reviewerId,h,result.publicationStatus),...(needsEnrollment && {reasonCode:'reviewer_unconfigured'})},dispatchId));
       if (await records.transact(changes)) {
-        if (error) throw error;
+        if (error && !needsEnrollment) throw error;
         return result;
       }
     }
@@ -67,7 +70,7 @@ export function createProjectReviews({records,work,git,getBuild,project,claimed,
         Number.isSafeInteger(result?.id) && result.id>0 && result.url===h.pr.url+'#pullrequestreview-'+result.id;
       const expectedState=decision==='approve' ? 'APPROVED' : 'CHANGES_REQUESTED';
       insist(validId && result.sha===h.sha && result.prNumber===h.pr.number &&
-        (result.state==='COMMENTED' || result.state===expectedState),502,'Invalid Git review receipt.');
+        ((!h.native && result.state==='COMMENTED') || result.state===expectedState),502,'Invalid Git review receipt.');
       proof={id:result.id,url:result.url,sha:h.sha,prNumber:h.pr.number,state:result.state};
     } catch (error) {
       return recordPublication(h,review,dispatchId,null,error);
@@ -177,5 +180,41 @@ export function createProjectReviews({records,work,git,getBuild,project,claimed,
     }
     throw busy();
   }
-  return {review,status,merge};
+  // The employee already ran gh pr merge in their checkout. Only GitHub can
+  // attest that the protected branch accepted the exact head they reviewed.
+  async function confirmMerge(actor,input) {
+    const {p,h,state}=await target(actor,input);
+    const key=stableId('r',actor,'confirm',request(input));
+    const signature=stableId('r',p.id,h.taskId,h.sha,input.reviewTaskId??null);
+    const prior=await records.get(requests,key);
+    if (prior) {
+      insist(prior.signature===signature,409,'Merge confirmation request already used.');
+      return {merge:prior.merge};
+    }
+    await authorize(actor,h,p,input.reviewTaskId);
+    if (state?.merge?.status==='merged') return {merge:state.merge};
+    insist(state?.review?.decision==='approve' && state.review.publication?.state==='APPROVED',409,
+      'An independent approval for this exact commit is required.');
+    insist(typeof git?.confirmMerge==='function',503,'Git merge confirmation is unavailable.');
+    const proof=await git.confirmMerge(h);
+    insist(proof?.sha===h.sha && proof.prNumber===h.pr.number && typeof proof.mergeSha==='string' && shaFormat.test(proof.mergeSha),
+      502,'Invalid Git merge receipt.');
+    const result={projectId:p.id,taskId:h.taskId,sha:h.sha,prNumber:h.pr.number,status:'merged',
+      mergeSha:proof.mergeSha,reviewerId:state.review.reviewerId,confirmedBy:actor,confirmedAt:new Date(now()).toISOString(),
+      ...(proof.mergedAt && {mergedAt:proof.mergedAt})};
+    const changes=[write(reviewKey(p.id),h.sha,state,{review:state.review,merge:result}),
+      write(requests,key,null,{signature,merge:result}),
+      ...eventRows('project.merged',{...audit(actor,h,'merged'),reviewerId:result.reviewerId,mergeSha:result.mergeSha},h.jobId)];
+    if (p.pendingMerge===h.sha) {
+      const {pendingMerge,...unlocked}=fields(p);
+      changes.push(write(catalog,p.id,p,unlocked));
+    }
+    if (await records.transact(changes)) return {merge:result};
+    const saved=await records.get(requests,key);
+    insist(!saved || saved.signature===signature,409,'Merge confirmation request already used.');
+    const latest=(await records.get(reviewKey(p.id),h.sha))?.merge;
+    if(latest?.status==='merged') return {merge:latest};
+    throw busy();
+  }
+  return {review,status,merge,confirmMerge};
 }

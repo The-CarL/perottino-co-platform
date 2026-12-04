@@ -7,6 +7,8 @@ import { isChiefExecutive } from './executive.mjs';
 
 const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const leaseMs = 150_000;
+const checkoutPulseMs = 600_000;
+const heartbeatMs = 120_000;
 const maxSteps = 6; // journal slots per record
 const maxReviewPages = 3;
 const pick = (row, keys) => Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key, row[key]]));
@@ -52,13 +54,13 @@ function unitId(actorId, unit) {
 function priorReviewStep({decision:{op,input},result}) {
   const summary = pick(result,['error','path','offset','nextOffset','commitSha','projectId','taskId','status','testsPassed','url']);
   if (result.review) {
-    summary.review = pick(result.review,['reviewerId','decision','commitSha','taskId','prNumber','publicationStatus']);
+    summary.review = pick(result.review,['reviewerId','decision','commitSha','taskId','prNumber','publicationStatus','reason']);
     if (result.review.note) summary.review.note = result.review.note.slice(0,500);
     if (result.review.publication) summary.review.publication = pick(result.review.publication,['id','state','sha','prNumber','url']);
   }
   if (result.build) summary.build = pick(result.build,['buildId','commitSha','taskId','status','testsPassed','reason']);
   if (result.preview) summary.preview = pick(result.preview,['projectId','taskId','commitSha','buildId','url','expiresAt']);
-  if (result.merge) summary.merge = pick(result.merge,['mergedBy','sha','mergeSha','prNumber','status']);
+  if (result.merge) summary.merge = pick(result.merge,['mergedBy','confirmedBy','sha','mergeSha','prNumber','status']);
   return {op,input:pick(input,['projectId','taskId','commitSha','path','offset','decision']),result:summary};
 }
 
@@ -77,13 +79,13 @@ async function reviewJournal(id, entry, execute) {
   }
   return {entry,journalId,priorSteps,page};
 }
-async function choose(actor, execute, workerId, now,onSettings) {
+async function choose(actor, execute, workerId, now,onSettings,nativeWorkspace) {
   let queues = await execute('worker.poll', { workerId, leaseMs });
   onSettings(queues.runtimeSettings);
   if (queues.inbox?.delivery) return { kind:'message', ...queues.inbox, runtime:queues.runtimeSettings };
   if (queues.mail?.delivery) return {kind:'mail',mail:queues.mail.delivery,runtime:queues.runtimeSettings};
   while (queues) {
-    const candidate = await chooseFromPage(actor, execute, queues, now);
+    const candidate = await chooseFromPage(actor, execute, queues, now,nativeWorkspace);
     if (candidate) return {...candidate,runtime:queues.runtimeSettings};
     queues = queues.next && Object.values(queues.next).some(Boolean)
       ? await execute('worker.poll',{workerId,leaseMs,continuation:true,after:queues.next}) : null;
@@ -91,7 +93,7 @@ async function choose(actor, execute, workerId, now,onSettings) {
   return null;
 }
 
-async function chooseFromPage(actor, execute, queues, now) {
+async function chooseFromPage(actor, execute, queues, now,nativeWorkspace) {
   for (const [kind, rows, field] of [
     ['review',queues.reviews,'task'], ['blocker',queues.blockedTasks,'task'], ['plan',queues.unplanned,'goal'],
     ['task',queues.readyTasks,'task'], ['close',queues.closable,'goal'],
@@ -107,7 +109,8 @@ async function chooseFromPage(actor, execute, queues, now) {
       if (entry.retryAt > now() || entry.failures >= 3 || entry.steps.at(-1)?.result?.finished) continue;
       if (kind === 'task') {
         try {
-          const claim = await execute('task.claim', { taskId:row.id, requestId:randomUUID() });
+          const claim = await execute('task.claim', { taskId:row.id, requestId:randomUUID(),
+            ...(nativeWorkspace && queues.runtimeSettings?.settings?.networkAccess === true && {checkout:true}) });
           Object.assign(unit, claim);
         } catch (error) { if (error.status === 409) continue; throw error; }
       }
@@ -117,7 +120,7 @@ async function chooseFromPage(actor, execute, queues, now) {
   return null;
 }
 
-async function contextFor(actor, unit, execute) {
+async function contextFor(actor, unit, execute, nativeWorkspace) {
   if (unit.kind === 'blocker') {
     // A direct manager can receive the task even when its goal and related
     // tasks are private to other employees.
@@ -169,6 +172,7 @@ async function contextFor(actor, unit, execute) {
         evidence:row.evidence?.slice(0,3).map(value => value.slice(0,500)) }));
     }
   }
+  if (nativeWorkspace && ['task','review'].includes(unit.kind)) ctx.nativeWorkspace = true;
   if(unit.runtime) {
     ctx.runtime=unit.runtime;
     if(unit.kind!=='message'||ctx.message.senderId==='owner'||ctx.message.senderId===ctx.agent.managerId) {
@@ -272,24 +276,41 @@ function deliveryKey(unit) {
 }
 
 export async function runCompanyPulse({ actor, execute:command, decide, browse, signal:parentSignal,
-  mode = 'bedrock', workerId = actor.id, now = Date.now, onSettings=()=>{} }) {
+  mode = 'bedrock', workerId = actor.id, now = Date.now, onSettings=()=>{}, nativeWorkspace = false }) {
   const deadline = AbortSignal.timeout(120_000);
-  const signal = parentSignal ? AbortSignal.any([parentSignal,deadline]) : deadline;
+  let signal = parentSignal ? AbortSignal.any([parentSignal,deadline]) : deadline;
   const execute = (op,input) => { signal.throwIfAborted(); return command(op,input,signal); };
   if (!['local','bedrock'].includes(mode)) throw new Error('Invalid company worker mode.');
   decide ??= mode === 'local' ? localCompanyDecision : companySdkDecision;
-  const unit = await choose(actor,execute,workerId,now,onSettings);
+  const unit = await choose(actor,execute,workerId,now,onSettings,nativeWorkspace);
   if (!unit) return 'idle';
   const workId = unitId(actor.id,unit);
   const id = unit.journalId ?? workId;
   const kind = ['plan','close'].includes(unit.kind) ? 'goal' : unit.kind;
+  let checkout, heartbeat;
+  if (nativeWorkspace && ['task','review'].includes(kind) && unit.runtime?.settings?.networkAccess === true) {
+    checkout = new AbortController();
+    signal = AbortSignal.any([checkout.signal, AbortSignal.timeout(checkoutPulseMs), ...(parentSignal ? [parentSignal] : [])]);
+    // Recheck the resident binding even during long test runs. Stop shell work
+    // promptly when the company pauses the employee or the task loses its binding.
+    heartbeat = (async () => {
+      try {
+        while (!signal.aborted) {
+          const { active } = await execute('worker.heartbeat',{summary:'busy',nextPulseAt:now()+heartbeatMs});
+          if (!active) throw Object.assign(new Error('Inactive employee binding.'),{code:'MANAGER_DENIED'});
+          operationEvent('resident.heartbeat',{agent_id:actor.id,ecsTaskId:workerId.split('/').at(-1),status:'busy'});
+          await sleep(heartbeatMs,undefined,{signal});
+        }
+      } catch (error) { if (!signal.aborted) checkout.abort(error); }
+    })();
+  }
   return withSpan('work.process', { work_id:workId, agent_id:actor.id, work_kind:kind,
     taskId:unit.task?.id, goalId:unit.goal?.id ?? unit.task?.goalId, ecsTaskId:workerId.split('/').at(-1),
     attempt:unit.delivery?.attempts ?? unit.task?.attempt }, async () => {
     const attemptId = randomUUID();
     try {
       if (unit.delivery) await execute('deliveries.stage', { ...deliveryKey(unit), plan:{ journalId:id } });
-      const ctx = await contextFor(actor,unit,execute);
+      const ctx = await contextFor(actor,unit,execute,nativeWorkspace);
       let entry = unit.entry ?? (await execute('journal.get', { id })).entry;
       const limit=unit.runtime?.settings?.maxSteps??maxSteps;
       const review = unit.kind === 'review';
@@ -338,8 +359,8 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
           const r=s.result;
           return {op:s.decision.op,...(r.project?.id&&{project:r.project.id}),
             ...(r.handoff?.sha&&{sha:r.handoff.sha,branch:r.handoff.branch,pr:r.handoff.pr?.url??r.handoff.pr?.number}),
-            ...(r.review?.commitSha && {review:pick(r.review,['reviewerId','decision','commitSha','taskId'])}),
-            ...(r.merge?.mergeSha && {merge:pick(r.merge,['mergedBy','sha','mergeSha','prNumber'])}),
+            ...(r.review?.commitSha && {review:pick(r.review,['reviewerId','decision','commitSha','taskId','publicationStatus','reason'])}),
+            ...(r.merge?.mergeSha && {merge:pick(r.merge,['mergedBy','confirmedBy','sha','mergeSha','prNumber'])}),
             ...pick(r,['projectId','commitSha','taskId','buildId','url','testsPassed','status']),
             ...(r.session?.id&&{session:r.session.id}),...(r.file?.path&&{file:r.file.path,version:r.file.version})};
         });
@@ -360,7 +381,10 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
       throw error;
     }
   }, { links:[unit.delivery?.traceparent ? { traceparent:unit.delivery.traceparent }
-    : unit.task?.traceContext ?? unit.goal?.traceContext] });
+    : unit.task?.traceContext ?? unit.goal?.traceContext] }).finally(async () => {
+    checkout?.abort();
+    await heartbeat;
+  });
 }
 
 export async function runCompanyResident({ actor, execute, workerId, browse, signal, now = Date.now,
@@ -371,14 +395,16 @@ export async function runCompanyResident({ actor, execute, workerId, browse, sig
   while (!signal.aborted) {
     let delay = 30_000;
     try {
-      const state = await runCompanyPulse({ actor,execute,workerId,browse,signal,now,onSettings:runtime=>{if(runtime?.settings?.pulseSeconds)idleMs=runtime.settings.pulseSeconds*1000;} });
+      const state = await runCompanyPulse({ actor,execute,workerId,browse,signal,now,
+        nativeWorkspace:Boolean(process.env.PEROTTINO_WORKSPACE),
+        onSettings:runtime=>{if(runtime?.settings?.pulseSeconds)idleMs=runtime.settings.pulseSeconds*1000;} });
       bound = true;
       delay = state === 'worked' ? 1000 : idleMs;
       if (now() >= heartbeat) {
         const { active } = await execute('worker.heartbeat',{ summary:state,nextPulseAt:now()+delay },signal);
         if (!active) return;
         operationEvent('resident.heartbeat',{agent_id:actor.id,ecsTaskId:workerId.split('/').at(-1),status:state});
-        heartbeat = now()+120_000;
+        heartbeat = now()+heartbeatMs;
       }
       failures = 0;
     } catch (error) {
