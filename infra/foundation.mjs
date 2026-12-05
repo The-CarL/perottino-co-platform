@@ -2,6 +2,7 @@ import {
   App, LegacyStackSynthesizer, CfnOutput, CfnResource, Duration, RemovalPolicy, Stack, Tags,
   aws_dynamodb as dynamodb, aws_s3 as s3, aws_sqs as sqs,
 } from 'aws-cdk-lib';
+import { bucketName, infrastructureNames } from './naming.mjs';
 
 const resourceIds = ['Foundation', 'State', 'Files', 'Wake', 'DeadLetters'];
 const requiredTags = [
@@ -60,10 +61,15 @@ export function resourceTags({ tags, overrides = {} }, ids = resourceIds) {
   }));
 }
 
-export function synthFoundation(provenance, outdir) {
+export function synthFoundation(provenance, outdir, options = {}) {
   const tags = resourceTags(provenance);
   const app = new App({ outdir, autoSynth: false, analyticsReporting: false, treeMetadata: false });
-  const name = 'factory-' + tags.Foundation['factory:s'] + '-r-foundation';
+  const scope = tags.Foundation['factory:s'];
+  const names = infrastructureNames(scope, options);
+  const existing = options.existingDeployment ?? false;
+  if (typeof existing !== 'boolean') throw new Error('existingDeployment must be a boolean.');
+  const name = existing ? 'factory-' + scope + '-r-foundation' : names.name('foundation');
+  const purposes = { State: 'foundation-state', Files: 'foundation-files', Wake: 'work-wake', DeadLetters: 'work-wake-dead-letter' };
   // This asset-free template uses the caller’s approved CloudFormation identity.
   const stack = new Stack(app, 'Foundation', {
     stackName: name, terminationProtection: true, synthesizer: new LegacyStackSynthesizer(),
@@ -71,27 +77,31 @@ export function synthFoundation(provenance, outdir) {
   });
   for (const [key, value] of Object.entries(tags.Foundation)) stack.tags.setTag(key, value);
 
+  stack.tags.setTag('Name', names.label('foundation'));
   const table = new dynamodb.Table(stack, 'State', {
+    tableName: existing ? undefined : names.label(purposes.State),
     partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
     sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
     billingMode: dynamodb.BillingMode.PAY_PER_REQUEST, deletionProtection: true,
     pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
   });
   const files = new s3.Bucket(stack, 'Files', {
+    bucketName: existing ? undefined : bucketName(stack, names, purposes.Files),
     versioned: true, encryption: s3.BucketEncryption.S3_MANAGED,
     blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL, enforceSSL: true,
     objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
   });
   const queueOptions = { encryption: sqs.QueueEncryption.SQS_MANAGED, enforceSSL: true };
   const deadLetters = new sqs.Queue(stack, 'DeadLetters', {
-    ...queueOptions, retentionPeriod: Duration.days(14),
+    ...queueOptions, queueName: existing ? undefined : names.label(purposes.DeadLetters), retentionPeriod: Duration.days(14),
   });
   const wake = new sqs.Queue(stack, 'Wake', {
-    ...queueOptions, retentionPeriod: Duration.days(4), visibilityTimeout: Duration.minutes(5),
+    ...queueOptions, queueName: existing ? undefined : names.label(purposes.Wake), retentionPeriod: Duration.days(4), visibilityTimeout: Duration.minutes(5),
     deadLetterQueue: { queue: deadLetters, maxReceiveCount: 5 },
   });
 
   for (const resource of [table, files, wake, deadLetters]) {
+    Tags.of(resource).add('Name', names.label(purposes[resource.node.id]));
     for (const [key, value] of Object.entries(tags[resource.node.id])) Tags.of(resource).add(key, value);
   }
   for (const child of stack.node.findAll()) {

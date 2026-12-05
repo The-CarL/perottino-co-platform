@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { hostedAdapters } from '../src/company-adapters.mjs';
 import { synthHosted } from '../infra/hosted.mjs';
 
 const fixture = name => JSON.parse(readFileSync(new URL('../infra/' + name, import.meta.url)));
@@ -36,7 +37,7 @@ test('one explicitly bootstrapped CEO uses standalone employee tasks with durabl
     const retained = Object.keys(r).filter(id => r[id][policy] === 'Retain').sort();
     assert.deepEqual(retained, ['CorporateFiles','Logs', 'State', 'WorkerTask']);
   }
-  assert.equal(r.WorkerTask.Properties.Family, 'factory-11111111-1111-4111-8111-111111111111-example-r-worker');
+  assert.equal(r.WorkerTask.Properties.Family, 'perottino-co-example-employee-worker');
   const bootstrap = r.ResidentCompany;
   assert.equal(bootstrap.Type, 'Custom::ResidentCompany');
   assert.equal(bootstrap.DeletionPolicy, undefined);
@@ -104,6 +105,62 @@ test('two commercial accounts synthesize independently, including optional HTTPS
   assert.equal(render(t, config).template.Resources.Dns, undefined);
 });
 
+test('company resources and console links use the configured deployment name and preserve the security scope', t => {
+  const r = render(t, { ...sample(), resourceNamePrefix: 'research-dev' }).template.Resources;
+  for (const item of Object.values(r)) {
+    const p = item.Properties;
+    if (item.Type === 'AWS::Lambda::Function') {
+      assert.match(p.FunctionName, /^research-dev-[a-z]+-[a-z]+$/);
+      assert.ok(p.Description.length > 20);
+    }
+    if (p?.Tags) {
+      const tags = Array.isArray(p.Tags) ? Object.fromEntries(p.Tags.map(({ Key, Value }) => [Key, Value])) : p.Tags;
+      assert.match(tags.Name, /^research-dev-/);
+      assert.equal(tags['factory:s'], '11111111-1111-4111-8111-111111111111-example');
+    }
+  }
+  assert.equal(r.State.Properties.TableName, 'research-dev-company-state');
+  assert.equal(r.CorporateFiles.Properties.BucketName['Fn::Join'][1][0], 'research-dev-company-files');
+  assert.equal(r.Cluster.Properties.ClusterName, 'research-dev-employees');
+  assert.equal(r.RepairRule.Properties.Name, 'research-dev-employee-reconciliation');
+  assert.equal(r.HttpApi.Properties.Name, 'research-dev-owner-portal');
+  assert.equal(r.ResidentFailureAlarm.Properties.AlarmName, 'research-dev-employee-failures');
+  const env = r.FactoryFn.Properties.Environment.Variables;
+  assert.deepEqual(env.PEROTTINO_COMPANY_LOG_GROUP, { Ref: 'Logs' });
+  assert.equal(env.PEROTTINO_OPERATIONS_DASHBOARD, r.CompanyDashboard.Properties.DashboardName);
+  const { observability } = hostedAdapters({ ...env, AWS_REGION: sample().region,
+    PEROTTINO_COMPANY_LOG_GROUP: r.Logs.Properties.LogGroupName,
+    PEROTTINO_CLUSTER_ARN: 'arn:aws:ecs:us-east-1:111111111111:cluster/' + r.Cluster.Properties.ClusterName,
+    PEROTTINO_FILES_BUCKET: undefined, PEROTTINO_PROJECTS_GIT_ARN: undefined });
+  assert.match(observability.logs, /log-group\/\$252Fresearch-dev-company-activity$/);
+  assert.match(observability.dashboard, /research-dev-us-east-1-operations$/);
+  assert.match(observability.ecs, /research-dev-employees\/tasks\?region=us-east-1$/);
+});
+
+test('existing installations preserve storage, cluster, IAM bindings and their stack identity during the function rename', t => {
+  const provenance = fixture('example-provenance.json');
+  provenance.tags['factory:environment'] = 'dev';
+  const result = render(t, { ...sample(), factoryScopedNames: true, existingDeployment: true }, provenance);
+  const scope = provenance.tags['factory:project-id'] + '-dev';
+  const prefix = 'factory-' + scope + '-r-';
+  const r = result.template.Resources;
+  assert.equal(result.stackName, prefix + 'events');
+  assert.equal(r.Cluster.Properties.ClusterName, prefix + 'employees');
+  assert.equal(r.WorkerTask.Properties.Family, prefix + 'worker');
+  assert.equal(r.WorkerSecurityGroup.Properties.GroupName, undefined);
+  assert.equal(r.State.Properties.TableName, undefined);
+  assert.equal(r.CorporateFiles.Properties.BucketName, undefined);
+  assert.equal(r.Logs.Properties.LogGroupName, '/factory/' + scope + '/events');
+  for (const role of Object.values(r).filter(item => item.Type === 'AWS::IAM::Role')) {
+    assert.equal(role.Properties.RoleName, undefined);
+    assert.equal(role.Properties.Path, '/factory/' + scope + '/');
+  }
+  assert.equal(r.FactoryFn.Properties.FunctionName, prefix + 'agent-factory');
+  assert.equal(r.WebFn.Properties.FunctionName, prefix + 'owner-console');
+  assert.equal(r.WorkerRole.Properties.Policies[0].PolicyDocument.Statement.find(s => s.Action === 'lambda:InvokeFunction').Resource,
+    'arn:aws:lambda:us-east-1:111111111111:function:' + r.ManagerFn.Properties.FunctionName);
+});
+
 test('invalid AWS bindings, PAT reuse, mutable image tags and a namespace too long for Lambda are rejected', t => {
   for (const change of [
     c => { c.workerImage = c.workerImage.replace('@sha256:', ':'); },
@@ -126,7 +183,7 @@ test('invalid AWS bindings, PAT reuse, mutable image tags and a namespace too lo
     c => { c.permissionsBoundaryArn += '*'; },
   ]) { const conf = sample(); change(conf); assert.throws(() => render(t, conf), /Invalid hosted configuration/); }
   const prov = fixture('example-provenance.json'); prov.tags['factory:environment'] = 'very-long-environment-name';
-  assert.throws(() => render(t, sample(), prov), /function-name limit/);
+  assert.throws(() => render(t, { ...sample(), factoryScopedNames: true }, prov), /64|length|limit|prefix/i);
 });
 
 test('scheduled repair and task-stop recovery are limited to the infrastructure entry point', t => {
@@ -168,7 +225,7 @@ test('the resident task runs at the configured size with no incoming network con
   const vars = Object.fromEntries(worker.Environment.map(v => [v.Name, v.Value]));
   assert.equal(vars.PEROTTINO_RESIDENT, '1');
   assert.equal(vars.PEROTTINO_COMPANY_GATE, '1');
-  assert.match(vars.PEROTTINO_FACTORY_MANAGER_ARN, /-r-m$/);
+  assert.equal(vars.PEROTTINO_FACTORY_MANAGER_ARN, 'arn:aws:lambda:us-east-1:111111111111:function:' + props(r, 'ManagerFn').FunctionName);
   assert.equal(vars.PEROTTINO_EMPLOYEE_CAPABILITY, undefined);
   assert.equal(vars.PEROTTINO_WORKSPACE, '/work');
   assert.equal(vars.PEROTTINO_PROJECTS_REPOSITORY, 'The-CarL/perottino-co-projects');
@@ -204,10 +261,10 @@ test('ECS injects the writer when configured and only the Git Lambda can read th
 
 test('the owner, employees and trusted control code have disjoint entry points and permissions', t => {
   const config = sample(), r = render(t, config).template.Resources;
-  const asserted = [['WebFn', 'a', 'src/cloud-api.handler'], ['FactoryFn', 'f', 'src/factory.handler'],
-    ['OwnerFn', 'o', 'src/factory.owner'], ['ManagerFn', 'm', 'src/factory.manager']];
+  const asserted = [['WebFn', 'owner-console', 'src/cloud-api.handler'], ['FactoryFn', 'agent-factory', 'src/factory.handler'],
+    ['OwnerFn', 'owner-api', 'src/factory.owner'], ['ManagerFn', 'employee-api', 'src/factory.manager']];
   for (const [id, suffix, handler] of asserted) {
-    assert.equal(props(r, id).FunctionName, 'factory-11111111-1111-4111-8111-111111111111-example-r-' + suffix);
+    assert.equal(props(r, id).FunctionName, 'perottino-co-example-' + suffix);
     assert.deepEqual(props(r, id).ImageConfig.Command, [handler]);
     assert.deepEqual(props(r, id).Code, { ImageUri: config.lambdaImage });
     assert.equal(props(r, id).Environment.Variables.PEROTTINO_RESIDENT, '1');
@@ -219,10 +276,10 @@ test('the owner, employees and trusted control code have disjoint entry points a
     if (id !== 'ExecutionRole') assert.ok(!actions(r, id).includes('secretsmanager:GetSecretValue'));
     assert.equal(props(r, id).PermissionsBoundary, config.permissionsBoundaryArn);
   }
-  for (const [id, suffix] of [['WebRole', 'o'], ['WorkerRole', 'm']]) {
+  for (const [id, target] of [['WebRole', 'OwnerFn'], ['WorkerRole', 'ManagerFn']]) {
     const invoke = grants(r, id).filter(g => g.Action === 'lambda:InvokeFunction');
     assert.equal(invoke.length, 1);
-    assert.ok(invoke[0].Resource.endsWith('-r-' + suffix));
+    assert.equal(invoke[0].Resource, 'arn:aws:lambda:us-east-1:111111111111:function:' + props(r, target).FunctionName);
     assert.ok(!actions(r, id).some(a => /^(ecs:|iam:PassRole)/.test(a)));
     assert.ok(!actions(r, id).some(action => action.startsWith('dynamodb:')));
   }
@@ -298,7 +355,7 @@ test('only the company broker can prepare scoped payment slots, with no credenti
   assert.equal(setup.Condition.StringEquals['aws:RequestTag/perottino:purpose'],'employee-payment-method');
   const scope=setup.Condition.StringEquals['aws:RequestTag/factory:s'];
   assert.equal(setup.Condition.StringEquals['aws:RequestTag/perottino:assessment'],scope);
-  assert.deepEqual(setup.Condition['ForAllValues:StringEquals']['aws:TagKeys'],['factory:s','perottino:assessment','perottino:purpose']);
+  assert.deepEqual(setup.Condition['ForAllValues:StringEquals']['aws:TagKeys'],['factory:s','perottino:assessment','perottino:purpose','Name']);
   const c=sample(),base='arn:aws:secretsmanager:'+c.region+':'+c.account+':secret:/factory/'+scope+'/payment-methods/';
   assert.deepEqual(setup.Resource,[base+'company/pm-*',base+'p-*/pm-*']);
   assert.deepEqual(metadata.Resource,setup.Resource);

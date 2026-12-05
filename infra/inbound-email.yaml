@@ -1,6 +1,20 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: Company email, threaded employee inboxes and an isolated SES outbound sender.
 Parameters:
+  ResourceNamePrefix:
+    Type: String
+    MaxLength: 32
+    AllowedPattern: '[a-z][a-z0-9]*(?:-[a-z0-9]+)*'
+    Description: Stable product and environment slug, such as perottino-co-dev.
+  FactoryScopedNames:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Use the mandatory factory namespace for Lambda. The longest function name requires ProjectScope to fit in 40 characters.
+  ExistingDeployment:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Description: Keep existing log groups, role identities and mail delivery resources on upgrade.
   ProjectScope:
     Type: String
     MinLength: 38
@@ -40,11 +54,17 @@ Rules:
       - Assert: !Not [!Equals [!Ref OwnerMailSecretArn, '']]
         AssertDescription: Sandbox founder delivery requires the enrolled founder secret ARN.
 Conditions:
+  FactoryNamespace: !Equals [!Ref FactoryScopedNames, 'true']
+  PreserveExistingNames: !Equals [!Ref ExistingDeployment, 'true']
+  GeneratedRoleNames: !Or [!Condition PreserveExistingNames, !Condition FactoryNamespace]
   HasOwnerMail: !Not [!Equals [!Ref OwnerMailSecretArn, '']]
   FounderSandboxDelivery: !Equals [!Ref EnableFounderSandboxDelivery, 'true']
 Resources:
   Topic:
     Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !If [PreserveExistingNames, !Ref 'AWS::NoValue', !Sub '${ResourceNamePrefix}-mail-received']
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-received'}]
   TopicPolicy:
     Type: AWS::SNS::TopicPolicy
     Properties:
@@ -60,10 +80,14 @@ Resources:
               StringEquals:
                 aws:SourceAccount: !Ref AWS::AccountId
               ArnEquals:
-                aws:SourceArn: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:receipt-rule-set/${ActiveReceiptRuleSet}:receipt-rule/co-${ProjectScope}-mail'
+                aws:SourceArn: !Sub
+                  - 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:receipt-rule-set/${ActiveReceiptRuleSet}:receipt-rule/${ReceiptName}'
+                  - ReceiptName: !If [PreserveExistingNames, !Sub 'co-${ProjectScope}-mail', !Sub '${ResourceNamePrefix}-mail-receipt']
   Failures:
     Type: AWS::SQS::Queue
     Properties:
+      QueueName: !If [PreserveExistingNames, !Ref 'AWS::NoValue', !Sub '${ResourceNamePrefix}-mail-dead-letter']
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-dead-letter'}]
       SqsManagedSseEnabled: true
       MessageRetentionPeriod: 1209600
   FailurePolicy:
@@ -81,11 +105,14 @@ Resources:
   Logs:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName: !Sub '/aws/lambda/factory-${ProjectScope}-r-e'
+      LogGroupName: !If [PreserveExistingNames, !Sub '/aws/lambda/factory-${ProjectScope}-r-e', !If [FactoryNamespace, !Sub '/aws/lambda/factory-${ProjectScope}-r-mail-inbound', !Sub '/aws/lambda/${ResourceNamePrefix}-mail-inbound']]
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-inbound'}]
       RetentionInDays: 14
   MailRole:
     Type: AWS::IAM::Role
     Properties:
+      RoleName: !If [GeneratedRoleNames, !Ref 'AWS::NoValue', !Sub '${ResourceNamePrefix}-mail-inbound-${AWS::Region}']
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-inbound'}]
       Path: !Sub '/factory/${ProjectScope}/'
       PermissionsBoundary: !Ref PermissionsBoundaryArn
       AssumeRolePolicyDocument:
@@ -126,7 +153,10 @@ Resources:
   MailFunction:
     Type: AWS::Lambda::Function
     Properties:
-      FunctionName: !Sub 'factory-${ProjectScope}-r-e'
+      Description: Routes incoming SES email into employee inboxes and threads.
+      FunctionName: !If [FactoryNamespace, !Sub 'factory-${ProjectScope}-r-mail-inbound', !Sub '${ResourceNamePrefix}-mail-inbound']
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-inbound'}]
+      LoggingConfig: {LogGroup: !Ref Logs}
       Architectures: [x86_64]
       PackageType: Image
       Code: {ImageUri: !Ref LambdaImage}
@@ -173,7 +203,7 @@ Resources:
     Properties:
       RuleSetName: !Ref ActiveReceiptRuleSet
       Rule:
-        Name: !Sub 'co-${ProjectScope}-mail'
+        Name: !If [PreserveExistingNames, !Sub 'co-${ProjectScope}-mail', !Sub '${ResourceNamePrefix}-mail-receipt']
         Enabled: true
         ScanEnabled: true
         Recipients: [!Ref MailDomain]
@@ -182,10 +212,13 @@ Resources:
   ConfigurationSet:
     Type: AWS::SES::ConfigurationSet
     Properties:
-      Name: !Sub 'co-${ProjectScope}-mail'
+      Name: !If [PreserveExistingNames, !Sub 'co-${ProjectScope}-mail', !Sub '${ResourceNamePrefix}-mail-delivery']
       ReputationOptions: {ReputationMetricsEnabled: true}
   EventsTopic:
     Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !If [PreserveExistingNames, !Ref 'AWS::NoValue', !Sub '${ResourceNamePrefix}-mail-delivery-events']
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-delivery-events'}]
   EventsPolicy:
     Type: AWS::SNS::TopicPolicy
     Properties:
@@ -213,11 +246,14 @@ Resources:
   SenderLogs:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName: !Sub '/aws/lambda/factory-${ProjectScope}-r-s'
+      LogGroupName: !If [PreserveExistingNames, !Sub '/aws/lambda/factory-${ProjectScope}-r-s', !If [FactoryNamespace, !Sub '/aws/lambda/factory-${ProjectScope}-r-mail-outbound', !Sub '/aws/lambda/${ResourceNamePrefix}-mail-outbound']]
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-outbound'}]
       RetentionInDays: 14
   SenderRole:
     Type: AWS::IAM::Role
     Properties:
+      RoleName: !If [GeneratedRoleNames, !Ref 'AWS::NoValue', !Sub '${ResourceNamePrefix}-mail-outbound-${AWS::Region}']
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-outbound'}]
       Path: !Sub '/factory/${ProjectScope}/'
       PermissionsBoundary: !Ref PermissionsBoundaryArn
       AssumeRolePolicyDocument:
@@ -275,7 +311,10 @@ Resources:
   Sender:
     Type: AWS::Lambda::Function
     Properties:
-      FunctionName: !Sub 'factory-${ProjectScope}-r-s'
+      Description: Sends employee outbox messages through SES and records delivery events.
+      FunctionName: !If [FactoryNamespace, !Sub 'factory-${ProjectScope}-r-mail-outbound', !Sub '${ResourceNamePrefix}-mail-outbound']
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-outbound'}]
+      LoggingConfig: {LogGroup: !Ref SenderLogs}
       Architectures: [x86_64]
       PackageType: Image
       Code: {ImageUri: !Ref LambdaImage}
@@ -320,6 +359,7 @@ Resources:
   OutboxClock:
     Type: AWS::Events::Rule
     Properties:
+      Name: !If [PreserveExistingNames, !Ref 'AWS::NoValue', !Sub '${ResourceNamePrefix}-mail-outbox-poll']
       ScheduleExpression: rate(1 minute)
       State: ENABLED
       Targets:
@@ -334,5 +374,9 @@ Resources:
       Principal: events.amazonaws.com
       SourceArn: !GetAtt OutboxClock.Arn
 Outputs:
+  InboundFunctionName:
+    Value: !Ref MailFunction
+  OutboundFunctionName:
+    Value: !Ref Sender
   FailureQueueUrl:
     Value: !Ref Failures

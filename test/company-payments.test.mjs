@@ -98,7 +98,8 @@ test('project requests use normal visibility checks and approval remains revocab
 test('hosted enrollment provisions an empty slot and reads only the expected tagged metadata',async()=>{
   const scope='example-dev', region='us-east-1', projectId='p-'+'1'.repeat(32), id='pm-'+'2'.repeat(32);
   const name='/factory/'+scope+'/payment-methods/'+projectId+'/'+id;
-  const tags=[{Key:'factory:s',Value:scope},{Key:'perottino:assessment',Value:scope},{Key:'perottino:purpose',Value:'employee-payment-method'}];
+  const label='perottino-co-dev-payment-method';
+  const tags=[{Key:'Name',Value:label+'-'+id},{Key:'factory:s',Value:scope},{Key:'perottino:assessment',Value:scope},{Key:'perottino:purpose',Value:'employee-payment-method'}];
   const calls=[];let exists=false,current=false,foreign=false;
   const client={async send(cmd){
     calls.push(cmd.constructor.name);
@@ -111,7 +112,7 @@ test('hosted enrollment provisions an empty slot and reads only the expected tag
     if(!exists)throw Object.assign(Error(),{name:'ResourceNotFoundException'});
     return {Name:name,Tags:foreign?[]:tags,VersionIdsToStages:current?{example:['AWSCURRENT']}:{}};
   }};
-  const provider=hostedPaymentSlots({scope,region,client}),row={id,projectId};
+  const provider=hostedPaymentSlots({scope,region,label,client}),row={id,projectId};
   assert.equal((await provider.describe(row)).state,'unprovisioned');
   assert.equal((await provider.prepare(row)).state,'awaiting_value');
   current=true;const ready=await provider.prepare(row);assert.equal(ready.state,'enrolled');

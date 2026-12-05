@@ -4,14 +4,14 @@ Each active employee runs as a standalone Fargate task. The factory creates the 
 
 ```mermaid
 flowchart LR
-  Human[Owner] --> HTTPS[API Gateway HTTPS] --> Web[Console Lambda]
-  Web --> Owner[Owner factory entry]
-  Employee[Resident Fargate employee] --> Manager[Manager factory entry]
+  Human[Owner] --> HTTPS[API Gateway HTTPS] --> Web[Owner console Lambda]
+  Web --> Owner[Owner API]
+  Employee[Resident Fargate employee] --> Manager[Employee API]
   Manager --> DB[(DynamoDB)]
   Owner --> DB
   Manager --> Launch[Factory validates and launches]
   Owner --> Launch
-  Bootstrap[CloudFormation lifecycle] --> Repair[Infrastructure factory entry]
+  Bootstrap[CloudFormation lifecycle] --> Repair[Agent factory]
   Events[ECS stopped event or scheduled repair] --> Repair
   Repair --> Launch
   Launch --> Employee
@@ -60,13 +60,32 @@ The default synth uses [synthetic target values](example-hosted.json) and [synth
 
 When all resident slots are occupied, the factory records new active employees on a wait list. A confirmed release checks up to 12 waiters immediately. The scheduled repair also revisits roster pages every five minutes to recover missed events. Each resident keeps its slot until its task stops or a failed placement is resolved. Before lowering the resident limit, release enough occupied slots to fit the new ceiling.
 
-The stack name remains `factory-<scope>-r-events`. The `State` logical ID and its string `pk`/`sk` schema remain stable. Lambda names append `a` (console), `f` (factory), `o` (owner broker), `m` (employee broker), `g` (Git), `b` (isolated build) and `u` (published sites) to `factory-<scope>-r-` for the web API, infrastructure factory, owner factory and manager factory respectively. The project scope must fit in 52 characters. The public email adapter, when separately enabled, uses its own release and permissions. Output `StateTableName` identifies this stack's table.
+## Resource names
+
+For a fresh deployment, the prefix defaults to `perottino-co-<environment>`. For example, the development owner console function is `perottino-co-dev-owner-console`. The company runtime defines seven Lambda functions. Enabling mail adds two. The optional queue-provisioning stack adds one in the sandbox account.
+
+| Purpose | What the function does |
+| --- | --- |
+| `owner-console` | Serves the authenticated console through API Gateway. |
+| `owner-api` | Executes company commands authorized for the owner. |
+| `employee-api` | Receives company commands from resident employees. |
+| `agent-factory` | Handles lifecycle events and reconciles resident Fargate tasks. |
+| `github-review` | Publishes independent PR reviews and verifies GitHub handoffs and merges. |
+| `project-build` | Runs the static-site build and tests. |
+| `project-sites` | Serves published previews and releases. |
+| `mail-inbound` | Routes mail received from SES to an employee. |
+| `mail-outbound` | Dispatches mail through SES and processes delivery feedback. |
+| `sandbox-queue` | Provisions and expires scoped temporary queues. |
+
+Use `resourceNamePrefix` for an installation-specific prefix. Set `factoryScopedNames` when the deployment role requires the `factory-<scope>-r-` namespace. A guarded Lambda can then be called `factory-<scope>-r-owner-console` and its `Name` tag can identify it as `perottino-co-dev-owner-console`. Plain CloudFormation templates expose the naming parameters as `ResourceNamePrefix` and, where applicable, `FactoryScopedNames` and `ExistingDeployment`.
+
+For upgrades from the original one-letter function names, set `existingDeployment` in the hosted configuration and select the matching options in the companion stacks. Read service identifiers from the current stack outputs, including `StateTableName` and `CorporateFilesBucketName`. The upgrade can preserve physical names and logical IDs for resources with stored data or external consumers. [Naming standard](../ENGINEERING.md#infrastructure-naming-standard) · [Upgrading an installation](PORTABILITY.md)
 
 Supply full factory stack tags, preserve immutable creation attribution on subsequent releases and read back physical IDs and resource-specific tags. Check the ECR repository's `factory:s` and `perottino:purpose=runtime-images` and the owner verifier's corresponding scope and `perottino:purpose=owner-verifier`. The hosted role policies enforce those tags when pulling worker images or reading the verifier. Durable table data and 14-day CloudWatch Logs groups are retained across replacement and deletion. Enable termination protection on the CloudFormation stack when deploying the synthesized template directly.
 
 ## Lifecycle and trust
 
-- **Deployment.** CloudFormation's `Custom::ResidentCompany` calls the infrastructure factory on creation, update and deletion. With default bootstrap enabled, deployment starts a billable CEO. The initial callback confirms durable intent and ECS launch acceptance. Verify that ECS reaches RUNNING, the bound generation records a pulse and the CEO answers an actual message. With `bootstrapCeo: false`, verify an empty directory and zero employee tasks. CloudFormation, factory-specific `lambda:InvokeFunction`, IAM role creation and constrained `iam:PassRole` are among the deployment permissions. `CAPABILITY_IAM` is sufficient for this hosted stack. Prepare the ECS service-linked role and long ARN formats where an account restricts their creation.
+- **Deployment.** CloudFormation's `Custom::ResidentCompany` calls the infrastructure factory on creation, update and deletion. With default bootstrap enabled, deployment starts a billable CEO. The initial callback confirms durable intent and ECS launch acceptance. Verify that ECS reaches RUNNING, the bound generation records a pulse and the CEO answers an actual message. With `bootstrapCeo: false`, verify an empty directory and zero employee tasks. CloudFormation, factory-specific `lambda:InvokeFunction`, IAM role creation and constrained `iam:PassRole` are among the deployment permissions. Include `CAPABILITY_NAMED_IAM` when creating the change set. Prepare the ECS service-linked role and long ARN formats where an account restricts their creation.
 - **Identity.** The ECS task definition and application image are shared. The factory binds each launch to an employee ID, generation, company execution epoch and per-run capability. Protect access to ECS task descriptions, launch requests, provider audit records and factory storage, which may expose sensitive launch overrides. The resident passes only its own identity to the corporate tools. Model prompts, chat and employee memory must never receive a capability. The factory checks the current binding, authority and direct-report relationship before applying management actions.
 - **Access boundaries.** Web and employee roles use separate owner and manager broker entry points. Both roles send traces to X-Ray. The worker calls its Bedrock model and uses the employee broker for AgentCore Browser. The broker checks employee network access, per-profile grants and session ownership. Document sessions last up to 90 seconds and interactive sessions up to 15 minutes. The factory role authorizes company commands against the actor and the current task binding, and reads or writes the corresponding DynamoDB partitions. Factory-private records and the company's versioned work records are accessible only through the broker from these clients. The web role reads the designated owner verifier. Employee shells use the projects writer credential. The review Lambda holds the independent GitHub App credential.
 - **Continuity.** A STOPPED event for a task in an `employee-` group sends only the group, task and cluster ARNs, and stopped status to the infrastructure handler. A five-minute reconciliation pass covers delayed events, interrupted launches and drift. The factory must verify durable desired state and binding before replacing a resident. Repeated STOPPED events for an old generation leave its successor in place. Repeated launch failures use backoff and block after five unsuccessful attempts. The factory reuses a stable ECS client token for ambiguous starts and looks up its started-by token before replacing an uncertain launch; investigate blocked placement or image pulls before resetting that employee. To stop a resident intentionally, change its desired state through the owner controls; manually stopping an active task triggers normal recovery.

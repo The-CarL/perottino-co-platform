@@ -10,6 +10,10 @@ test('hosted static delivery has its own public reader origin and a private exec
   const out=mkdtempSync(join(tmpdir(),'delivery-iac-'));t.after(()=>rmSync(out,{recursive:true,force:true}));
   const template=synthHosted(example('example-hosted.json'),example('example-provenance.json'),out).template;
   const r=template.Resources;
+  assert.equal(r.GitFn.Properties.FunctionName,'perottino-co-example-github-review');
+  assert.equal(r.DeliveryExecutor.Properties.FunctionName,'perottino-co-example-project-build');
+  assert.equal(r.DeliveryReader.Properties.FunctionName,'perottino-co-example-project-sites');
+  assert.equal(r.DeliveryApi.Properties.Name,'perottino-co-example-project-sites');
   assert.equal(r.DeliveryExecutor.Properties.ImageConfig.Command[0],'src/build-lambda.handler');
   assert.equal(r.DeliveryExecutor.Properties.Timeout,6);
   for(const [fn,service] of [[r.DeliveryExecutor,'build'],[r.GitFn,'git']]) {

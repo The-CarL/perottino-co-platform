@@ -16,7 +16,7 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '(^$|[a-zA-Z0-9_-]{1,64})'
-    Description: Create this inactive rule set only in a region that has no existing receiving set.
+    Description: For a region without a receiving set, create an inactive set such as perottino-co-dev-mail-receiving.
   PublishMx:
     Type: String
     Default: 'false'

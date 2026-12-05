@@ -1,11 +1,28 @@
 import { App, CfnOutput, CfnResource, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
-import { addProjectDelivery, deliveryTagIds } from './project-delivery.mjs';
+import { addProjectDelivery } from './project-delivery.mjs';
+import { bucketName, infrastructureNames } from './naming.mjs';
 import { resourceTags } from './foundation.mjs';
 import { isValidEmployeeLimit, maxCompanyEmployees } from '../src/headcount.mjs';
 
-const taggedIds = [...deliveryTagIds, 'CorporateFiles','GitRole','GitFn','Hosted', 'State', 'Logs', 'WorkerSecurityGroup', 'Cluster', 'WorkerTask', 'ExecutionRole',
-  'WorkerRole', 'WebRole', 'FactoryRole', 'WebFn', 'FactoryFn', 'OwnerFn', 'ManagerFn',
-  'RepairRule', 'StoppedWork', 'HttpApi', 'Stage', 'Domain', 'ResidentFailureAlarm'];
+const functions = {
+  WebFn: ['owner-console', 'Serve the owner chat console and authenticate portal requests.'],
+  OwnerFn: ['owner-api', 'Handle authenticated owner commands for company operations.'],
+  ManagerFn: ['employee-api', 'Handle authenticated employee commands and tool requests.'],
+  FactoryFn: ['agent-factory', 'Manage the employee lifecycle and reconcile resident Fargate tasks.'],
+  GitFn: ['github-review', 'Publish independent GitHub reviews and verify project handoffs and merges.'],
+  DeliveryExecutor: ['project-build', 'Run the approved project build and test operations.'],
+  DeliveryReader: ['project-sites', 'Serve published project previews and production sites.'],
+};
+const components = {
+  Hosted: 'company-runtime', State: 'company-state', CorporateFiles: 'company-files', Logs: 'company-activity',
+  WorkerSecurityGroup: 'employee-network', Cluster: 'employees', WorkerTask: 'employee-worker',
+  ExecutionRole: 'employee-task-launch', WorkerRole: 'employee-runtime', WebRole: 'owner-console',
+  FactoryRole: 'company-operations', GitRole: 'github-review', DeliveryExecutorRole: 'project-build', DeliveryReaderRole: 'project-sites',
+  StoppedWork: 'employee-task-stopped', RepairRule: 'employee-reconciliation', HttpApi: 'owner-portal',
+  Stage: 'owner-portal-stage', Domain: 'owner-portal-domain', DeliveryApi: 'project-sites', DeliveryStage: 'project-sites-stage',
+  ResidentFailureAlarm: 'employee-failures',
+  ...Object.fromEntries(Object.entries(functions).map(([id, [purpose]]) => [id, purpose])),
+};
 
 const workerSizes = { small: ['256', '1024'], medium: ['512', '1024'], large: ['1024', '2048'] };
 
@@ -69,18 +86,23 @@ function validate(c) {
 
 export function synthHosted(config, provenance, outdir) {
   const { repo, profile,models,resources } = validate(config);
-  const tags = resourceTags(provenance, taggedIds);
+  const tags = resourceTags(provenance, Object.keys(components));
   const scope = tags.Hosted['factory:s'];
-  for (const values of Object.values(tags)) values['perottino:assessment']=scope;
-  const prefix = 'factory-' + scope + '-r-';
-  requireField(prefix.length + 1 <= 64, 'project scope exceeds the Lambda function-name limit');
+  const names = infrastructureNames(scope, config);
+  const existing = config.existingDeployment ?? false;
+  requireField(typeof existing === 'boolean', 'boolean existingDeployment');
+  const legacyPrefix = 'factory-' + scope + '-r-';
+  for (const [id, values] of Object.entries(tags)) {
+    values['perottino:assessment'] = scope;
+    values.Name = names.label(components[id]);
+  }
   const sampleRate = config.traceSampleRate ?? 1;
   requireField(Number.isFinite(sampleRate) && sampleRate >= 0 && sampleRate <= 1, 'traceSampleRate between 0 and 1');
   const telemetryEnv = { PEROTTINO_FOUNDATIONS: '1', PEROTTINO_TELEMETRY: 'aws', PEROTTINO_SCOPE: scope,
     PEROTTINO_RELEASE: tags.Hosted['factory:last-source-commit'], PEROTTINO_TRACE_SAMPLE_RATE: String(sampleRate) };
   const { account, region } = config;
   const app = new App({ outdir, autoSynth: false, analyticsReporting: false, treeMetadata: false });
-  const stack = new Stack(app, 'Hosted', { stackName: prefix + 'events', env: { account, region }, terminationProtection: true,
+  const stack = new Stack(app, 'Hosted', { stackName: existing ? legacyPrefix + 'events' : names.name(components.Hosted), env: { account, region }, terminationProtection: true,
     synthesizer: new LegacyStackSynthesizer(), description: 'HTTPS owner console, bounded recruiting and resident employee tasks' });
   for (const [key, value] of Object.entries(tags.Hosted)) stack.tags.setTag(key, value);
   function resource(id, type, properties, tagMap = false) {
@@ -92,11 +114,13 @@ export function synthHosted(config, provenance, outdir) {
   const allow = (Action, Resource) => ({ Effect: 'Allow', Action, Resource });
   const scopeTags = purpose => ({ StringEquals: { 'aws:ResourceTag/factory:s': scope, 'aws:ResourceTag/perottino:purpose': purpose } });
   const state = retain(resource('State', 'DynamoDB::Table', {
+    ...(!existing && { TableName: names.label(components.State) }),
     BillingMode: 'PAY_PER_REQUEST', DeletionProtectionEnabled: true, PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true },
     AttributeDefinitions: ['pk', 'sk'].map(AttributeName => ({ AttributeName, AttributeType: 'S' })),
     KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }, { AttributeName: 'sk', KeyType: 'RANGE' }],
   }));
   const files = retain(resource('CorporateFiles','S3::Bucket',{
+    ...(!existing && { BucketName: bucketName(stack, names, components.CorporateFiles) }),
     BucketEncryption:{ServerSideEncryptionConfiguration:[{ServerSideEncryptionByDefault:{SSEAlgorithm:'AES256'}}]},
     OwnershipControls:{Rules:[{ObjectOwnership:'BucketOwnerEnforced'}]},VersioningConfiguration:{Status:'Enabled'},
     PublicAccessBlockConfiguration:{BlockPublicAcls:true,IgnorePublicAcls:true,BlockPublicPolicy:true,RestrictPublicBuckets:true}
@@ -104,19 +128,25 @@ export function synthHosted(config, provenance, outdir) {
   resource('CorporateFilesTransport','S3::BucketPolicy',{Bucket:files.ref,PolicyDocument:{Version:'2012-10-17',Statement:[{
     Effect:'Deny',Principal:'*',Action:'s3:*',Resource:[arn(files),arn(files)+'/*'],Condition:{Bool:{'aws:SecureTransport':'false'}}
   }]}});
-  const logs = retain(resource('Logs', 'Logs::LogGroup', { LogGroupName: '/factory/' + scope + '/events', RetentionInDays: 14 }));
-  const sg = resource('WorkerSecurityGroup', 'EC2::SecurityGroup', { GroupDescription: 'Outbound HTTPS from employee tasks',
+  const logGroupName = existing ? '/factory/' + scope + '/events' : '/' + names.label(components.Logs);
+  const logs = retain(resource('Logs', 'Logs::LogGroup', { LogGroupName: logGroupName, RetentionInDays: 14 }));
+  const sg = resource('WorkerSecurityGroup', 'EC2::SecurityGroup', { ...(!existing && { GroupName: names.label(components.WorkerSecurityGroup) }), GroupDescription: 'Outbound HTTPS from employee tasks',
     VpcId: config.vpcId, SecurityGroupEgress: [80, 443].map(port => ({ IpProtocol: 'tcp', FromPort: port, ToPort: port, CidrIp: '0.0.0.0/0' })) });
-  const clusterName = prefix + 'employees';
+  const clusterName = existing ? legacyPrefix + 'employees' : names.name(components.Cluster);
   const cluster = resource('Cluster', 'ECS::Cluster', { ClusterName: clusterName });
-  const api = resource('HttpApi', 'ApiGatewayV2::Api', { Name: prefix + 'owner', ProtocolType: 'HTTP',
+  const api = resource('HttpApi', 'ApiGatewayV2::Api', { Name: names.label(components.HttpApi), Description: 'Owner console, chat and company operations.', ProtocolType: 'HTTP',
     DisableExecuteApiEndpoint: Boolean(config.customDomain) }, true);
   const publicOrigin = config.customDomain ? 'https://' + config.customDomain.hostname : api.getAtt('ApiEndpoint').toString();
 
   function role(id, service, statements, sourceArn) {
     const trust = { Effect: 'Allow', Action: 'sts:AssumeRole', Principal: { Service: service } };
     if (sourceArn) trust.Condition = { StringEquals: { 'aws:SourceAccount': account }, ArnLike: { 'aws:SourceArn': sourceArn } };
-    return resource(id, 'IAM::Role', { Path: '/factory/' + scope + '/', PermissionsBoundary: config.permissionsBoundaryArn,
+    // Factory role-name lookups run against its guarded namespace. On these installations
+    // retain CloudFormation's unique physical names and expose the component in its Name tag.
+    const roleName = names.label(components[id] + '-' + region);
+    if (!existing && !config.factoryScopedNames) requireField(roleName.length <= 64, 'IAM role name exceeds 64 characters; shorten resourceNamePrefix');
+    return resource(id, 'IAM::Role', { ...(!existing && !config.factoryScopedNames && { RoleName: roleName }),
+      Description: 'Runtime permissions for ' + names.label(components[id]), Path: '/factory/' + scope + '/', PermissionsBoundary: config.permissionsBoundaryArn,
       AssumeRolePolicyDocument: { Version: '2012-10-17', Statement: [trust] }, Policies: [{ PolicyName: 'Workload',
         PolicyDocument: { Version: '2012-10-17', Statement: statements } }] });
   }
@@ -142,50 +172,51 @@ export function synthHosted(config, provenance, outdir) {
       Condition: scopeTags('runtime-images') }], ecsArn + '*');
   // Build these two ARNs by the deterministic Lambda name to avoid an IAM/RunTask
   // reference cycle. Each caller may invoke only its own entry point.
-  const functionArn = suffix => 'arn:aws:lambda:' + region + ':' + account + ':function:' + prefix + suffix;
+  const functionArn = id => 'arn:aws:lambda:' + region + ':' + account + ':function:' + names.lambda(functions[id][0]);
   const scopedItems = (actions, keys) => ({ ...allow(actions, arn(state)), Condition: {
     'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': keys }, Null: { 'dynamodb:LeadingKeys': 'false' },
   } });
   // X-Ray's ingestion API authorizes only Resource '*'. No app role needs trace read or administration.
   const traceWrite = allow('xray:PutTraceSegments', '*');
   const workerRole = role('WorkerRole', ecs, [traceWrite,
-    allow('lambda:InvokeFunction', functionArn('m')),
+    allow('lambda:InvokeFunction', functionArn('ManagerFn')),
     allow(['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'], resources),
     { ...allow('bedrock:InvokeModel', 'arn:aws:bedrock:' + region + ':' + account + ':project/default'),
       Condition: { ArnEquals: { 'bedrock:ModelArn': profile } } }], ecsArn + '*');
   const [cpu, memory] = workerSizes[config.workerSize ?? 'small'];
-  const workerTask = retain(resource('WorkerTask', 'ECS::TaskDefinition', { Family: prefix + 'worker', NetworkMode: 'awsvpc',
+  const workerTask = retain(resource('WorkerTask', 'ECS::TaskDefinition', { Family: existing ? legacyPrefix + 'worker' : names.name(components.WorkerTask), NetworkMode: 'awsvpc',
     RequiresCompatibilities: ['FARGATE'], Cpu: cpu, Memory: memory, RuntimePlatform: { OperatingSystemFamily: 'LINUX', CpuArchitecture: 'X86_64' },
     TaskRoleArn: arn(workerRole), ExecutionRoleArn: arn(executionRole), ContainerDefinitions: [{
       Name: 'worker', Image: config.workerImage, User: '1000:1000', Command: ['node', 'src/resident.mjs'],
       ...(gitSecret && { Secrets: [{ Name: 'GH_TOKEN', ValueFrom: gitSecret }] }),
       Essential: true, StopTimeout: 30, LinuxParameters: { InitProcessEnabled: true, Capabilities: { Drop: ['ALL'] } },
       Environment: Object.entries({ NODE_ENV: 'production', ...telemetryEnv, PEROTTINO_SERVICE: 'resident', PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1',
-        PEROTTINO_FACTORY_MANAGER_ARN: functionArn('m'), PEROTTINO_BEDROCK_MODEL: config.bedrockModel,
+        PEROTTINO_FACTORY_MANAGER_ARN: functionArn('ManagerFn'), PEROTTINO_BEDROCK_MODEL: config.bedrockModel,
         PEROTTINO_WORKSPACE: '/work', PEROTTINO_PROJECTS_REPOSITORY: projectsRepo,
         PEROTTINO_BEDROCK_MODELS:models.map(m=>m.id).join(','),PEROTTINO_BROWSER_VIA_BROKER:'1' }).map(([Name, Value]) => ({ Name, Value })),
       LogConfiguration: { LogDriver: 'awslogs', Options: { 'awslogs-region': region, 'awslogs-group': logs.ref, 'awslogs-stream-prefix': 'employee' } },
     }] }));
-  function fn(id, suffix, handler, functionRole, variables, timeout = 30) {
-    return resource(id, 'Lambda::Function', { FunctionName: prefix + suffix, PackageType: 'Image', Architectures: ['x86_64'],
+  function fn(id, handler, functionRole, variables, timeout = 30) {
+    const [purpose, Description] = functions[id];
+    return resource(id, 'Lambda::Function', { FunctionName: names.lambda(purpose), Description, PackageType: 'Image', Architectures: ['x86_64'],
       Code: { ImageUri: config.lambdaImage }, ImageConfig: { Command: [handler] }, Role: arn(functionRole), Timeout: timeout,
       MemorySize: 512, LoggingConfig: { LogGroup: logs.ref, LogFormat: 'JSON' },
-      Environment: { Variables: { NODE_ENV: 'production', ...telemetryEnv, PEROTTINO_SERVICE: suffix === 'a' ? 'api' : 'factory', ...variables } } });
+      Environment: { Variables: { NODE_ENV: 'production', ...telemetryEnv, PEROTTINO_SERVICE: id === 'WebFn' ? 'api' : 'factory', ...variables } } });
   }
 
-  const webRole = role('WebRole', lambda, [logWrite, traceWrite, allow('lambda:InvokeFunction', functionArn('o')),
+  const webRole = role('WebRole', lambda, [logWrite, traceWrite, allow('lambda:InvokeFunction', functionArn('OwnerFn')),
     { ...allow('secretsmanager:GetSecretValue', config.ownerSecretArn), Condition: scopeTags('owner-verifier') }]);
-  const web = fn('WebFn', 'a', 'src/cloud-api.handler', webRole, { PEROTTINO_RESIDENT: '1',
-    PEROTTINO_OWNER_SECRET_ARN: config.ownerSecretArn, PUBLIC_ORIGIN: publicOrigin, PEROTTINO_FACTORY_OWNER_ARN: functionArn('o') }, 28);
+  const web = fn('WebFn', 'src/cloud-api.handler', webRole, { PEROTTINO_RESIDENT: '1',
+    PEROTTINO_OWNER_SECRET_ARN: config.ownerSecretArn, PUBLIC_ORIGIN: publicOrigin, PEROTTINO_FACTORY_OWNER_ARN: functionArn('OwnerFn') }, 28);
 
   const taskArnPattern = ecsArn + 'task/' + clusterName + '/*';
   const sameCluster = { ArnEquals: { 'ecs:cluster': arn(cluster) } };
-  const delivery = addProjectDelivery({stack,resource,role,fn,arn,allow,logWrite,state,prefix,account,region});
+  const delivery = addProjectDelivery({stack,resource,role,fn,arn,allow,logWrite,state,names,account,region});
   const gitRole = role('GitRole',lambda,[logWrite,
     ...(gitSecret ? [allow('secretsmanager:GetSecretValue',gitSecret)] : []),
     ...(reviewerSecret ? [allow('secretsmanager:GetSecretValue',reviewerSecret)] : []),
   ]);
-  const gitWorker = fn('GitFn','g','src/project-git.handler',gitRole,{
+  const gitWorker = fn('GitFn','src/project-git.handler',gitRole,{
     PEROTTINO_TELEMETRY:'logs',PEROTTINO_SERVICE:'git',
     PEROTTINO_PROJECTS_REPOSITORY:projectsRepo,
     ...(gitSecret && {PEROTTINO_PROJECTS_GIT_SECRET_ARN:gitSecret}),
@@ -199,7 +230,7 @@ export function synthHosted(config, provenance, outdir) {
   const paymentSecretArn='arn:aws:secretsmanager:'+region+':'+account+':secret:/factory/'+scope+'/payment-methods/';
   const paymentSecrets=[paymentSecretArn+'company/pm-*',paymentSecretArn+'p-*/pm-*'];
   const paymentSetupTags={StringEquals:{'aws:RequestTag/factory:s':scope,'aws:RequestTag/perottino:assessment':scope,'aws:RequestTag/perottino:purpose':'employee-payment-method'},
-    'ForAllValues:StringEquals':{'aws:TagKeys':['factory:s','perottino:assessment','perottino:purpose']}};
+    'ForAllValues:StringEquals':{'aws:TagKeys':['factory:s','perottino:assessment','perottino:purpose','Name']}};
   // The report supplies its account and tag filters server-side. Tag status has no IAM resource type.
   // Cost Explorer also authorizes the API operation itself in its us-east-1 endpoint region.
   const costRead=allow('ce:GetCostAndUsage',[
@@ -224,7 +255,8 @@ export function synthHosted(config, provenance, outdir) {
   const employeeLimit = String(config.employeeLimit ?? maxCompanyEmployees);
   const residentLimit = String(config.residentLimit ?? employeeLimit);
   const groupId = sg.getAtt('GroupId').toString();
-  const factoryConfig = { PEROTTINO_COST_ACCOUNT:account, PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1', PEROTTINO_STATE_TABLE: state.ref,
+  const dashboardName = names.label(region + '-operations');
+  const factoryConfig = { PEROTTINO_COST_ACCOUNT:account, PEROTTINO_PAYMENT_SLOT_LABEL:names.label('payment-method'), PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1', PEROTTINO_STATE_TABLE: state.ref,
     ...(sandbox&&{PEROTTINO_SANDBOX_API_ORIGIN:'https://'+sandbox.apiId+'.execute-api.'+sandbox.region+'.amazonaws.com',PEROTTINO_SANDBOX_API_REGION:sandbox.region}),
     PEROTTINO_PROJECTS_REPOSITORY:projectsRepo, PEROTTINO_FILES_BUCKET:files.ref, PEROTTINO_PROJECTS_GIT_ARN:arn(gitWorker),
     PEROTTINO_DELIVERY_EXECUTOR_ARN:delivery.executorArn,PEROTTINO_DELIVERY_ORIGIN:delivery.origin,
@@ -233,14 +265,15 @@ export function synthHosted(config, provenance, outdir) {
     ...(config.mailDomain && {PEROTTINO_MAIL_DOMAIN:config.mailDomain}),
     ...(config.mailOutbound===true && config.mailDomain && {PEROTTINO_MAIL_OUTBOUND:'1'}),
     ...(config.deliveryPolicy && {PEROTTINO_DELIVERY_POLICY:JSON.stringify(config.deliveryPolicy)}),
+    PEROTTINO_COMPANY_LOG_GROUP: logs.ref, PEROTTINO_OPERATIONS_DASHBOARD: dashboardName,
     PEROTTINO_CLUSTER_ARN: arn(cluster), PEROTTINO_TASK_DEFINITION_ARN: workerTask.ref,
     PEROTTINO_PUBLIC_SUBNET_IDS: config.publicSubnetIds.join(','), PEROTTINO_SECURITY_GROUP_ID: groupId,
-    PEROTTINO_EMPLOYEE_LIMIT: employeeLimit, PEROTTINO_RESIDENT_LIMIT: residentLimit };
-  const factory = fn('FactoryFn', 'f', 'src/factory.handler', factoryRole, factoryConfig, 240);
-  const owner = fn('OwnerFn', 'o', 'src/factory.owner', factoryRole, factoryConfig, 60);
-  const manager = fn('ManagerFn', 'm', 'src/factory.manager', factoryRole, factoryConfig, 60);
+    PEROTTINO_EMPLOYEE_TASK_LABEL: names.label('employee'), PEROTTINO_EMPLOYEE_LIMIT: employeeLimit, PEROTTINO_RESIDENT_LIMIT: residentLimit };
+  const factory = fn('FactoryFn', 'src/factory.handler', factoryRole, factoryConfig, 240);
+  const owner = fn('OwnerFn', 'src/factory.owner', factoryRole, factoryConfig, 60);
+  const manager = fn('ManagerFn', 'src/factory.manager', factoryRole, factoryConfig, 60);
   const retry = { MaximumEventAgeInSeconds: 600, MaximumRetryAttempts: 3 };
-  const stopped = resource('StoppedWork', 'Events::Rule', { Name: prefix + 'x', State: 'ENABLED',
+  const stopped = resource('StoppedWork', 'Events::Rule', { Name: names.label(components.StoppedWork), Description: 'Reconcile an employee when its Fargate task stops.', State: 'ENABLED',
     EventPattern: { source: ['aws.ecs'], 'detail-type': ['ECS Task State Change'], detail: {
       clusterArn: [arn(cluster)], lastStatus: ['STOPPED'], group: [{ prefix: 'employee-' }],
     } },
@@ -250,7 +283,7 @@ export function synthHosted(config, provenance, outdir) {
       InputPathsMap: { cluster: '$.detail.clusterArn', task: '$.detail.taskArn', group: '$.detail.group' },
       InputTemplate: '{"source":"aws.ecs","detail":{"clusterArn":<cluster>,"taskArn":<task>,"group":<group>,"lastStatus":"STOPPED"}}',
     } }] });
-  const repair = resource('RepairRule', 'Events::Rule', { Name: prefix + 'p', State: 'ENABLED', ScheduleExpression: 'rate(5 minutes)',
+  const repair = resource('RepairRule', 'Events::Rule', { Name: names.label(components.RepairRule), Description: 'Reconcile employee tasks every five minutes.', State: 'ENABLED', ScheduleExpression: 'rate(5 minutes)',
     Targets: [{ Id: 'Factory', Arn: arn(factory), RetryPolicy: retry }] });
   function invokePermission(id, rule) {
     return resource(id, 'Lambda::Permission', { FunctionName: arn(factory), Action: 'lambda:InvokeFunction',
@@ -292,19 +325,20 @@ export function synthHosted(config, provenance, outdir) {
   const widget = (title, x, y, metrics) => ({ type: 'metric', x, y, width: 12, height: 6,
     properties: { title, region, period: 300, stat: 'Sum', metrics } });
   const dashboard = resource('CompanyDashboard', 'CloudWatch::Dashboard', {
-    DashboardName: prefix + region + '-operations',
+    DashboardName: dashboardName,
     DashboardBody: JSON.stringify({ widgets: [
       widget('Application failures', 0, 0, ['resident', 'api', 'factory'].map(service => metric('Failures', service))),
       widget('Model usage reported by the worker', 12, 0, ['inputTokens', 'outputTokens', 'cachedInputTokens'].map(field => metric(field, 'resident'))),
       widget('Owner API errors', 0, 6, ['4xx', '5xx'].map(name => ['AWS/ApiGateway', name, 'ApiId', api.ref])),
       widget('Function errors', 12, 6, [web, factory, owner, manager].map(fn => ['AWS/Lambda', 'Errors', 'FunctionName', fn.ref])),
       {type:'log', x:0, y:12, width:24, height:7, properties:{region, title:'Employee lifecycle and recent work', view:'table',
-        query:"SOURCE '/factory/" + scope + "/events' | fields @timestamp, agent_id, ecsTaskId, operation, status, outcome, command, work_kind, taskId, goalId, DurationMs, traceId | filter @logStream like /^employee/ | sort @timestamp desc | limit 50"}},
+        query:"SOURCE '" + logGroupName + "' | fields @timestamp, agent_id, ecsTaskId, operation, status, outcome, command, work_kind, taskId, goalId, DurationMs, traceId | filter @logStream like /^employee/ | sort @timestamp desc | limit 50"}},
       {type:'log', x:0, y:19, width:24, height:5, properties:{region, title:'Employee failures', view:'table',
-        query:"SOURCE '/factory/" + scope + "/events' | fields @timestamp, agent_id, ecsTaskId, operation, command, httpStatus, reason, attempt, traceId | filter @logStream like /^employee/ and (outcome = 'error' or operation = 'work.failure') | sort @timestamp desc | limit 30"}},
+        query:"SOURCE '" + logGroupName + "' | fields @timestamp, agent_id, ecsTaskId, operation, command, httpStatus, reason, attempt, traceId | filter @logStream like /^employee/ and (outcome = 'error' or operation = 'work.failure') | sort @timestamp desc | limit 30"}},
     ] }),
   });
   const alarm = resource('ResidentFailureAlarm', 'CloudWatch::Alarm', {
+    AlarmName: names.label(components.ResidentFailureAlarm),
     AlarmDescription: 'Three or more failed resident operations in five minutes. Inspect the project logs and traces.',
     Namespace: metricNamespace, MetricName: 'Failures',
     Dimensions: [{ Name: 'scope', Value: scope }, { Name: 'service', Value: 'resident' }],

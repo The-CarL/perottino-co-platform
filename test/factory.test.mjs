@@ -62,7 +62,8 @@ async function fixture(t, foundations = false, overrides = {}) {
     }
   } };
   const recordsFor = (binding,version) => makeDynamoRecords({client,tableName,conditions:binding ? store.foundationGuards(binding,version) : []});
-  const factory = createEmployeeFactory({ state, store, ecs, config:{...config,...overrides}, now, ...(foundations && {recordsFor}), respond:async(_,result)=>responses.push(result),
+  const launchConfig={...config,...overrides};
+  const factory = createEmployeeFactory({ state, store, ecs, config:launchConfig, now, ...(foundations && {recordsFor}), respond:async(_,result)=>responses.push(result),
     sleep:async ms=>{ clock.time+=ms; flags.afterSleep?.(); } });
   const custom = async (RequestType, RequestId = randomUUID(), properties={}) => {
     await factory.handler({ RequestType,RequestId,StackId:stackId,LogicalResourceId:'Residents',
@@ -73,12 +74,12 @@ async function fixture(t, foundations = false, overrides = {}) {
     task.lastStatus='STOPPED'; task.desiredStatus='STOPPED';
     return factory.handler({ source:'aws.ecs',detail:{ clusterArn:config.clusterArn,group:task.group,taskArn:task.taskArn,lastStatus:'STOPPED' } });
   };
-  return { clock, flags, state, store, tasks, launches, factory, custom, stopped, client, tableName };
+  return { clock, flags, state, store, tasks, launches, launchConfig, factory, custom, stopped, client, tableName };
 }
 
 test('ambiguous ECS placement reuses identical input; repeated definite failures stop consuming launches',
   {skip:!endpoint},async t=>{
-    const f=await fixture(t);
+    const f=await fixture(t,false,{employeeTaskLabel:'perottino-co-dev-employee'});
     await f.custom('Create');
     const ceo=await f.store.employee('ceo'), initial=f.tasks.get(ceo.taskArn);
     await f.stopped(initial);
@@ -86,6 +87,8 @@ test('ambiguous ECS placement reuses identical input; repeated definite failures
     f.flags.loseLaunch=true;
     await f.factory.handler(scheduled);
     const uncertain=f.launches.at(-1);
+    assert.deepEqual(uncertain.tags,[{key:'Name',value:'perottino-co-dev-employee-mara'}]);
+    assert.equal(uncertain.propagateTags,'TASK_DEFINITION');
     f.clock.time+=600_000;
     await f.factory.handler(scheduled);
     assert.deepEqual(f.launches.at(-1),uncertain);
@@ -102,6 +105,22 @@ test('ambiguous ECS placement reuses identical input; repeated definite failures
     await f.factory.handler(scheduled);
     assert.equal(f.launches.length,attempts);
   });
+
+test('an ambiguous launch from before task labels keeps its original ECS request when retried', {skip:!endpoint},async t=>{
+  const f=await fixture(t);
+  await f.custom('Create');
+  const ceo=await f.store.employee('ceo');
+  await f.stopped(f.tasks.get(ceo.taskArn));
+  f.clock.time+=600_000;
+  f.flags.loseLaunch=true;
+  await f.factory.handler(scheduled);
+  const previous=f.launches.at(-1);
+  assert.equal(previous.tags,undefined);
+  f.launchConfig.employeeTaskLabel='perottino-co-dev-employee';
+  f.clock.time+=600_000;
+  await f.factory.handler(scheduled);
+  assert.deepEqual(f.launches.at(-1),previous);
+});
 
 test('a fired employee retains its compute seat until its exact ECS task stops',
   {skip:!endpoint},async t=>{
@@ -163,6 +182,21 @@ test('CEO bootstrap retries a first creation and cannot repopulate an establishe
     assert.equal(await legacy.ensureCEO(),null);
     assert.deepEqual(await f.store.listEmployees(),[]);
   });
+
+test('a retained company can rebind its lifecycle callback while the existing CEO task rolls', {skip:!endpoint},async t=>{
+  const f=await fixture(t);
+  assert.equal((await f.custom('Create')).Status,'SUCCESS');
+  const ceo=await f.store.employee('ceo'),task=f.tasks.get(ceo.taskArn);
+  // Simulate a previous task revision during a change of lifecycle provider.
+  await f.client.send(new UpdateCommand({TableName:f.tableName,Key:{pk:'FACTORY#CONTROL',sk:'RUN#'+ceo.id},
+    UpdateExpression:'SET #run.revision=:old',ExpressionAttributeNames:{'#run':'run'},
+    ExpressionAttributeValues:{':old':'previous-revision'}}));
+  assert.equal((await f.custom('Create')).Status,'SUCCESS');
+  assert.equal(task.desiredStatus,'STOPPED');
+  await f.stopped(task);
+  assert.deepEqual((await f.store.listEmployees()).map(employee=>employee.id),[ceo.id]);
+  assert.notEqual((await f.store.employee(ceo.id)).taskArn,ceo.taskArn);
+});
 
 test('an empty installation and a retained workforce retirement both prevent automatic CEO recruitment',
   {skip:!endpoint},async t=>{

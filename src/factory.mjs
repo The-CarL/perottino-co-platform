@@ -156,7 +156,8 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       if (!allowLaunch) return 'deferred';
       if (!run || run.stage === 'backoff') {
         run = { generation: employee.generation, revision, epoch: company.epoch, token: randomUUID(), capability: randomBytes(32).toString('base64url'),
-          startedAt: now(), failures: run?.failures ?? 0, stage: 'launching' };
+          startedAt: now(), failures: run?.failures ?? 0, stage: 'launching',
+          ...(config.employeeTaskLabel && { taskName: config.employeeTaskLabel + '-' + (employee.handle ?? id) }) };
       }
       // The disabled-company transaction fences every launch, including replays of
       // ambiguous calls. The durable intent exists before ECS can see the request.
@@ -171,6 +172,7 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
         result = await call(new RunTaskCommand({ cluster: params.clusterArn, taskDefinition: params.taskDefinitionArn,
           launchType: 'FARGATE', platformVersion: '1.4.0', count: 1, startedBy: run.token, clientToken: run.token,
           group: 'employee-' + id, enableECSManagedTags: true, propagateTags: 'TASK_DEFINITION',
+          ...(run.taskName && { tags: [{ key: 'Name', value: run.taskName }] }),
           networkConfiguration: { awsvpcConfiguration: { subnets: params.subnets, securityGroups: [params.securityGroupId], assignPublicIp: 'ENABLED' } },
           overrides: { containerOverrides: [{ name: 'worker', environment: Object.entries(identity).map(([name, value]) => ({ name, value })) }] } }));
       } catch {
@@ -299,11 +301,11 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
         await drain({ confirm: true, deadline: Date.now() + Math.min(180_000, available - 25_000) });
       }
       if (enabled && allowed(company)) {
-        const initialCreate=event.RequestType==='Create';
-        const ceo=initialCreate && company.bootstrapRequestId===event.RequestId
+        const initialBootstrap=event.RequestType==='Create' && company.bootstrapRequestId===event.RequestId;
+        const ceo=initialBootstrap
           ? await store.ensureCEO({bootstrapRequestId:event.RequestId}) : await store.employee(await store.ceoId());
         if(ceo && adapters?.blobs && recordsFor) await createCompanyFiles({records:recordsFor(),blobs:adapters.blobs,employee:id=>store.employee(id)}).ensureSoul(ceo);
-        if (initialCreate && ceo?.desiredState === 'active') {
+        if (initialBootstrap && ceo?.desiredState === 'active') {
           const status = await reconcile(ceo.id);
           if (!['starting', 'running'].includes(status)) throw new Error('CEO launch not accepted');
         } else await repair();
@@ -449,7 +451,7 @@ function factory() {
       ...(process.env.PEROTTINO_FOUNDATIONS === '1' && {recordsFor:(binding,version) =>
         makeDynamoRecords({tableName,client,conditions:binding ? store.foundationGuards(binding,version) : []})}),
       ecs: new ECSClient({ maxAttempts: 2 }), config: { clusterArn, taskDefinitionArn, securityGroupId, employeeLimit, residentLimit,
-        subnets: PEROTTINO_PUBLIC_SUBNET_IDS?.split(',') } });
+        employeeTaskLabel: process.env.PEROTTINO_EMPLOYEE_TASK_LABEL, subnets: PEROTTINO_PUBLIC_SUBNET_IDS?.split(',') } });
   }
   return instance;
 }

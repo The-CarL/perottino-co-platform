@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {App, Stack} from 'aws-cdk-lib';
+import {CfnInclude} from 'aws-cdk-lib/cloudformation-include';
+import {Template} from 'aws-cdk-lib/assertions';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -80,10 +84,11 @@ function fakeSqs(){
 
 test('sandbox SQS adapter verifies target identity before changes, fails closed on foreign tags and sweeps only expired owned queues',async()=>{
   const sqs=fakeSqs(),time={v:Date.UTC(2026,0,1)},now=()=>time.v;
-  const provider=createQueueProvisioner({sqs,scope,region,account,now,provenance:{'factory:owner':'operator'}});
+  const provider=createQueueProvisioner({sqs,scope,region,account,now,slotPrefix:'perottino-co-dev-sandbox-queue',provenance:{'factory:owner':'operator'}});
   const spec={projectId,resourceId:'i-'+'a'.repeat(32),slot:3,template:queueTemplate,
     createdAt:new Date(now()).toISOString(),expiresAt:new Date(now()+3600000).toISOString()};
   const created=await provider.execute('provision',spec);assert.equal(created.status,'active');
+  assert.match(created.url, /\/perottino-co-dev-sandbox-queue-3$/);
   assert.deepEqual(await provider.execute('provision',spec),created);
   const creates=sqs.calls.filter(([x])=>x==='CreateQueueCommand');assert.equal(creates.length,1);
   assert.equal(creates[0][1].Attributes.SqsManagedSseEnabled,'true');assert.equal(creates[0][1].Attributes.MessageRetentionPeriod,'3600');
@@ -105,7 +110,8 @@ test('assessment attribution on new queues uses the configured scope and cannot 
   const sqs=fakeSqs();
   const config={sqs,scope,region,account,now,provenance:{'perottino:assessment':'untrusted'}};
   const regular=createQueueProvisioner(config), tagged=createQueueProvisioner({...config,assessmentScope:scope});
-  await regular.execute('provision',spec);
+  const legacy = await regular.execute('provision',spec);
+  assert.ok(legacy.url.endsWith('/factory-'+scope+'-r-q-0'));
   await tagged.execute('provision',spec); // Reconciliation leaves an older live generation intact.
   await tagged.execute('provision',{...spec,slot:1,resourceId:'i-'+'b'.repeat(32)});
   const creates=sqs.calls.filter(([op])=>op==='CreateQueueCommand').map(([,input])=>input.tags);
@@ -133,4 +139,25 @@ test('cross-account broker signs only the configured regional sandbox endpoint a
   assert.throws(()=>createRemoteInfrastructure({origin:'https://example.test',region}));
   const yaml=readFileSync(new URL('../infra/sandbox-queues.yaml',import.meta.url),'utf8');
   assert.match(yaml,/AuthorizationType: AWS_IAM/);assert.match(yaml,/aws:PrincipalArn/);assert.doesNotMatch(yaml,/sqs:(?:ListQueues|PurgeQueue|SetQueueAttributes|AddPermission)/);
+});
+
+test('the sandbox provisioner and its IAM policies address exactly the same eight slots across upgrades', () => {
+  const stack = new Stack(new App(), 'Sandbox');
+  new CfnInclude(stack, 'Records', {templateFile: fileURLToPath(new URL('../infra/sandbox-queues.yaml', import.meta.url))});
+  const {Resources, Parameters} = Template.fromStack(stack).toJSON();
+  assert.equal(Parameters.ExistingDeployment.Default, undefined);
+  const roleName = Resources.SandboxRole.Properties.RoleName['Fn::If'];
+  assert.deepEqual(roleName, ['GeneratedRoleNames', {Ref:'AWS::NoValue'}, {'Fn::Sub':'${ResourceNamePrefix}-sandbox-queue-${AWS::Region}'}]);
+  const prefix = Resources.SandboxFunction.Properties.Environment.Variables.SANDBOX_SLOT_PREFIX;
+  const statements = Resources.SandboxRole.Properties.Policies[0].PolicyDocument.Statement;
+  assert.deepEqual(prefix['Fn::If'], ['PreserveExistingNames', {'Fn::Sub':'factory-${ProjectScope}-r-q'}, {'Fn::Sub':'${ResourceNamePrefix}-sandbox-queue'}]);
+  const queueStatements = statements.filter(s => [s.Action].flat().some(a => a.startsWith('sqs:')));
+  assert.equal(queueStatements.length, 3);
+  const base = 'arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-';
+  for (const statement of queueStatements) {
+    const [separator, pattern] = statement.Resource['Fn::Split'];
+    const [arns, bindings] = pattern['Fn::Sub'];
+    assert.deepEqual(bindings.SlotPrefix, prefix);
+    assert.deepEqual(arns.split(separator), Array.from({length:8}, (_, i) => base + i));
+  }
 });

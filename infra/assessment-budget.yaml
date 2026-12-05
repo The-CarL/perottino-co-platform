@@ -1,6 +1,15 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: Monthly USD 100 cost monitor for one Perottino assessment scope.
 Parameters:
+  ResourceNamePrefix:
+    Type: String
+    MaxLength: 32
+    AllowedPattern: '^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$'
+    Description: Readable product and environment prefix shared with the hosted stack.
+  ExistingDeployment:
+    Type: String
+    AllowedValues: ['false', 'true']
+    Description: Select true to update an installation created before descriptive names or false for a fresh installation. Keep the selection on future releases.
   Scope:
     Type: String
     Description: The exact perottino:assessment tag value on this deployment.
@@ -10,12 +19,14 @@ Parameters:
     NoEcho: true
     Description: Private email address of the operator monitoring this assessment.
     AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+Conditions:
+  KeepExistingNames: !Equals [!Ref ExistingDeployment, 'true']
 Resources:
   AssessmentBudget:
     Type: AWS::Budgets::Budget
     Properties:
       Budget:
-        BudgetName: !Sub 'factory-${Scope}-assessment-100'
+        BudgetName: !If [KeepExistingNames, !Sub 'factory-${Scope}-assessment-100', !Sub '${ResourceNamePrefix}-monthly-assessment']
         BudgetType: COST
         TimeUnit: MONTHLY
         BudgetLimit: {Amount: 100, Unit: USD}
@@ -50,6 +61,7 @@ Resources:
           Subscribers:
             - {SubscriptionType: EMAIL, Address: !Ref NotificationEmail}
       ResourceTags:
+        - {Key: Name, Value: !Sub '${ResourceNamePrefix}-monthly-assessment'}
         - {Key: 'factory:s', Value: !Ref Scope}
         - {Key: 'perottino:assessment', Value: !Ref Scope}
 Outputs:

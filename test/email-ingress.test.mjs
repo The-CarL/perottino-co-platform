@@ -143,6 +143,21 @@ test('optional receiving and sending roles isolate SES, event origins and founda
     assert.equal(env.PEROTTINO_SERVICE,service);
     assert.deepEqual(env.PEROTTINO_SCOPE,{Ref:'ProjectScope'});
   }
+  assert.equal(Parameters.ExistingDeployment.Default, undefined);
+  for (const role of [r.MailRole, r.SenderRole]) {
+    const [condition, generated, regional] = role.Properties.RoleName['Fn::If'];
+    assert.equal(condition, 'GeneratedRoleNames');
+    assert.deepEqual(generated, {Ref:'AWS::NoValue'});
+    assert.ok(regional['Fn::Sub'].endsWith('-${AWS::Region}'));
+  }
+  const source = r.TopicPolicy.Properties.PolicyDocument.Statement[0].Condition.ArnEquals['aws:SourceArn']['Fn::Sub'];
+  assert.ok(source[0].endsWith(':receipt-rule/${ReceiptName}'));
+  assert.deepEqual(source[1].ReceiptName, r.Receipt.Properties.Rule.Name);
+  for (const [resource, property] of [[r.Topic, 'TopicName'], [r.EventsTopic, 'TopicName'], [r.Failures, 'QueueName']]) {
+    assert.deepEqual(resource.Properties[property]['Fn::If'].slice(0, 2), ['PreserveExistingNames', {Ref:'AWS::NoValue'}]);
+  }
+  assert.deepEqual(r.MailFunction.Properties.LoggingConfig.LogGroup, {Ref:'Logs'});
+  assert.deepEqual(r.Sender.Properties.LoggingConfig.LogGroup, {Ref:'SenderLogs'});
   const inbound=JSON.stringify(r.MailRole.Properties.Policies);
   assert.match(inbound,/V2#mail-/);assert.doesNotMatch(inbound,/ses:Send|ses:GetEmailIdentity|ecs:RunTask|FACTORY#CONTROL|mail-outbox/);
   const sender=JSON.stringify(r.SenderRole.Properties.Policies);

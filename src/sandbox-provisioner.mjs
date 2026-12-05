@@ -5,13 +5,15 @@ const slots=8, hour=3_600_000;
 const absent=err=>['QueueDoesNotExist','AWS.SimpleQueueService.NonExistentQueue','NonExistentQueue'].includes(err?.name);
 const fault=status=>Object.assign(new Error('Sandbox resource request declined.'),{status});
 
-export function createQueueProvisioner({sqs,scope,account,region,provenance={},assessmentScope,now=Date.now}) {
+export function createQueueProvisioner({sqs,scope,account,region,slotPrefix,provenance={},assessmentScope,now=Date.now}) {
   if(!/^[a-f0-9-]{36}-[a-z0-9][a-z0-9-]{0,15}$/.test(scope)||!/^\d{12}$/.test(account)||
     !/^[a-z]{2}-[a-z]+-\d$/.test(region)) throw fault(500);
   if (assessmentScope !== undefined && assessmentScope !== scope) throw fault(500);
   const assessmentTags = assessmentScope ? {'perottino:assessment':scope} : {};
-  const pattern='factory-'+scope+'-r-q-';
-  const name=i=>pattern+i;
+  // Earlier deployments have eight live slots named from the ownership scope.
+  const queuePrefix = slotPrefix ?? `factory-${scope}-r-q`;
+  if (!/^[a-z][a-z0-9-]{0,77}$/.test(queuePrefix)) throw fault(500);
+  const name = slot => `${queuePrefix}-${slot}`;
   const expectedAttributes={SqsManagedSseEnabled:'true',MessageRetentionPeriod:'3600',MaximumMessageSize:'65536',VisibilityTimeout:'30'};
   const permittedTags=Object.fromEntries(Object.entries(provenance).filter(([k,v])=>k.startsWith('factory:') &&
     typeof v==='string' && v.length<=256));
@@ -73,7 +75,7 @@ export function createQueueProvisioner({sqs,scope,account,region,provenance={},a
 let instance;
 export async function handler(event) {
   instance??=createQueueProvisioner({sqs:new SQSClient({}),scope:process.env.PEROTTINO_SCOPE,account:process.env.SANDBOX_ACCOUNT,
-    region:process.env.AWS_REGION,assessmentScope:process.env.PEROTTINO_ASSESSMENT_SCOPE,provenance:JSON.parse(process.env.QUEUE_PROVENANCE || '{}')});
+    region:process.env.AWS_REGION,slotPrefix:process.env.SANDBOX_SLOT_PREFIX,assessmentScope:process.env.PEROTTINO_ASSESSMENT_SCOPE,provenance:JSON.parse(process.env.QUEUE_PROVENANCE || '{}')});
   // Fixed scheduled invocation is outside the API Gateway event envelope.
   if(event?.trigger==='sandbox-expiry' && !event.requestContext) return instance.sweep();
   try {

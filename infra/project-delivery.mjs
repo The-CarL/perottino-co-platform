@@ -1,20 +1,18 @@
 import { CfnOutput } from 'aws-cdk-lib';
 
-export const deliveryTagIds=['DeliveryExecutorRole','DeliveryReaderRole','DeliveryExecutor','DeliveryReader','DeliveryApi','DeliveryStage'];
-
 // The broker provisions logical sites under a single reviewed static template.
 // It cannot create arbitrary cloud resources or select another AWS account.
-export function addProjectDelivery({stack,resource,role,fn,arn,allow,logWrite,state,prefix,account,region}) {
+export function addProjectDelivery({stack,resource,role,fn,arn,allow,logWrite,state,names,account,region}) {
   const execRole=role('DeliveryExecutorRole','lambda.amazonaws.com',[logWrite]);
   const readerRole=role('DeliveryReaderRole','lambda.amazonaws.com',[logWrite,{
     ...allow('dynamodb:GetItem',arn(state)),Condition:{'ForAllValues:StringEquals':{
       'dynamodb:LeadingKeys':['V2#PUBLICSITE#PREVIEW','V2#PUBLICSITE#PRODUCTION']},Null:{'dynamodb:LeadingKeys':'false'}},
   }]);
-  const executor=fn('DeliveryExecutor','b','src/build-lambda.handler',execRole,{
+  const executor=fn('DeliveryExecutor','src/build-lambda.handler',execRole,{
     PEROTTINO_TELEMETRY:'logs',PEROTTINO_SERVICE:'build',
   },6);
-  const reader=fn('DeliveryReader','u','src/company-deployments.publicHandler',readerRole,{PEROTTINO_STATE_TABLE:state.ref},6);
-  const api=resource('DeliveryApi','ApiGatewayV2::Api',{Name:prefix+'sites',ProtocolType:'HTTP'},true);
+  const reader=fn('DeliveryReader','src/company-deployments.publicHandler',readerRole,{PEROTTINO_STATE_TABLE:state.ref},6);
+  const api=resource('DeliveryApi','ApiGatewayV2::Api',{Name:names.label('project-sites'),Description:'Public project previews and production sites.',ProtocolType:'HTTP'},true);
   const integration=resource('DeliveryIntegration','ApiGatewayV2::Integration',{ApiId:api.ref,IntegrationType:'AWS_PROXY',
     IntegrationUri:arn(reader),PayloadFormatVersion:'2.0',TimeoutInMillis:6500});
   for(const method of ['GET','HEAD']) resource('DeliveryRoute'+method,'ApiGatewayV2::Route',{

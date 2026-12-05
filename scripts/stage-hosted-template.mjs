@@ -6,6 +6,8 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 
+import { infrastructureNames } from '../infra/naming.mjs';
+
 const run = promisify(execFile);
 function requireValue(condition,message) { if (!condition) throw new Error(message); }
 async function cli(service, operation, ...args) {
@@ -19,12 +21,15 @@ async function cli(service, operation, ...args) {
     throw Object.assign(new Error(service+'.'+operation+' failed ('+code+').'),{code});
   }
 }
-export async function stageHostedTemplate({assembly,account,region,scope,source,bootstrapStack},aws=cli) {
+export async function stageHostedTemplate({assembly,account,region,scope,source,bootstrapStack,
+  resourceNamePrefix,factoryScopedNames,existingDeployment = false},aws=cli) {
   requireValue(/^[0-9]{12}$/.test(account??'') && /^[a-z]{2}-[a-z]+-[1-9][0-9]*$/.test(region??'') &&
-    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,30}$/.test(scope??'') &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,31}$/.test(scope??'') &&
     /^[0-9a-f]{40}$/.test(source??''),'Select the release account, commercial region, project scope and full source SHA.');
-  const hostedStack='factory-'+scope+'-r-events';
-  bootstrapStack ??= 'factory-'+scope+'-r-runtime';
+  requireValue(typeof existingDeployment==='boolean','existingDeployment must be a boolean.');
+  const names = infrastructureNames(scope, {resourceNamePrefix, factoryScopedNames});
+  const hostedStack = existingDeployment ? 'factory-'+scope+'-r-events' : names.name('company-runtime');
+  bootstrapStack ??= existingDeployment ? 'factory-'+scope+'-r-runtime' : names.name('release-bootstrap');
   requireValue(/^[A-Za-z][A-Za-z0-9-]{0,127}$/.test(bootstrapStack),'Invalid bootstrap stack name.');
   const manifest=JSON.parse(await readFile(join(assembly,'manifest.json'),'utf8'));
   const target=manifest.artifacts?.Hosted;
@@ -87,9 +92,13 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    const {values}=parseArgs({options:Object.fromEntries(['assembly','account','region','scope','source','bootstrap-stack','receipt'].map(x=>[x,{type:'string'}]))});
+    const {values}=parseArgs({options:{
+      ...Object.fromEntries(['assembly','account','region','scope','source','bootstrap-stack','receipt','resource-name-prefix'].map(x=>[x,{type:'string'}])),
+      'factory-scoped-names':{type:'boolean'}, 'existing-deployment':{type:'boolean'},
+    }});
     requireValue(values.assembly && values.receipt,'Supply --assembly and a private --receipt file.');
-    const receipt=await stageHostedTemplate({...values,bootstrapStack:values['bootstrap-stack']});
+    const receipt=await stageHostedTemplate({...values,bootstrapStack:values['bootstrap-stack'],
+      resourceNamePrefix:values['resource-name-prefix'],factoryScopedNames:values['factory-scoped-names'],existingDeployment:values['existing-deployment']});
     // A receipt already held at the requested path may be reused only for exactly the same object version.
     const text=JSON.stringify(receipt,null,2)+'\n';
     try { await writeFile(values.receipt,text,{mode:0o600,flag:'wx'}); }

@@ -77,6 +77,16 @@ This command runs the Node suite, synthesizes the foundation and hosted CloudFor
 
 For local recovery, stop the service cleanly and preserve the complete `DATA_DIR` as an access-controlled backup. A live SQLite WAL database needs SQLite's backup facility or a consistent snapshot. Restore to a separate directory and verify the roster, conversations, task history and pending reviews before switching the active directory.
 
+## Infrastructure naming standard
+
+Use `<product>-<environment>-<purpose>` for infrastructure we name. For this platform the default is `perottino-co-<environment>`. A developer reading a console list, change set or alarm should be able to identify the workload from its name. Use lowercase words separated by hyphens, for example `perottino-co-dev-owner-console` and `perottino-co-dev-mail-inbound`. Use the same purpose for the workload's log group, alarms, and references. Include a qualifier when it distinguishes two resources with the same purpose. Use the service's required separators for paths and globally unique suffixes where the service requires them.
+
+Apply the rule to stacks, compute, APIs, storage, queues and topics, schedules, security groups, roles, logs and dashboards. Give resources with a provider-assigned identifier a descriptive `Name` tag or display label where supported. Keep UUIDs, deployment revisions and ownership tags as stable machine identifiers. Use CloudFormation references and outputs to pass physical IDs to callers. Internal API operation names, existing logical IDs and external routes have their own compatibility contracts.
+
+A destination's IAM policy can require the physical name to start with `factory-<scope>-r-`. In that deployment use the complete readable purpose after the required prefix and use the product/environment name for the display label. Validate the final length, character set and uniqueness at synthesis. Choose a short established term such as `employee-api` when a service imposes a tight limit.
+
+For an existing installation, review a change set against the deployed stack. Identify replacements, consumers of the old ARN and dependencies such as ECR source restrictions, EventBridge targets and SES rules. Preserve the physical identities of stores, credentials and endpoints that have a continuity requirement. Record the mapping from display names to deployed physical resources in the private inventory and verify it against AWS after release. [Hosted naming and function directory](infra/HOSTED.md#resource-names) · [Release procedure](infra/PORTABILITY.md)
+
 ## Hosted delivery and acceptance
 
 The destination supplies its own account, region, VPC, public subnets, permissions boundary, model access and owner-verifier ARN. Publish the worker and Lambda images from the intended source revision, retain their manifest digests, and synthesize using the target's private provenance. Review the change set's effect on IAM, existing tasks, data retention, ongoing cost and rollback. Keep physical resources, DNS records, secret references and release receipts in the private inventory. [Release procedure](infra/PORTABILITY.md) · [Hosted stack and pricing](infra/HOSTED.md)

@@ -17,9 +17,12 @@ test('the pilot network provisions two independently routed /23 subnets in separ
     'AWS::EC2::SubnetRouteTableAssociation', 'AWS::EC2::VPC', 'AWS::EC2::VPCGatewayAttachment',
   ]);
   const ref = Ref => ({ Ref });
+  const name = purpose => [{Key:'Name',Value:{'Fn::Sub':'${ResourceNamePrefix}-'+purpose}}];
+  assert.equal(params.ResourceNamePrefix.MaxLength, 32);
+  assert.deepEqual(r.Gateway.Properties.Tags,name('employee-internet-gateway'));
   assert.equal(params.VpcCidr.Default, '10.230.0.0/22');
   assert.deepEqual(r.Network.Properties, {
-    CidrBlock: ref('VpcCidr'), EnableDnsSupport: true, EnableDnsHostnames: true,
+    Tags: name('employee-network'), CidrBlock: ref('VpcCidr'), EnableDnsSupport: true, EnableDnsHostnames: true,
   });
   assert.deepEqual(rules.DistinctZones.Assertions[0].Assert, {
     'Fn::Not': [{ 'Fn::Equals': [ref('AvailabilityZoneA'), ref('AvailabilityZoneB')] }],
@@ -27,7 +30,7 @@ test('the pilot network provisions two independently routed /23 subnets in separ
   for (const [index, suffix] of ['A', 'B'].entries()) {
     assert.equal(params['AvailabilityZone' + suffix].Type, 'AWS::EC2::AvailabilityZone::Name');
     assert.deepEqual(r['Subnet' + suffix].Properties, {
-      VpcId: ref('Network'), AvailabilityZone: ref('AvailabilityZone' + suffix),
+      Tags: name('employee-public-${AvailabilityZone'+suffix+'}'), VpcId: ref('Network'), AvailabilityZone: ref('AvailabilityZone' + suffix),
       CidrBlock: { 'Fn::Select': [index, { 'Fn::Cidr': [ref('VpcCidr'), 2, 9] }] },
       MapPublicIpOnLaunch: false,
     });
@@ -36,7 +39,7 @@ test('the pilot network provisions two independently routed /23 subnets in separ
     });
   }
   assert.deepEqual(r.GatewayAttachment.Properties, { VpcId: ref('Network'), InternetGatewayId: ref('Gateway') });
-  assert.deepEqual(r.Routes.Properties, { VpcId: ref('Network') });
+  assert.deepEqual(r.Routes.Properties, { Tags:name('employee-public-routes'), VpcId: ref('Network') });
   assert.deepEqual(r.InternetRoute.DependsOn, ['GatewayAttachment']);
   assert.deepEqual(r.InternetRoute.Properties, {
     DestinationCidrBlock: '0.0.0.0/0', GatewayId: ref('Gateway'), RouteTableId: ref('Routes'),

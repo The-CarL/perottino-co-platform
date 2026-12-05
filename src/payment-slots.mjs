@@ -12,7 +12,7 @@ function slotKey(request) {
 }
 
 // Only these two AWS APIs are used. Enrollment is checked using version stages without retrieving a value.
-export function hostedPaymentSlots({scope,region,client=new SecretsManagerClient({region,maxAttempts:2})}) {
+export function hostedPaymentSlots({scope,region,label,client=new SecretsManagerClient({region,maxAttempts:2})}) {
   insist(/^[a-z0-9][a-z0-9-]{0,64}$/.test(scope) && /^[a-z]{2}-[a-z]+-\d+$/.test(region),500,'Invalid payment enrollment scope.');
   const prefix='/factory/'+scope+'/payment-methods/';
   async function describe(request) {
@@ -34,7 +34,7 @@ export function hostedPaymentSlots({scope,region,client=new SecretsManagerClient
     const name=prefix+slotKey(request);
     try {
       await client.send(new CreateSecretCommand({Name:name,Description:'Owner-managed payment method for '+request.id,
-        Tags:[{Key:'factory:s',Value:scope},{Key:'perottino:assessment',Value:scope},{Key:'perottino:purpose',Value:purpose}]}));
+        Tags:[...(label ? [{Key:'Name',Value:label+'-'+request.id}] : []),{Key:'factory:s',Value:scope},{Key:'perottino:assessment',Value:scope},{Key:'perottino:purpose',Value:purpose}]}));
     } catch (e) {
       if (e.name!=='ResourceExistsException') throw Object.assign(new Error('Could not create the payment enrollment slot.'),{status:503});
     }

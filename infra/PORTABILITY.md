@@ -22,15 +22,19 @@ Pass the complete project provenance through the stack’s `--tags` option at cr
 
 | Template | What it provisions |
 | --- | --- |
-| [Runtime bootstrap](runtime-bootstrap.yaml) | A provider-named immutable ECR repository, a private versioned release-template bucket and an empty Secrets Manager slot for the owner verifier. |
+| [Runtime bootstrap](runtime-bootstrap.yaml) | An immutable ECR repository, a private versioned release-template bucket and an empty Secrets Manager slot for the owner verifier. |
 | [Git credential](github-pat.yaml) | The retained projects Git credential slot at `/perottino-co/github/pat`. The owner supplies the value separately. The configured task execution role resolves it at startup, and the Git Lambda reads it for repository inspection. Reuse its owning stack if it already exists in the destination account and region. |
 
-For a fresh target, create the runtime bootstrap stack with the scope used in hosted synthesis. The Git credential template takes no parameters. Use a distinct stack name for each. For existing stacks, review a change set against the recorded stack instead of creating another copy.
+Set `RESOURCE_NAME_PREFIX` to the installation prefix and `FACTORY_SCOPED_NAMES` to `true` or `false` for the selected deployment identity. For a fresh target, create the runtime bootstrap stack with the scope used in hosted synthesis. Use the same product/environment prefix throughout the installation, for example `perottino-co-dev`. Pass it as `ResourceNamePrefix` to runtime bootstrap, network and other templates that declare the parameter. The bootstrap stack name ends in `-release-bootstrap`. For raw templates with `ExistingDeployment`, set it explicitly to `false` on a fresh installation or `true` when carrying forward pre-naming resources, and keep the value on subsequent releases. Before updating ECR, synthesize the hosted stack with the selected scope. With factory-scoped names the scope limit is 40 characters, including a 36-character UUID, a hyphen and up to three environment characters. The 64-character Lambda limit leaves 13 characters for the longest workload purpose. A longer existing guarded scope needs a separately planned namespace migration. A custom readable prefix affects display labels in this mode. Ordinary accounts using the product prefix can use longer environments such as `prod`. When the operator role requires the factory namespace, use `FactoryScopedNames=true` in the templates that support it and the matching `factoryScopedNames` hosted setting. On a fresh target the release bucket uses `<prefix>-release-templates-<suffix>`, with a 12-character suffix from the stack ID for global uniqueness. Use a distinct stack name for each template. For an existing installation, make an UPDATE change set against the stack that owns the resources.
 
 ```sh
 aws cloudformation create-stack --region "$AWS_REGION" --stack-name "$BOOTSTRAP_STACK" \
   --template-body file://infra/runtime-bootstrap.yaml --enable-termination-protection \
-  --parameters "ParameterKey=ProjectScope,ParameterValue=$PROJECT_SCOPE" --tags file://"$PRIVATE_TAG_FILE"
+  --parameters "ParameterKey=ProjectScope,ParameterValue=$PROJECT_SCOPE" \
+    "ParameterKey=ResourceNamePrefix,ParameterValue=$RESOURCE_NAME_PREFIX" \
+    "ParameterKey=ExistingDeployment,ParameterValue=false" \
+    "ParameterKey=FactoryScopedNames,ParameterValue=$FACTORY_SCOPED_NAMES" \
+  --tags file://"$PRIVATE_TAG_FILE"
 aws cloudformation wait stack-create-complete --region "$AWS_REGION" --stack-name "$BOOTSTRAP_STACK"
 aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$BOOTSTRAP_STACK" --query 'Stacks[0].Outputs'
 ```
@@ -54,12 +58,15 @@ Fill the private hosted configuration with `workerImage` and `lambdaImage` from 
 
 The hosted template exceeds CloudFormation’s 51,200-byte inline limit. The release stager verifies the assembly target, source tags, pinned images, caller identity, bootstrap stack and the private bucket’s versioning and public-access configuration. It conditionally writes `releases/<source-sha>/<template-sha256>/Hosted.template.json`, verifies the S3 checksum and version, and prints the exact HTTPS URL used for the change set. A retry with identical bytes reuses the stored object version. CloudFormation accepts up to 1 MiB using `TemplateURL`. [CreateChangeSet](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateChangeSet.html) · [Conditional S3 writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
 
-For an existing release bootstrap, review and apply its update first if its outputs do not include `ReleaseTemplateBucketName`. The staging identity needs `sts:GetCallerIdentity`, `cloudformation:DescribeStacks`, and `s3:GetBucketLocation`, `s3:GetBucketTagging`, `s3:GetBucketVersioning` and `s3:GetBucketPublicAccessBlock` on that bucket. Limit `s3:PutObject`, `s3:PutObjectTagging`, `s3:GetObject` and `s3:GetObjectVersion` to its `releases/*` prefix. The identity used by CloudFormation must be able to fetch the pinned template. The bootstrap provisioner additionally needs the S3 bucket configuration and policy actions declared in the template. Application employees and deployable previews need no permissions on the release bucket.
+For an existing release bootstrap, target its recorded stack name and set `ExistingDeployment=true` to preserve the enrolled repository, bucket and owner verifier. Update bootstrap before functions so ECR can authorize the previous and new function ARNs during replacement. Use the matching `existingDeployment` hosted setting and inspect the stack change sets for storage replacement or changes to public endpoints. Read `ReleaseTemplateBucketName` from the bootstrap outputs. The staging identity needs `sts:GetCallerIdentity`, `cloudformation:DescribeStacks`, and `s3:GetBucketLocation`, `s3:GetBucketTagging`, `s3:GetBucketVersioning` and `s3:GetBucketPublicAccessBlock` on that bucket. Limit `s3:PutObject`, `s3:PutObjectTagging`, `s3:GetObject` and `s3:GetObjectVersion` to its `releases/*` prefix. The identity used by CloudFormation must be able to fetch the pinned template. The bootstrap provisioner additionally needs the S3 bucket configuration and policy actions declared in the template. Application employees and deployable previews need no permissions on the release bucket.
 
-Use AWS CLI v2 with conditional S3 PutObject support, Node 24 and the verified release identity. Set the source revision to the 40-character commit recorded in `factory:last-source-commit`. Supply the same project scope as the bootstrap and use the account, region, source, assembly and tags selected for this release. Put the receipt in the private release inventory.
+Use AWS CLI v2 with conditional S3 PutObject support, Node 24 and the verified release identity. Set the source revision to the 40-character commit recorded in `factory:last-source-commit`. Match the bootstrap scope and hosted naming settings. Set `EXISTING_DEPLOYMENT` to `true` for an upgrade from the earlier naming scheme. Save the receipt in the private release inventory.
 
-```sh
-TEMPLATE_URL=$(node scripts/stage-hosted-template.mjs \
+```bash
+naming_args=(--resource-name-prefix "$RESOURCE_NAME_PREFIX")
+if [[ "$FACTORY_SCOPED_NAMES" == true ]]; then naming_args+=(--factory-scoped-names); fi
+if [[ "${EXISTING_DEPLOYMENT:-false}" == true ]]; then naming_args+=(--existing-deployment); fi
+TEMPLATE_URL=$(node scripts/stage-hosted-template.mjs "${naming_args[@]}" \
   --assembly "$PRIVATE_ASSEMBLY" --account "$DESTINATION_ACCOUNT" --region "$AWS_REGION" \
   --scope "$PROJECT_SCOPE" --source "$SOURCE_SHA" --bootstrap-stack "$BOOTSTRAP_STACK" \
   --receipt "$PRIVATE_RELEASE_DIR/hosted-template-receipt.json") || exit 1
@@ -76,6 +83,42 @@ aws cloudformation describe-change-set --region "$AWS_REGION" \
 Choose `CREATE` for a fresh stack and `UPDATE` for an existing one. Read `HOSTED_STACK` from `artifacts.Hosted.properties.stackName` in the assembly manifest. Review IAM permissions, source attribution and replacement of retained resources before executing the named change set. Wait for stack completion and enable termination protection. Retain the private target parameters, template receipt, both image digests and stack ID. V2 conversations, work and audit records live under the `V2#` namespace. An upgrade from the pre-V2 pilot needs a separately verified migration to include earlier messages, notes, goals and leases in V2 views.
 
 Verify the existing roster and owner login after the update. Use a fresh V2 DM and an explicit goal to validate conversation delivery, evidence submission and review. For an installation built on the older single-host SQLite design, preserve its data and suspended work, test a separate import and rehearse rollback before switching traffic.
+
+### Upgrade a hosted stack that already has resident employees
+
+This procedure applies when the deployed `ResidentCompany` uses a factory Lambda whose physical name will change. CloudFormation cannot update a custom resource's `ServiceToken` in place. The factory also treats a `Delete` callback as an instruction to disable the company and drain its employees. The following four UPDATE change sets transfer the callback on the **same stack and table**. Keep the release runner available through verification and rollback. [CloudFormation custom resource service token](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cloudformation-customresource.html#cfn-cloudformation-customresource-servicetoken) · [CloudFormation retention](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-deletionpolicy.html)
+
+1. **Capture the installation.** Confirm STS account and region, the full hosted stack ID, current parameters, tags, stable stack status and protection. Save its outputs, resource inventory and image digests privately. Record the company's current suspension state, roster and CEO ID, active work and resident bindings. Verify the table, corporate bucket, cluster, APIs, DNS and credential slots against the recorded physical IDs. Retrieve the deployed JSON template with `GetTemplate` and `TemplateStage=Original`. The source checkout can differ from the template CloudFormation is running.
+
+   ```bash
+   aws cloudformation get-template --region "$AWS_REGION" --stack-name "$HOSTED_STACK_ID" \
+     --template-stage Original --output json > "$PRIVATE_RELEASE_DIR/hosted-original-response.json"
+   jq -e '.TemplateBody | if type == "string" then fromjson else . end' \
+     "$PRIVATE_RELEASE_DIR/hosted-original-response.json" > "$PRIVATE_RELEASE_DIR/hosted-original.json"
+   ```
+
+2. **Prepare four immutable templates.** Keep the original response for rollback. In the original and target templates, verify that `Resources.ResidentCompany.Type` is `Custom::ResidentCompany` and that `Properties.ServiceToken` resolves to the intended old and new factory function respectively. Use the target hosted assembly synthesized with `existingDeployment: true` and the applicable `factoryScopedNames` setting. Compare both assemblies and review the updated bootstrap ECR policy granting image retrieval to the exact old and new function ARNs before proceeding. The release must preserve the recorded stack, stores, cluster, credential references and public endpoints.
+
+   | Phase | Start with | Edit |
+   | --- | --- | --- |
+   | A · retain | Deployed original | On `Resources.ResidentCompany` set both `DeletionPolicy` and `UpdateReplacePolicy` to `Retain`. Add a temporary stack output such as `LifecycleNamingMigration` with constant value `in-progress`. Confirm that output key was unused. It makes the policy-only change visible to CloudFormation. |
+   | B · detach | Phase A | Remove only `Resources.ResidentCompany`. Keep the output and all other resources and properties. Confirm no remaining resource refers to the removed logical ID. |
+   | C · rebind | Target release | Keep the target's new `ResidentCompany` and its new factory token. Add the same two `Retain` policies to this logical ID and the temporary output. Retention protects the company if CloudFormation rolls back the new resource. |
+   | D · finish | Unmodified target release | The logical ID and token match phase C. This removes the temporary output and restores the release's normal lifecycle policies. |
+
+   Use a separate private assembly directory, receipt and change set for each phase. Copy the target's same-stack manifest and put the appropriate phase template at `Hosted.template.json`. Use the release stager above with `--existing-deployment` and the installation's naming settings. For A and B use the deployed `WebFn`'s `PEROTTINO_RELEASE`, which must match the worker task definition. Use the target source SHA for C and D. Preserve original source attribution on A and B. Record each staged object's checksum and version, change-set ID and stack events. Carry forward the existing stack parameters, tags, permissions and termination protection.
+
+3. **Execute A and verify retention.** The diff should contain only the two policy attributes and the marker. Execute the reviewed change set and wait for `UPDATE_COMPLETE`. Retrieve the stack's original-stage template again. Verify both `Retain` attributes, the unchanged service token and the marker before preparing B.
+
+4. **Execute B and verify detachment.** Review the change set's removal of only `ResidentCompany` with `PolicyAction=Retain`. Wait for `UPDATE_COMPLETE`. Check the retained removal in stack events (`DELETE_SKIPPED`), the logical ID's absence from the current template and the unchanged table, roster and company state. This step leaves the old factory and its event rules running.
+
+5. **Quiesce before C.** Stop submitting work. Check the work board, active leases and agent activity. Wait for any build, deploy, review, email send or shell checkout in progress to complete or checkpoint its work durably. Record outstanding handoffs. If the company was running, invoke `pause-company` on the **old** `OwnerFactoryArn` using a unique request ID. A successful pause may only have scheduled container stops. Confirm the durable company gate is suspended and all recorded employee tasks are stopped. Check for pending launches and replacement tasks, including after the next repair pulse. An employee with an uncommitted checkout needs a durable handoff before this step. [Owner pause and repair](HOSTED.md#lifecycle-and-trust)
+
+6. **Execute C and verify the new binding.** The change set must **add** `ResidentCompany` to the detached stack. Review replacements of named functions and their consumers, including invoke permissions, EventBridge targets and the web integration. Execute it and wait for `UPDATE_COMPLETE`. Confirm the custom resource's `CREATE_COMPLETE`, resolved factory ARN, new function image digests and invocation permissions. The durable company must still be enabled and suspended, with the same CEO and employee IDs, pending work, data resources and public URLs. Verify the console, authenticated owner API, mail targets when enabled, and absence of running worker tasks before resuming. The same-stack create reuses the recorded company and preserves suspension.
+
+7. **Resume and finish.** If the company was running before step 5, send `resume-company` to the **current** `OwnerFactoryArn` using a fresh request ID. Verify the same eligible employees acquire their new bindings, reach ECS `RUNNING`, publish a fresh heartbeat and recover existing work. Preserve a pre-existing suspension. Execute D and wait for `UPDATE_COMPLETE`. Read back the final template and verify the token, restored lifecycle policies and removal of the marker. Compare final outputs, state, roster and endpoints to the baseline. Save the receipts and observed task generations in the private inventory.
+
+**Rollback.** If any phase fails or its outcome is uncertain, let CloudFormation settle and inspect its events and current original-stage template before another update. After A, restoring the original template uses the same old token. From a detached B baseline, first re-add the old `ResidentCompany` using the saved phase A template with both retention policies, verify the old binding and company state, then restore the original template. After a successful C or D, first quiesce and pause any running employees. Apply and verify both retention policies on the **current** binding, then detach that logical ID in a separate update and verify retained removal. Restore the old workload and re-add its callback from the saved phase A template, preserving both retention policies until the old functions, bindings and data have been checked. Restore the original template and the prior suspension state. If a `Delete` callback disabled the company, the factory rejects a later `Create` for that disabled record. Keep the stack and durable data intact and investigate the shutdown event before recovery.
 
 ## Remove a deployment
 

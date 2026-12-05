@@ -1,6 +1,20 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: Bounded temporary SQS infrastructure in the designated sandbox account
 Parameters:
+  ResourceNamePrefix:
+    Type: String
+    MaxLength: 32
+    AllowedPattern: '[a-z][a-z0-9]*(?:-[a-z0-9]+)*'
+    Description: Stable product and environment slug, such as perottino-co-dev.
+  FactoryScopedNames:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Use the mandatory factory namespace for Lambda. The longest function name requires ProjectScope to fit in 40 characters.
+  ExistingDeployment:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Description: Keep the existing queue slots, log group and runtime role identity on upgrade.
   ProjectScope:
     Type: String
     AllowedPattern: '[0-9a-f-]{36}-[a-z0-9][a-z0-9-]{0,15}'
@@ -25,18 +39,23 @@ Parameters:
     MaxLength: 3000
     Description: Reviewed factory provenance tags as a JSON map. Applied to each queue at creation.
 Conditions:
+  FactoryNamespace: !Equals [!Ref FactoryScopedNames, 'true']
+  PreserveExistingNames: !Equals [!Ref ExistingDeployment, 'true']
+  GeneratedRoleNames: !Or [!Condition PreserveExistingNames, !Condition FactoryNamespace]
   AssessmentTagged:
     Fn::Equals: [{Ref: EnableAssessmentTag}, 'true']
 Resources:
   SandboxLogs:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName:
-        Fn::Sub: /factory/${ProjectScope}/sandbox-queues
+      LogGroupName: !If [PreserveExistingNames, !Sub '/factory/${ProjectScope}/sandbox-queues', !If [FactoryNamespace, !Sub '/aws/lambda/factory-${ProjectScope}-r-sandbox-queue', !Sub '/aws/lambda/${ResourceNamePrefix}-sandbox-queue']]
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-sandbox-queue'}]
       RetentionInDays: 7
   SandboxRole:
     Type: AWS::IAM::Role
     Properties:
+      RoleName: !If [GeneratedRoleNames, !Ref 'AWS::NoValue', !Sub '${ResourceNamePrefix}-sandbox-queue-${AWS::Region}']
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-sandbox-queue'}]
       Path:
         Fn::Sub: /factory/${ProjectScope}/
       PermissionsBoundary:
@@ -67,27 +86,37 @@ Resources:
             - sqs:GetQueueAttributes
             - sqs:ListQueueTags
             Resource:
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-0
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-1
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-2
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-3
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-4
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-5
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-6
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-7
+              Fn::Split:
+              - ' '
+              - Fn::Sub:
+                  - >-
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-0
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-1
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-2
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-3
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-4
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-5
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-6
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-7
+                  - SlotPrefix: !If [PreserveExistingNames, !Sub 'factory-${ProjectScope}-r-q', !Sub '${ResourceNamePrefix}-sandbox-queue']
           - Effect: Allow
             Action:
             - sqs:CreateQueue
             - sqs:TagQueue
             Resource:
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-0
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-1
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-2
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-3
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-4
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-5
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-6
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-7
+              Fn::Split:
+              - ' '
+              - Fn::Sub:
+                  - >-
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-0
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-1
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-2
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-3
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-4
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-5
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-6
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-7
+                  - SlotPrefix: !If [PreserveExistingNames, !Sub 'factory-${ProjectScope}-r-q', !Sub '${ResourceNamePrefix}-sandbox-queue']
             Condition:
               StringEquals:
                 aws:RequestTag/factory:s:
@@ -98,14 +127,19 @@ Resources:
           - Effect: Allow
             Action: sqs:DeleteQueue
             Resource:
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-0
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-1
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-2
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-3
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-4
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-5
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-6
-            - Fn::Sub: arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:factory-${ProjectScope}-r-q-7
+              Fn::Split:
+              - ' '
+              - Fn::Sub:
+                  - >-
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-0
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-1
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-2
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-3
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-4
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-5
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-6
+                    arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${SlotPrefix}-7
+                  - SlotPrefix: !If [PreserveExistingNames, !Sub 'factory-${ProjectScope}-r-q', !Sub '${ResourceNamePrefix}-sandbox-queue']
             Condition:
               StringEquals:
                 aws:ResourceTag/factory:s:
@@ -114,8 +148,9 @@ Resources:
   SandboxFunction:
     Type: AWS::Lambda::Function
     Properties:
-      FunctionName:
-        Fn::Sub: factory-${ProjectScope}-r-z
+      Description: Provisions and expires the eight temporary project queue slots in the sandbox account.
+      FunctionName: !If [FactoryNamespace, !Sub 'factory-${ProjectScope}-r-sandbox-queue', !Sub '${ResourceNamePrefix}-sandbox-queue']
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-sandbox-queue'}]
       PackageType: Image
       Architectures:
       - x86_64
@@ -141,6 +176,7 @@ Resources:
             Ref: ProjectScope
           PEROTTINO_ASSESSMENT_SCOPE:
             Fn::If: [AssessmentTagged, {Ref: ProjectScope}, {Ref: 'AWS::NoValue'}]
+          SANDBOX_SLOT_PREFIX: !If [PreserveExistingNames, !Sub 'factory-${ProjectScope}-r-q', !Sub '${ResourceNamePrefix}-sandbox-queue']
           SANDBOX_ACCOUNT:
             Ref: AWS::AccountId
           QUEUE_PROVENANCE:
@@ -148,8 +184,8 @@ Resources:
   SandboxApi:
     Type: AWS::ApiGateway::RestApi
     Properties:
-      Name:
-        Fn::Sub: factory-${ProjectScope}-r-queue-control
+      Name: !Sub '${ResourceNamePrefix}-sandbox-queue-api'
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-sandbox-queue-api'}]
       EndpointConfiguration:
         Types:
         - REGIONAL
@@ -194,7 +230,7 @@ Resources:
         IntegrationHttpMethod: POST
         Uri:
           Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${SandboxFunction.Arn}/invocations
-  SandboxDeploymentV1:
+  SandboxDeploymentV2:
     Type: AWS::ApiGateway::Deployment
     Properties:
       RestApiId:
@@ -207,7 +243,7 @@ Resources:
       RestApiId:
         Ref: SandboxApi
       DeploymentId:
-        Ref: SandboxDeploymentV1
+        Ref: SandboxDeploymentV2
       MethodSettings:
       - HttpMethod: '*'
         ResourcePath: /*
@@ -227,8 +263,7 @@ Resources:
   SandboxExpiry:
     Type: AWS::Events::Rule
     Properties:
-      Name:
-        Fn::Sub: factory-${ProjectScope}-r-q-expire
+      Name: !Sub '${ResourceNamePrefix}-sandbox-queue-expiry'
       ScheduleExpression: rate(15 minutes)
       Targets:
       - Id: ExpireQueues
@@ -251,6 +286,8 @@ Resources:
         - SandboxExpiry
         - Arn
 Outputs:
+  ProvisionerFunctionName:
+    Value: !Ref SandboxFunction
   ApiId:
     Value:
       Ref: SandboxApi

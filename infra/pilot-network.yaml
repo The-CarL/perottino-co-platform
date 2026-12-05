@@ -4,6 +4,11 @@ Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
 Parameters:
+  ResourceNamePrefix:
+    Type: String
+    MaxLength: 32
+    AllowedPattern: '^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$'
+    Description: Readable product and environment prefix shared with the hosted stack.
   VpcCidr:
     Type: String
     Default: 10.230.0.0/22
@@ -30,11 +35,16 @@ Resources:
         why: Each project owns its network and can recover it independently.
         must: [Keep the original CIDR while employees use these subnets.]
     Properties:
+      Tags:
+        - {Key: Name, Value: !Sub '${ResourceNamePrefix}-employee-network'}
       CidrBlock: !Ref VpcCidr
       EnableDnsSupport: true
       EnableDnsHostnames: true
   Gateway:
     Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - {Key: Name, Value: !Sub '${ResourceNamePrefix}-employee-internet-gateway'}
   GatewayAttachment:
     Type: AWS::EC2::VPCGatewayAttachment
     Properties:
@@ -43,6 +53,8 @@ Resources:
   Routes:
     Type: AWS::EC2::RouteTable
     Properties:
+      Tags:
+        - {Key: Name, Value: !Sub '${ResourceNamePrefix}-employee-public-routes'}
       VpcId: !Ref Network
   InternetRoute:
     Type: AWS::EC2::Route
@@ -59,6 +71,8 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Network
+      Tags:
+        - {Key: Name, Value: !Sub '${ResourceNamePrefix}-employee-public-${AvailabilityZoneA}'}
       AvailabilityZone: !Ref AvailabilityZoneA
       CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 2, 9]]
       MapPublicIpOnLaunch: false
@@ -66,6 +80,8 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref Network
+      Tags:
+        - {Key: Name, Value: !Sub '${ResourceNamePrefix}-employee-public-${AvailabilityZoneB}'}
       AvailabilityZone: !Ref AvailabilityZoneB
       CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 2, 9]]
       MapPublicIpOnLaunch: false

@@ -8,19 +8,19 @@ import { synthHosted } from '../infra/hosted.mjs';
 import { stageHostedTemplate } from '../scripts/stage-hosted-template.mjs';
 
 const readExample=async file=>JSON.parse(await readFile(new URL('../infra/'+file,import.meta.url),'utf8'));
-async function assembly(t) {
+async function assembly(t, options = {}) {
   const dir=await mkdtemp(join(tmpdir(),'perottino-release-test-'));t.after(()=>rm(dir,{recursive:true,force:true}));
   const c=await readExample('example-hosted.json'),p=await readExample('example-provenance.json');
-  const stack=synthHosted(c,p,dir);
+  const stack=synthHosted({...c,...options},p,dir);
   const content=JSON.stringify(stack.template)+'\n';
   await writeFile(stack.templateFullPath,content);
   const tags=p.tags;
-  return {assembly:dir,account:c.account,region:c.region,scope:tags['factory:project-id']+'-'+tags['factory:environment'],
+  return {...options,assembly:dir,account:c.account,region:c.region,scope:tags['factory:project-id']+'-'+tags['factory:environment'],
     source:tags['factory:last-source-commit'],content,registry:c.lambdaImage.split('@')[0]};
 }
 function provider(o) {
   const calls=[];
-  const bootstrap='factory-'+o.scope+'-r-runtime';
+  const bootstrap=o.existingDeployment ? 'factory-'+o.scope+'-r-runtime' : (o.resourceNamePrefix ?? 'perottino-co-example')+'-release-bootstrap';
   const bucket='synthetic-release-bucket';
   let stored, publicBlock=true, account=o.account, damaged=false;
   async function request(service,op,...args) {
@@ -71,4 +71,13 @@ test('mismatched scope or provider account and public-access settings stop befor
   wrong.wrongAccount();await assert.rejects(stageHostedTemplate(o,wrong.request),/caller account/);
   const pub=provider(o);pub.allowPublic();await assert.rejects(stageHostedTemplate(o,pub.request),/public-access/);
   assert.ok(!pub.calls.includes('put-object'));
+});
+
+test('release staging checks both an explicitly named installation and an existing factory stack',async t=>{
+  const configured=await assembly(t,{resourceNamePrefix:'acme-west'});
+  assert.equal((await stageHostedTemplate(configured,provider(configured).request)).stack,'acme-west-company-runtime');
+  const legacy=await assembly(t,{existingDeployment:true});
+  const receipt=await stageHostedTemplate(legacy,provider(legacy).request);
+  assert.equal(receipt.stack,'factory-'+legacy.scope+'-r-events');
+  assert.equal(receipt.bootstrapStack,'factory-'+legacy.scope+'-r-runtime');
 });

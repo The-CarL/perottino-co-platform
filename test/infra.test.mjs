@@ -9,10 +9,10 @@ function fixture() {
   return JSON.parse(readFileSync(new URL('../infra/example-provenance.json', import.meta.url), 'utf8'));
 }
 
-function render(t, provenance = fixture()) {
+function render(t, provenance = fixture(), options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'company-foundation-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return synthFoundation(provenance, dir);
+  return synthFoundation(provenance, dir, options);
 }
 
 function byType(template, type) {
@@ -23,7 +23,7 @@ test('the asset-free assembly and its CloudFormation template are repeatable', t
   const stack = render(t);
   assert.deepEqual(stack.template, render(t).template);
   const { properties } = stack.manifest;
-  assert.equal(properties.stackName, 'factory-11111111-1111-4111-8111-111111111111-example-r-foundation');
+  assert.equal(properties.stackName, 'perottino-co-example-foundation');
   assert.equal(properties.terminationProtection, true);
   assert.equal(properties.assumeRoleArn, undefined);
   assert.equal(properties.cloudFormationExecutionRoleArn, undefined);
@@ -91,10 +91,13 @@ test('all taggable resources carry factory provenance; a queue change keeps othe
       continue;
     }
     const tags = Object.fromEntries(resource.Properties.Tags.map(({ Key, Value }) => [Key, Value]));
+    const purpose = {'AWS::S3::Bucket':'foundation-files','AWS::DynamoDB::Table':'foundation-state','AWS::SQS::Queue':
+      resource.Properties.RedrivePolicy ? 'work-wake' : 'work-wake-dead-letter'}[resource.Type];
+    const Name = 'perottino-co-example-'+purpose;
     if (resource.Properties.RedrivePolicy) {
-      assert.deepEqual(tags, { ...original.tags, 'factory:s': scope, 'factory:last-run-id': 'queue-update' });
+      assert.deepEqual(tags, { ...original.tags, Name, 'factory:s': scope, 'factory:last-run-id': 'queue-update' });
     } else {
-      assert.deepEqual(tags, { ...original.tags, 'factory:s': scope });
+      assert.deepEqual(tags, { ...original.tags, Name, 'factory:s': scope });
       assert.deepEqual(resource, before.Resources[id]);
     }
   }
@@ -111,5 +114,19 @@ test('invalid scope, partial provenance and relabeling through a resource overri
     const input = fixture();
     change(input);
     assert.throws(() => render(t, input));
+  }
+});
+
+test('fresh foundation has explicit names and an in-place update preserves every retained physical ID', t => {
+  const fresh = render(t).template;
+  const deployed = render(t, fixture(), {existingDeployment:true, factoryScopedNames:true});
+  assert.equal(deployed.manifest.properties.stackName, 'factory-11111111-1111-4111-8111-111111111111-example-r-foundation');
+  assert.deepEqual(Object.keys(fresh.Resources), Object.keys(deployed.template.Resources));
+  for (const [type, field] of [['AWS::S3::Bucket','BucketName'],['AWS::DynamoDB::Table','TableName'],['AWS::SQS::Queue','QueueName']]) {
+    for (const [id, resource] of byType(fresh, type)) {
+      assert.match(JSON.stringify(resource.Properties[field]),/perottino-co-example-/);
+      assert.equal(deployed.template.Resources[id].Properties[field], undefined);
+      assert.deepEqual(resource.Properties.Tags, deployed.template.Resources[id].Properties.Tags);
+    }
   }
 });

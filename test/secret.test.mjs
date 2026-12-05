@@ -34,6 +34,7 @@ test('founder mail enrollment generates a retained routing token in AWS and publ
   });
   const template = Template.fromStack(stack).toJSON();
   const { FounderEmail } = template.Parameters;
+  assert.equal(template.Parameters.ExistingDeployment.Default, undefined);
   assert.equal(FounderEmail.NoEcho, true);
   assert.equal(FounderEmail.MaxLength, 254);
   assert.equal(FounderEmail.Default, undefined);
@@ -49,6 +50,7 @@ test('founder mail enrollment generates a retained routing token in AWS and publ
   assert.equal(secret.Type, 'AWS::SecretsManager::Secret');
   assert.equal(secret.DeletionPolicy, 'Retain');
   assert.equal(secret.UpdateReplacePolicy, 'Retain');
+  assert.deepEqual(secret.Properties.Name, {'Fn::If':['KeepExistingNames',{Ref:'AWS::NoValue'},{'Fn::Sub':'/${ResourceNamePrefix}/mail/founder-routing'}]});
   const generator = secret.Properties.GenerateSecretString;
   assert.deepEqual(generator.SecretStringTemplate, {'Fn::Sub':'{"address":"${FounderEmail}"}'});
   assert.equal(generator.GenerateStringKey, 'token');

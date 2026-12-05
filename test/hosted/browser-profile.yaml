@@ -4,12 +4,21 @@ Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
 Parameters:
+  ResourceNamePrefix:
+    Type: String
+    MaxLength: 32
+    AllowedPattern: '[a-z][a-z0-9]*(?:-[a-z0-9]+)*'
+    Description: Stable product and environment slug, such as perottino-co-dev.
   ProfileName:
     Type: String
-    AllowedPattern: '[A-Za-z][A-Za-z0-9_]{0,47}'
+    Default: ''
+    AllowedPattern: '([A-Za-z][A-Za-z0-9_]{0,47})?'
+    Description: Supply the original name when updating an existing profile.
   ProjectScope:
     Type: String
     AllowedPattern: '[a-f0-9-]{36}-[a-z][a-z0-9-]*'
+Conditions:
+  UseDerivedName: !Equals [!Ref ProfileName, '']
 Resources:
   Profile:
     Type: AWS::BedrockAgentCore::BrowserProfile
@@ -18,9 +27,13 @@ Resources:
         why: Isolate the synthetic test account from employee and owner browser state.
         must: [Use exclusively for the designated synthetic login and delete when testing completes.]
     Properties:
-      Name: !Ref ProfileName
+      Name: !If
+        - UseDerivedName
+        - !Join ['_', [!Join ['_', !Split ['-', !Ref ResourceNamePrefix]], 'browser_test']]
+        - !Ref ProfileName
       Description: Disposable synthetic session persistence assessment
       Tags:
+        Name: !Sub '${ResourceNamePrefix}-browser-profile-test'
         'factory:s': !Ref ProjectScope
         'perottino:purpose': browser-profile-assessment
 Outputs:

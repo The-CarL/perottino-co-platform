@@ -27,17 +27,21 @@ function browserAdapter(config,makeProvider,readDocument) {
 export function hostedAdapters(env=process.env) {
   const config=configuration(env);
   const region = env.AWS_REGION, scope = env.PEROTTINO_SCOPE;
-  if (/^[a-z]{2}-[a-z0-9-]+-\d+$/.test(region) && /^[a-z0-9-]{1,64}$/.test(scope)) {
+  if (/^[a-z]{2}-[a-z0-9-]+-\d+$/.test(region) && /^[a-z0-9-]{1,80}$/.test(scope)) {
     const aws = 'https://' + region + '.console.aws.amazon.com';
     const cw = aws + '/cloudwatch/home?region=' + region;
-    const prefix = 'factory-' + scope + '-r-';
+    // Releases before explicit resource bindings used this namespace.
+    const legacyPrefix = 'factory-' + scope + '-r-';
+    const logGroup = env.PEROTTINO_COMPANY_LOG_GROUP ?? '/factory/' + scope + '/events';
+    const dashboard = env.PEROTTINO_OPERATIONS_DASHBOARD ?? legacyPrefix + region + '-operations';
+    const cluster = env.PEROTTINO_CLUSTER_ARN?.split('/').at(-1) ?? legacyPrefix + 'employees';
     config.observability = {
-      logs: cw + '#logsV2:log-groups/log-group/$252Ffactory$252F' + scope + '$252Fevents',
-      dashboard: cw + '#dashboards/dashboard/' + prefix + region + '-operations',
-      ecs: aws + '/ecs/v2/clusters/' + prefix + 'employees/tasks?region=' + region,
+      logs: cw + '#logsV2:log-groups/log-group/' + encodeURIComponent(encodeURIComponent(logGroup)).replaceAll('%', '$'),
+      dashboard: cw + '#dashboards/dashboard/' + encodeURIComponent(dashboard),
+      ecs: aws + '/ecs/v2/clusters/' + encodeURIComponent(cluster) + '/tasks?region=' + region,
     };
   }
-  return {...config,nativeAuthoring:true,costReport:costExplorerReport({scope:env.PEROTTINO_SCOPE,account:env.PEROTTINO_COST_ACCOUNT}),paymentSlots:env.PEROTTINO_SCOPE && env.AWS_REGION ? hostedPaymentSlots({scope:env.PEROTTINO_SCOPE,region:env.AWS_REGION}) : null,
+  return {...config,nativeAuthoring:true,costReport:costExplorerReport({scope:env.PEROTTINO_SCOPE,account:env.PEROTTINO_COST_ACCOUNT}),paymentSlots:env.PEROTTINO_SCOPE && env.AWS_REGION ? hostedPaymentSlots({scope:env.PEROTTINO_SCOPE,region:env.AWS_REGION,label:env.PEROTTINO_PAYMENT_SLOT_LABEL}) : null,
     infrastructure:env.PEROTTINO_SANDBOX_API_ORIGIN ? createRemoteInfrastructure({origin:env.PEROTTINO_SANDBOX_API_ORIGIN,region:env.PEROTTINO_SANDBOX_API_REGION}) : null,
     blobs:env.PEROTTINO_FILES_BUCKET && s3Blobs(env.PEROTTINO_FILES_BUCKET),
     git:createRemoteProjectGit({functionName:env.PEROTTINO_PROJECTS_GIT_ARN}),
