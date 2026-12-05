@@ -10,7 +10,7 @@ Select public IPv4 subnets in the specified VPC with working DNS and an internet
 
 Bedrock Runtime authorizes each Responses API request against both the inference target and the account's regional default project. The worker role grants invocation on the configured profile and destination models. Its separate `bedrock:InvokeModel` grant on `arn:aws:bedrock:<region>:<account>:project/default` has a `bedrock:ModelArn` condition matching the exact profile. The template derives the default project ARN from the target account and region. [AWS Responses API permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html#bedrock-mantle-responses-runtime)
 
-For a Marketplace-backed model, have a subscription-authorized account operator activate the model in the destination account. Confirm access with a native worker reply after activation. AWS can allow initial requests while its background subscription is pending, so one successful response can precede a later access denial. Keep Marketplace subscription permissions with the operator. [Bedrock model access](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html)
+For a Marketplace-backed model, have a subscription-authorized account operator activate the model in the destination account. When a live model-access test is requested after activation, use a fresh conversation for the native worker reply. AWS can allow initial requests while its background subscription is pending, so one successful response can precede a later access denial. Keep Marketplace subscription permissions with the operator. [Bedrock model access](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html)
 
 ### Optional project-owned network
 
@@ -82,7 +82,7 @@ aws cloudformation describe-change-set --region "$AWS_REGION" \
 
 Choose `CREATE` for a fresh stack and `UPDATE` for an existing one. Read `HOSTED_STACK` from `artifacts.Hosted.properties.stackName` in the assembly manifest. Review IAM permissions, source attribution and replacement of retained resources before executing the named change set. Wait for stack completion and enable termination protection. Retain the private target parameters, template receipt, both image digests and stack ID. V2 conversations, work and audit records live under the `V2#` namespace. An upgrade from the pre-V2 pilot needs a separately verified migration to include earlier messages, notes, goals and leases in V2 views.
 
-Verify the existing roster and owner login after the update. Use a fresh V2 DM and an explicit goal to validate conversation delivery, evidence submission and review. For an installation built on the older single-host SQLite design, preserve its data and suspended work, test a separate import and rehearse rollback before switching traffic.
+Verify the existing roster, owner login, deployed image digests and expected resident heartbeats after the update. For a separately requested live work test, start a fresh V2 conversation and a new goal identified by that run. For an installation built on the older single-host SQLite design, preserve its data and suspended work, test a separate import and rehearse rollback before switching traffic.
 
 ### Upgrade a hosted stack that already has resident employees
 
