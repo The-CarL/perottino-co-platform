@@ -211,6 +211,10 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
   return withSpan('work.process',{work_id:id,agent_id:actor.id,work_kind:unit.kind,ecsTaskId:workerId.split('/').at(-1)},async()=>{
     try {
       const ctx=await contextFor(actor,unit,execute,usableWorkspace);
+      if (ctx.agenda) {
+        ctx.turnId=id;
+        ctx.resuming=Boolean(inboxes.resume || entry.steps.length || entry.failures || unit.delivery?.attempts>1 || unit.mail?.attempts>1);
+      }
       const settings=runtimeSettings.settings;
       if (mode==='bedrock' && !settings.modelId) throw new Error('Missing model configuration.');
       // Existing staged operations survive even if the owner reduces the step allowance.
