@@ -43,6 +43,27 @@ test('same external thread survives ingress replay and provider-ID routing; byst
   await assert.rejects(mail.execute('eng','mail.get',{threadId:a.threadId}),{status:404});
   await assert.rejects(mail.execute('ceo','mail.reply',{threadId:a.threadId,messageId:a.messageId,to:'else@example.net',text:'x',requestId:'forge'}),{status:400});
 });
+test('owner can inspect a retained employee mailbox and page past external threads to internal correspondence', async t=>{
+  const {mail,records,persons,advance}=fixture(t);
+  const sent=await mail.execute('eng','mail.send',{to:'ceo@'+domain,subject:'Internal review',text:'Please check this.',requestId:'inside'});
+  advance(1);
+  await mail.execute('eng','mail.send',{to:'contact@example.net',subject:'Outside',text:'External update',requestId:'outside'});
+  persons.splice(persons.findIndex(e=>e.id==='eng'),1);
+  const query={employeeId:'eng',internalOnly:true,limit:1};
+  const first=await mail.execute('owner','mail.list',query);
+  assert.deepEqual(first.threads,[]);
+  const next=await mail.execute('owner','mail.list',{...query,after:first.next});
+  assert.deepEqual(next.threads.map(t=>t.id),[sent.threadId]);
+  const result=await mail.execute('owner','mail.get',{threadId:sent.threadId});
+  assert.deepEqual(result.messages.map(m=>[m.from,m.to,m.text]),[['kai@'+domain,'ceo@'+domain,'Please check this.']]);
+  await assert.rejects(mail.execute('ceo','mail.list',query),{status:403});
+  await assert.rejects(mail.execute('other','mail.get',{threadId:sent.threadId}),{status:404});
+  await assert.rejects(mail.execute('owner','mail.list',{employeeId:'unknown'}),{status:404});
+  const reads=(await records.list('company-events')).items.filter(e=>e.kind.startsWith('admin.mail.'));
+  assert.ok(reads.some(e=>e.kind==='admin.mail.folders.read' && e.employeeId==='eng' && e.actor==='owner'));
+  assert.ok(reads.some(e=>e.kind==='admin.mail.thread.read' && e.threadId===sent.threadId && e.actor==='owner'));
+});
+
 test('handles and role aliases work for internal mail, public sender cannot be forged and staff auto-replies stop at the originating inbox',async t=>{
   const {mail,records}=fixture(t);
   const msg={to:'engineer@'+domain,subject:'Work',text:'Please review.',requestId:'start'};

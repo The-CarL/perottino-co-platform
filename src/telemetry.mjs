@@ -38,7 +38,7 @@ const commandNames = new Set([
   'task.list', 'task.get', 'task.create', 'task.claim', 'task.progress', 'task.submit', 'task.review',
   'task.block', 'task.wait', 'task.resume', 'journal.get', 'journal.stage', 'journal.confirm', 'journal.fail',
   'admin.conversations', 'admin.messages', 'admin.events', 'admin.goals', 'admin.tasks',
-  'directory.list', 'directory.get', 'employee.hire', 'employee.pause', 'employee.resume', 'employee.fire',
+  'directory.list', 'directory.get', 'directory.team', 'employee.hire', 'employee.pause', 'employee.resume', 'employee.fire',
   'files.list','files.read','files.write','files.versions','files.part','files.commit','soul.get',
   'settings.effective','settings.get','settings.history','settings.update','settings.restore',
   'knowledge.list','knowledge.save','knowledge.forget','browser.list','browser.view','browser.start','browser.stop',

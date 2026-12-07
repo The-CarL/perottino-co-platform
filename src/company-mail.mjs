@@ -260,13 +260,17 @@ export function createCompanyMail({records,store,domain='company.invalid',extern
       const employeeId=actor==='owner'?(input.employeeId??'owner'):actor;
       if(actor!=='owner'&&input.employeeId!==undefined&&input.employeeId!==actor) throw failMail(403,'Private employee mailbox.');
       const opts=options(input);
+      if(input.internalOnly!==undefined && typeof input.internalOnly!=='boolean') throw failMail(400,'Invalid internal mail filter.');
       if(actor==='owner') {
-        if(employeeId!=='owner' && !await store.employee(employeeId)) throw failMail(404,'Employee mailbox not found.');
+        if(typeof employeeId!=='string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(employeeId)) throw failMail(400,'Invalid employee mailbox.');
         await ownerRead('admin.mail.folders.read',employeeId==='owner'?{}:{employeeId});
       }
       const page=await records.list(folder(employeeId),opts);
+      if(actor==='owner' && employeeId!=='owner' && !input.after && !page.items.length && !await store.employee(employeeId))
+        throw failMail(404,'Employee mailbox not found.');
       const threads=await Promise.all(page.items.map(i=>threadFor(actor,i.threadId)));
-      return {domain,outbound,threads:threads.map(publicThread),...(page.next&&{next:page.next})};
+      return {domain,outbound,threads:threads.filter(t=>!input.internalOnly||!t.contact).map(publicThread),
+        ...(page.next&&{next:page.next})};
     }
     if(op==='mail.get') {
       const thread=await threadFor(actor,input.threadId);

@@ -111,11 +111,20 @@ export function createConversations({ records, employee, now = Date.now }) {
   async function listConversations(actor, input, admin) {
     let after = cursor(input.after, /^C#c-[a-f0-9]{40}$/);
     const limit = pageSize(input.limit), conversations = [];
-    if (admin) await auditRead(actor, 'admin.conversations.read', {});
+    if (admin) {
+      const member = input.employeeId === undefined ? null : participant(input.employeeId);
+      if (input.employeeOnly !== undefined && typeof input.employeeOnly !== 'boolean') throw error(400, 'Invalid employee chat filter.');
+      await auditRead(actor, 'admin.conversations.read', member ? {employeeId:member} : {});
+      const page = await records.list(member ? bucket(member) : catalog, {prefix:'C#',after,limit});
+      const matching = page.items.filter(row => (!member || row.members.includes(member)) &&
+        (!input.employeeOnly || !row.members.includes(owner)));
+      return {conversations:matching.map(publicConversation), ...(page.next && {next:page.next})};
+    }
+    if (input.employeeId !== undefined || input.employeeOnly !== undefined) throw error(403, 'Employee filters require the owner inspector.');
     for (;;) {
-      const page = await records.list(admin ? catalog : bucket(actor), { prefix: 'C#', after, limit: Math.min(100, limit + 1) });
+      const page = await records.list(bucket(actor), { prefix: 'C#', after, limit: Math.min(100, limit + 1) });
       for (const row of page.items) {
-        if (!admin && !row.members.includes(actor)) continue;
+        if (!row.members.includes(actor)) continue;
         if (conversations.length === limit) return { conversations, next: indexKey(conversations.at(-1).id) };
         conversations.push(publicConversation(row));
       }

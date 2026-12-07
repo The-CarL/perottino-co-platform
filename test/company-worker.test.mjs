@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -45,6 +45,53 @@ function fixture(t,adapters = {}) {
   return { pulse,exec,send,staff,hires,records };
 }
 const choice = (op,input={}) => ({op,input});
+
+test('a resident continues a shared text file at a UTF-8 boundary on the original revision', async t => {
+  const dir = await mkdtemp(join(tmpdir(),'company-file-pages-'));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const {exec,pulse,send,staff} = fixture(t,{blobs:localBlobs(dir)});
+  staff.set('reader',{id:'reader',handle:'reader',name:'Reader',role:'Engineer',managerId:'ceo',desiredState:'active'});
+  const path = 'projects/team/plan.md';
+  const prefix = 'a'.repeat(5999);
+  const text = prefix + '🌍' + '\u0001'.repeat(700) + 'fin';
+  const hash = createHash('sha256').update(text).digest('hex');
+  await exec('ceo','files.write',{path,text,expectedVersion:0,requestId:'original'});
+  await send('Read the current shared delivery plan.','reader');
+  let next;
+  await pulse('reader',async ({steps}) => {
+    switch (steps.length) {
+      case 0: return choice('files.read',{path});
+      case 1: {
+        const first = steps[0].result;
+        assert.equal(first.file.text,prefix);
+        assert.equal(first.file.sha256,hash);
+        next = first.next;
+        assert.deepEqual(next,{path,version:1,offset:5999});
+        await exec('ceo','files.write',{path,text:'Updated plan',expectedVersion:1,requestId:'updated'});
+        return choice('files.read',next);
+      }
+      case 2: {
+        const last = steps[1].result;
+        assert.equal(last.file.version,1);
+        assert.equal(last.next,undefined);
+        assert.equal(prefix + last.file.text,text);
+        return choice('files.read',{path,offset:next.offset});
+      }
+      case 3:
+        assert.match(steps[2].result.error,/version/);
+        return choice('files.read',{...next,offset:next.offset+1});
+      case 4:
+        assert.match(steps[3].result.error,/boundary/);
+        return choice('files.read',{path});
+      case 5:
+        assert.equal(steps[4].result.file.text,'Updated plan');
+        assert.equal(steps[4].result.file.version,2);
+        assert.equal(steps[4].result.next,undefined);
+        return choice('reply',{text:'Read both versions.'});
+      default: assert.fail('Unexpected file-read decision');
+    }
+  });
+});
 
 test('a reviewer changes document sources after a definitive broker refusal and completes the review',async t=>{
   const {pulse,exec,staff,records}=fixture(t);
@@ -256,6 +303,30 @@ test('conversation decisions survive a lost hire response and persist one delega
   await pulse('ceo',ctx => { assert.equal(ctx.kind,'close'); assert.equal(ctx.results[0].status,'done'); return choice('goal.close'); });
   assert.equal((await exec('owner','goal.get',{goalId})).goal.status,'done');
   assert.equal(await pulse('ceo',() => assert.fail('idle inference')),'idle');
+});
+
+test('employees can page through their own conversations when more than thirty are discoverable', async t => {
+  const {pulse,exec,send,staff} = fixture(t);
+  staff.set('peer',{id:'peer',name:'Peer',handle:'peer',role:'Engineer',desiredState:'active'});
+  const hidden = (await exec('owner','conversations.dm',{peerId:'peer'})).conversation.id;
+  const expected = new Set();
+  for (let n=0;n<31;n++) {
+    const {conversation} = await exec('ceo','conversations.group',{members:['peer'],title:'Team '+n,requestId:'team-'+n});
+    expected.add(conversation.id);
+  }
+  expected.add((await send('Which team rooms can you see?')).id);
+  await pulse('ceo',ctx => {
+    if (!ctx.steps.length) return choice('conversations.list');
+    const first = ctx.steps[0].result;
+    assert.equal(first.conversations.length,30);
+    if (ctx.steps.length===1) return choice('conversations.list',{after:first.next});
+    const last=ctx.steps[1].result;
+    assert.equal(last.next,undefined);
+    const found=new Set([...first.conversations,...last.conversations].map(row => row.id));
+    assert.deepEqual(found,expected);
+    assert.ok(!found.has(hidden));
+    return choice('reply',{text:'Found my rooms.'});
+  });
 });
 
 test('local commands use the shared runtime; private chat is absent from independent group decisions', async t => {

@@ -9,8 +9,8 @@ const sections = {
   tasks: 'Tasks',
   activity: 'Activity',
   chat: 'Chat',
-  directory: 'Directory',
-  admin: 'Admin',
+  directory: 'Org chart & directory',
+  admin: 'Team communications',
   files: 'Files',
   settings: 'Settings',
   projects: 'Projects',
@@ -77,6 +77,10 @@ async function change(op, input, transport = api) {
 const person = (id) => roster.find((a) => a.id === id);
 const isChiefExecutive = (agent) => agent?.isCeo === true || (agent?.isCeo === undefined && agent?.id === 'ceo');
 const nameOf = (id) => (id === 'owner' ? 'Owner' : person(id)?.name || id || 'Unassigned');
+function summaryName(id) {
+  const name = nameOf(id);
+  return name === id && /^e-[a-f\d]{24}$/.test(id) ? 'Unlisted employee (' + id.slice(-6) + ')' : name;
+}
 const label = (value) =>
   String(value || '')
     .replace(/[_.-]/g, ' ')
@@ -173,10 +177,23 @@ function form(title, fields, submitLabel, handle) {
 function setMenu(open) {
   byId('sidebar').classList.toggle('open', open);
   byId('menu').setAttribute('aria-expanded', String(open));
+  byId('menu-shade').hidden = !open;
 }
 byId('menu').addEventListener('click', () => setMenu(!byId('sidebar').classList.contains('open')));
+byId('menu-shade').addEventListener('click', () => {
+  setMenu(false);
+  byId('menu').focus();
+});
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') setMenu(false);
+  if (event.key === 'Escape' && byId('sidebar').classList.contains('open')) {
+    setMenu(false);
+    byId('menu').focus();
+  }
+});
+document.querySelector('.skip').addEventListener('click', (event) => {
+  event.preventDefault();
+  setMenu(false);
+  byId('main-content').focus();
 });
 byId('sidebar').addEventListener('click', (event) => {
   if (event.target.closest('a')) setMenu(false);
@@ -251,9 +268,10 @@ function workRow(kind, row) {
     }),
   );
 }
-function workList(kind, items, emptyText) {
+function workList(kind, items, emptyText, compact = false) {
   if (!items.length) return empty(emptyText);
-  const rows = el('ul', { class: 'rows' });
+  const rows = el('ul', { class: compact ? 'rows work-summary' : 'rows' });
+  const employeeName = compact ? summaryName : nameOf;
   for (const row of items) {
     const task = kind === 'tasks',
       li = workRow(kind, row);
@@ -263,8 +281,8 @@ function workList(kind, items, emptyText) {
         'p',
         {},
         task
-          ? nameOf(row.assigneeId)
-          : nameOf(row.accountableId) +
+          ? employeeName(row.assigneeId)
+          : employeeName(row.accountableId) +
               ' · ' +
               Number(row.taskCount || 0) +
               (row.taskCount === 1 ? ' task' : ' tasks'),
@@ -317,17 +335,33 @@ function auditEventDetails(event) {
     return el('details', { class: 'event-trace' }, el('summary', {}, 'Audit details'), facts(rows));
 }
 
-function eventList(events, audited = false) {
+function eventList(events, audited = false, overview) {
   if (!events.length) return empty('Company activity will appear here.');
+  const employeeName = overview ? summaryName : nameOf;
   return el(
     'ol',
     { class: 'rows' },
     events.map((event) => {
-      const who = event.actor ? nameOf(event.actor) : '';
-      const people = [who, event.employeeId && nameOf(event.employeeId)].filter(Boolean).join(' → ');
+      const who = event.actor ? employeeName(event.actor) : '';
+      const people = [who, event.employeeId && employeeName(event.employeeId)].filter(Boolean).join(' → ');
       const details = [people, date(event.at || event.createdAt), event.status && label(event.status)]
         .filter(Boolean)
         .join(' · ');
+      if (overview) {
+        // The complete event and trace links remain available in Activity.
+        const task = event.taskId && overview.tasks?.find((item) => item.id === event.taskId);
+        const goal = event.goalId && overview.goals?.find((item) => item.id === event.goalId);
+        const subject = task?.title || (event.taskId && 'View related task') || goal?.outcome || (event.goalId && 'View related goal');
+        return el('li', { class: 'row event' },
+          el('div', {},
+            el('strong', {}, label(event.kind)),
+            subject && btn(subject, () => event.taskId ? showWork('tasks', event.taskId) : showWork('goals', event.goalId), {
+              class: 'link event-subject',
+            }),
+            el('small', {}, details),
+          ),
+        );
+      }
       const related = el('div', { class: 'actions' });
       if (event.taskId)
         related.append(btn('Open task', () => showWork('tasks', event.taskId), { class: 'link' }));
@@ -359,15 +393,23 @@ function eventList(events, audited = false) {
   );
 }
 function dashboard(data) {
-  const goals = data.goals || [],
-    tasks = data.tasks || [],
-    attention = tasks.filter((t) => ['blocked', 'submitted', 'waiting'].includes(t.status));
+  const goals = data.goals || [];
+  const tasks = data.tasks || [];
+  const employees = activeEmployees();
+  const activeCount = employees.filter((agent) => agent.desiredState === 'active').length;
+  const pausedCount = employees.filter((agent) => agent.desiredState === 'paused').length;
+  const attentionOrder = ['blocked', 'submitted', 'waiting'];
+  const recentFirst = (a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+  const attention = tasks
+    .filter((t) => attentionOrder.includes(t.status))
+    .sort((a, b) => attentionOrder.indexOf(a.status) - attentionOrder.indexOf(b.status) || recentFirst(a, b));
+  const activeGoals = goals.filter((goal) => goal.status === 'active').sort(recentFirst);
   actions.append(btn('Create goal', goalForm, { class: 'primary' }));
   const stats = el('div', { class: 'stats' });
   for (const [text, number, href] of [
-    ['Active goals', goals.filter((g) => g.status === 'active').length, 'goals'],
+    ['Active goals', activeGoals.length, 'goals'],
     ['Open tasks', tasks.filter((t) => t.status !== 'done').length, 'tasks'],
-    ['Employees', roster.filter((a) => a.desiredState !== 'fired').length, 'directory'],
+    ['Employees', employees.length, 'directory'],
   ]) {
     stats.append(
       el(
@@ -375,6 +417,7 @@ function dashboard(data) {
         { class: 'stat', href: '#' + href },
         el('span', {}, text),
         el('strong', {}, String(number) + (data.more?.[href] ? '+' : '')),
+        href === 'directory' ? el('small', {}, activeCount + '\u00a0active · ' + pausedCount + '\u00a0paused') : null,
       ),
     );
   }
@@ -394,6 +437,7 @@ function dashboard(data) {
             data.more?.tasks
               ? 'No tasks in this snapshot need attention. Open Tasks for the full list.'
               : 'No tasks need review or intervention.',
+            true,
           ),
           link('tasks', 'View tasks'),
         ),
@@ -401,13 +445,14 @@ function dashboard(data) {
           'Active goals',
           workList(
             'goals',
-            goals.filter((g) => g.status === 'active').slice(0, 5),
+            activeGoals.slice(0, 5),
             'Create a goal to set an outcome and name the employee accountable for it.',
+            true,
           ),
           link('goals', 'View goals'),
         ),
       ),
-      panel('Recent activity', eventList((data.events || []).slice(0, 8)), link('activity', 'View activity')),
+      panel('Recent activity', eventList((data.events || []).slice(0, 8), false, data), link('activity', 'View activity')),
     ),
   );
 }
@@ -575,17 +620,28 @@ function checks(title, name, options) {
 function evidence(values) {
   const list = el('ul', { class: 'evidence' });
   for (const value of values || []) {
-    let node = value;
-    try {
-      const url = new URL(value);
-      if (url.protocol === 's3:' && /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(url.hostname)) {
-        const object = new URL('https://s3.console.aws.amazon.com/s3/object/' + url.hostname);
-        object.searchParams.set('prefix', decodeURIComponent(url.pathname.slice(1)));
-        node = el('a', { href: object.href, rel: 'noopener noreferrer', target: '_blank' }, value);
-      } else if (['http:', 'https:'].includes(url.protocol))
-        node = el('a', { href: url.href, rel: 'noopener noreferrer', target: '_blank' }, value);
-    } catch {}
-    list.append(el('li', {}, node));
+    const item = el('li');
+    let offset = 0;
+    for (const match of value.matchAll(/\b(?:https?|s3):\/\/[^\s<>"'`]+/gi)) {
+      let address = match[0].replace(/[.,!;:]+$/, '');
+      if (address.endsWith(')') && !address.includes('(')) address = address.slice(0, -1);
+      try {
+        let url = new URL(address);
+        if (url.username || url.password) continue;
+        if (url.protocol === 's3:') {
+          if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(url.hostname)) continue;
+          const object = new URL('https://s3.console.aws.amazon.com/s3/object/' + url.hostname);
+          object.searchParams.set('prefix', decodeURIComponent(url.pathname.slice(1)));
+          url = object;
+        }
+        item.append(value.slice(offset, match.index), el('a', { href: url.href, rel: 'noopener noreferrer', target: '_blank' }, address));
+        offset = match.index + address.length;
+      } catch {
+        // Keep an invalid address in the original evidence text.
+      }
+    }
+    item.append(value.slice(offset));
+    list.append(item);
   }
   return list;
 }
@@ -720,61 +776,6 @@ function reviewForm(task) {
     },
   );
 }
-function directoryPage() {
-  const filter = el('input', {
-    type: 'search',
-    class: 'search',
-    id: 'directory-search',
-    'aria-label': 'Find employees',
-    placeholder: 'Find by name, role or @handle',
-  });
-  const grid = el('div', { class: 'people-grid' });
-  const draw = () => {
-    const query = filter.value.trim().toLowerCase().replace(/^@/, '');
-    const employees = roster.filter((a) =>
-      [a.name, a.handle, a.role].some((s) => s?.toLowerCase().includes(query)),
-    );
-    grid.replaceChildren(
-      ...employees.map((a) => {
-        const controls = el(
-          'div',
-          { class: 'actions' },
-          btn('Profile', () => profile(a)),
-        );
-        if (a.desiredState !== 'fired')
-          controls.prepend(btn('Message', () => openDM(a.id), { 'aria-label': 'Message ' + a.name }));
-        return el(
-          'article',
-          { class: 'panel panel-pad' },
-          el(
-            'div',
-            { class: 'person' },
-            el('span', { class: 'avatar', 'aria-hidden': 'true' }, (a.name || '?').slice(0, 1)),
-            el(
-              'div',
-              {},
-              el('h2', {}, a.name),
-              el('small', {}, [a.role, a.handle].filter(Boolean).join(' · ')),
-            ),
-          ),
-          controls,
-        );
-      }),
-    );
-    if (!employees.length) grid.append(empty('No employees found.'));
-  };
-  filter.addEventListener('input', draw);
-  actions.append(
-    btn('Hire employee', () =>
-      form('Hire employee', [field('Role', input('role', 160))], 'Hire employee', async (data) => {
-        await change('employee.hire', { role: data.get('role') });
-        await render();
-      }),
-    ),
-  );
-  content.replaceChildren(el('div', { class: 'tools' }, filter), grid);
-  draw();
-}
 function profile(a) {
   const controls = el('div', { class: 'actions' });
   if (a.desiredState !== 'fired') {
@@ -810,6 +811,8 @@ function profile(a) {
       );
   }
   controls.append(
+    el('a', {class:'button',href:routeTo('admin',{employeeId:a.id}),onClick:() => dialog.close()}, 'Inspect chats'),
+    el('a', {class:'button',href:routeTo('admin',{view:'email',employeeId:a.id}),onClick:() => dialog.close()}, 'Inspect email'),
     btn('SOUL.md', () => showSoul(a.id)),
     btn('Employee memory', () => knowledgeDialog(a.id)),
     btn('Effective settings', () => effectiveSettingsDialog(a.id)),
@@ -849,10 +852,37 @@ function groupForm(title = '') {
     },
   );
 }
+function correspondenceName(id) {
+  if (id === 'owner' || person(id)) return nameOf(id);
+  return /^e-[a-f0-9]{24}$/.test(id) ? 'Former employee (' + id.slice(2, 10) + ')' : nameOf(id);
+}
+function inspectionControls(view) {
+  const employee = routeOption('employeeId') || '';
+  const internal = routeOption('scope') === 'internal';
+  function go(view, employee, internal) {
+    location.hash = routeTo('admin', {view, ...(employee && {employeeId:employee}), ...(internal && {scope:'internal'})});
+  }
+  const choices = [['', 'All employees'], ...roster.map(a => [a.id, a.name + ' · ' + a.role])];
+  if (employee && !choices.some(([id]) => id === employee)) choices.push([employee, correspondenceName(employee)]);
+  const employees = optionSelect('employeeId', choices, employee, false);
+  employees.onchange = () => go(view, employees.value, internal);
+  const audience = optionSelect('scope', [
+    ['', view === 'email' ? 'All correspondence' : 'All conversations'],
+    ['internal', 'Between employees'],
+  ], internal ? 'internal' : '', false);
+  audience.onchange = () => go(view, employee, audience.value === 'internal');
+  return el('div', {},
+    el('div', {class:'resource-tabs', role:'group', 'aria-label':'Inspect communications'},
+      ...[['chat','Chats'],['email','Email']].map(([key, title]) =>
+        btn(title, () => go(key, employee, internal), {'aria-pressed': String(view === key)}))),
+    el('div', {class:'resource-toolbar'}, field('Employee', employees), field('Audience', audience)),
+    sectionNote('Read-only inspection. Each list and thread you open is recorded in the audit log.'),
+  );
+}
 function convoTitle(c, admin) {
   if (c.type === 'group') return c.title;
-  const members = admin && !c.members.includes('owner') ? c.members : c.members.filter((m) => m !== 'owner');
-  return members.map(nameOf).join(' & ');
+  const members = admin ? c.members : c.members.filter((m) => m !== 'owner');
+  return members.map(correspondenceName).join(' & ');
 }
 function threadRow(state, c) {
   const active = state.id === c.id;
@@ -876,7 +906,7 @@ function drawThreads(state) {
   );
   if (!state.threads.length)
     state.list.append(
-      empty(state.admin ? 'No conversations to inspect.' : 'Your direct messages and groups appear here.'),
+      empty(state.admin ? (state.cursor ? 'No matching chats on this page.' : 'No conversations to inspect.') : 'Your direct messages and groups appear here.'),
     );
   if (state.cursor)
     state.list.append(btn('Load more conversations', () => loadThreads(state, true), { class: 'link' }));
@@ -885,6 +915,8 @@ async function loadThreads(state, more = false) {
   if (state !== chat) return;
   const out = await api(state.admin ? 'admin.conversations' : 'conversations.list', {
     limit: 50,
+    ...(state.admin && routeOption('employeeId') && {employeeId:routeOption('employeeId')}),
+    ...(state.admin && routeOption('scope') === 'internal' && {employeeOnly:true}),
     ...(more && state.cursor ? { after: state.cursor } : {}),
   });
   if (state !== chat) return;
@@ -897,6 +929,10 @@ async function loadThreads(state, more = false) {
   drawThreads(state);
 }
 async function chatPage(admin, token) {
+  if (admin) {
+    actions.append(btn('Refresh', render), btn('Audit log', auditLog));
+    if (routeOption('view') === 'email') return mailPage(token, true);
+  }
   const list = el('div', { id: 'conversation-list' }),
     detail = el('section', {
       class: 'panel conversation',
@@ -904,21 +940,13 @@ async function chatPage(admin, token) {
     });
   const state = { admin, threads: [], list, detail, selection: 0 };
   chat = state;
-  if (admin) actions.append(btn('Audit log', auditLog));
   if (!admin)
     actions.append(
       btn('New DM', () => navigate('directory')),
       btn('New group', groupForm, { class: 'primary' }),
     );
-  const intro = admin
-    ? el(
-        'p',
-        { class: 'information' },
-        'Read-only conversation inspector. Opening the index, a conversation, or another page of messages records an administrative access event.',
-      )
-    : null;
   content.replaceChildren(
-    ...(intro ? [intro] : []),
+    ...(admin ? [inspectionControls('chat')] : []),
     el(
       'div',
       { class: 'chat-layout' },
@@ -1008,7 +1036,7 @@ function transcriptMessage(msg, showDelivery = false) {
     el(
       'header',
       {},
-      nameOf(msg.senderId),
+      correspondenceName(msg.senderId),
       ' · ',
       el('time', { datetime: msg.createdAt }, date(msg.createdAt)),
     ),
@@ -1125,7 +1153,7 @@ async function selectThread(state, c) {
       'div',
       {},
       el('h2', {}, convoTitle(c, state.admin)),
-      el('small', {}, c.members.map(nameOf).join(' · ')),
+      el('small', {}, c.members.map(correspondenceName).join(' · ')),
     ),
     !state.admin && c.type === 'dm' ? btn('Memory', () => showMemory(c, peer), { id: 'memoryButton' }) : null,
   );

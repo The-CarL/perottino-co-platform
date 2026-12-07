@@ -230,8 +230,9 @@ function applyDecision({ unit, ctx, execute, browse, signal, requestId }, { op, 
     }
     if (op === 'employee.fire') return { employee:employee((await call(op,input)).employee) };
     if (op === 'conversations.list') {
-      const page = await execute(op,{limit:30});
-      return { conversations:page.conversations.map(row => pick(row,['id','title','type'])) };
+      const page = await execute(op,{limit:30,...(input.after && {after:input.after})});
+      return {conversations:page.conversations.map(row => pick(row,['id','title','type'])),
+        ...(page.next && {next:page.next})};
     }
     if (op === 'group.send') {
       const { conversation } = await execute('conversations.get',{conversationId:input.conversationId});

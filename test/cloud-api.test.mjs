@@ -41,6 +41,12 @@ test('only health is public and owner authentication protects the packaged chat 
   assert.match(html.body, /id="composer"/);
   const scripts = [...html.body.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map(match => match[1]);
   assert.ok(scripts.includes('/workspace.js'));
+  assert.ok(scripts.includes('/directory.js'));
+  assert.match(html.body,/href="\/directory\.css"/);
+  assert.equal((await api(event('/directory.css'))).statusCode,401);
+  const directoryStyles = await api(event('/directory.css',{headers:authorized}));
+  assert.equal(directoryStyles.statusCode,200);
+  assert.match(directoryStyles.headers['content-type'],/^text\/css\b/);
   for (const script of scripts) {
     assert.equal((await api(event(script))).statusCode, 401, script);
     const asset = await api(event(script, { headers: authorized }));

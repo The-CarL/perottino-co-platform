@@ -3,11 +3,12 @@ import {isChiefExecutive} from './executive.mjs';
 // Trusted runtime supplies actor, work IDs, lease and idempotency keys. Decisions
 // describe business inputs only; no decision can call a generic broker command.
 export const capabilityFields = {
+  'directory.team':{employeeId:'?string',after:'?string'},
   'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
   'cost.report':{start:'?string',end:'?string'},
   'task.resume':{taskId:'string',clarification:'?string'},
   'messages.receipts':{peerId:'?string',conversationId:'?string',messageId:'?string',expectedText:'?string',beforeSeq:'?integer'},
-  'files.list':{prefix:'?string',after:'?string'}, 'files.read':{path:'string',version:'?integer'},
+  'files.list':{prefix:'?string',after:'?string'}, 'files.read':{path:'string',version:'?integer',offset:'?integer'},
   'files.write':{path:'string',text:'string',expectedVersion:'?integer'}, 'files.versions':{path:'string'},
   'soul.get':{}, 'settings.effective':{}, 'knowledge.list':{projectId:'?string'},
   'knowledge.save':{text:'string',projectId:'?string'}, 'knowledge.forget':{memoryId:'string'},
@@ -28,7 +29,7 @@ export const capabilityFields = {
   'project.merge.confirm':{projectId:'string',taskId:'string',commitSha:'string'},
   'project.handoff':{projectId:'string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
 };
-const read = ['payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','knowledge.list','search',
+const read = ['directory.team','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','knowledge.list','search',
   'governance.get','promotion.list','project.list','project.get','project.history','project.review.status'];
 const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.stop','browser.download','browser.screenshot'];
 const write = ['payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
@@ -68,6 +69,21 @@ function small(value,budget=10000) {
 
 export async function useCapability(op,input,{ctx,unit,execute,call,browse,signal}) {
   if (!Object.hasOwn(capabilityFields,op)) throw new Error('Unknown employee capability.');
+  if (op === 'directory.team') {
+    const {agents} = await execute('directory.list',{});
+    const people = agents.filter(person => person.desiredState !== 'fired');
+    const subject = people.find(person => person.id === (input.employeeId ?? ctx.agent.id));
+    if (!subject) return {error:'Current employee not found.'};
+    const describe = ({id,name,role,handle,managerId}) => ({id,name,role,handle,managerId:managerId ?? null});
+    const manager = people.find(person => person.id === subject.managerId);
+    const reports = people.filter(person => person.managerId === subject.id);
+    const eligible = reports.filter(person => !input.after || person.id > input.after)
+      .sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const page = eligible.slice(0,12);
+    return {employee:describe(subject),manager:manager ? describe(manager) : null,
+      totalReports:reports.length,directReports:page.map(describe),
+      ...(eligible.length > page.length && {nextAfter:page.at(-1).id})};
+  }
   if (op === 'task.resume' && ctx.kind === 'blocker') {
     if (input.taskId !== unit.task.id || !input.clarification?.trim()) return {error:'Clarify the blocked task in this notice, or pass.'};
     const {task} = await call(op,{taskId:unit.task.id,clarification:input.clarification,ifWorkStep:unit.task.workStep});
@@ -106,9 +122,27 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     return small({thread:result.thread,messages:result.messages?.map(({id,subject,text,from,createdAt})=>({id,subject,text,from,createdAt}))});
   }
   if(op==='files.read') {
-    const {file}=await execute(op,input);
-    return small({file:{path:file.path,version:file.version,sha256:file.sha256,size:file.size,text:file.text,
-      ...(file.contentBase64&&{encoding:'binary'})}});
+    const { offset = 0, ...selector } = input;
+    if (!Number.isSafeInteger(offset) || offset < 0 || (offset > 0 && !selector.version))
+      return {error:'Continue with the file version and byte offset supplied in next.'};
+    const {file} = await execute(op,selector);
+    const metadata = small({path:file.path,version:file.version,sha256:file.sha256,size:file.size});
+    if (typeof file.text !== 'string') {
+      if (offset) return {error:'Byte offsets apply to text files.'};
+      return {file:{...metadata, ...((file.encoding === 'base64' || file.contentBase64) && {encoding:'binary'})}};
+    }
+    const bytes = Buffer.from(file.text);
+    if (offset > bytes.length || (bytes[offset] & 0xc0) === 0x80)
+      return {error:'The byte offset must be on a character boundary within this file version.'};
+    // Budget JSON-escaped content so even control characters fit the worker journal.
+    let end = offset, serializedBytes = 0;
+    for (const char of bytes.toString('utf8',offset)) {
+      serializedBytes += Buffer.byteLength(JSON.stringify(char)) - 2;
+      if (serializedBytes > 6000) break;
+      end += Buffer.byteLength(char);
+    }
+    return {file:{...metadata,text:bytes.toString('utf8',offset,end)},
+      ...(end < bytes.length && {next:{path:file.path,version:file.version,offset:end}})};
   }
   return small(await call(op,input));
 }

@@ -25,6 +25,32 @@ const send = async (run, actor, conversationId, text, requestId, extra) =>
   (await run(actor, 'messages.post', { conversationId, text, requestId, ...extra })).message;
 const read = async (run, actor, conversationId, extra) => (await run(actor, 'messages.list', { conversationId, ...extra })).messages;
 
+test('owner can filter historical employee DMs and groups without joining or widening member access', async t => {
+  const { run, members, records } = fixture(t);
+  const direct = await dm(run, 'ada', 'ben');
+  const group = (await run('ada', 'conversations.group', {members:['ben','lee'], title:'Quality review', requestId:'group'})).conversation;
+  await dm(run, 'owner', 'ada');
+  await dm(run, 'ceo', 'lee');
+  members.delete('ada');
+  const filter = {employeeId:'ada',employeeOnly:true,limit:1};
+  let after;
+  const found=[],pages=[];
+  do {
+    const page=await run('owner','admin.conversations',{...filter,...(after && {after})});
+    found.push(...page.conversations.map(c=>c.id));
+    pages.push(page);
+    after=page.next;
+  } while(after);
+  assert.deepEqual(found.sort(), [direct.id, group.id].sort());
+  assert.ok(pages.some(page=>page.conversations.length===0));
+  await fail(run('ben','admin.conversations',filter),403);
+  await fail(run('ben','conversations.list',filter),403);
+  assert.equal((await run('owner','conversations.list')).conversations.some(c=>c.id===direct.id), false);
+  const reads = (await records.list('company-events')).items.filter(x=>x.kind==='admin.conversations.read');
+  assert.equal(reads.length,pages.length);
+  assert.ok(reads.every(x=>x.actor==='owner' && x.employeeId==='ada'));
+});
+
 test('DM identity is symmetric and group visibility is restricted, including founder administrative reads', async t => {
   const { run, transactions } = fixture(t);
   const [first, second] = await Promise.all([dm(run, 'ada', 'ben'), dm(run, 'ben', 'ada')]);

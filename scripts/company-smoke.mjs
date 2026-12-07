@@ -125,7 +125,11 @@ export async function runCompanySmoke() {
     await page.locator('#timeline .own .bubble').filter({ hasText: text }).first().waitFor();
   }
   const note = 'The test release needs a documented preview URL.';
-  const goal = 'Document the release';
+  const goal = [
+    'Document the release and the steps another employee needs to reproduce it.',
+    'Cover the public page, the internal issue board, and the decision behind each change.',
+    'Include the verification result, the release reference, and a handoff for the next reviewer.',
+  ].join(' ');
   const title = 'Review the release notes';
   const group = 'Release planning';
   const privateText = 'Employee-only conversation fixture.';
@@ -231,6 +235,25 @@ export async function runCompanySmoke() {
       records.close();
     }
     await nav(page, 'directory');
+    const chart = page.getByRole('list', { name: 'Reporting lines' });
+    const ceoTeam = chart.locator(':scope > li').filter({has: page.locator('.directory-person strong', {hasText:'Mara'})});
+    assert.equal(await ceoTeam.locator(':scope > .directory-person strong').textContent(), 'Mara');
+    await ceoTeam.locator(':scope > details > ul > li').getByText(engineer.name, {exact:true}).waitFor();
+    await ceoTeam.locator(':scope > details > summary').click();
+    assert.equal(await ceoTeam.locator(':scope > details > ul').isVisible(), false);
+    await page.getByRole('button', {name:'Employee list',exact:true}).click();
+    await page.getByText('Reports to Mara', {exact:true}).waitFor();
+    await page.locator('#directory-search').fill(engineer.name);
+    await page.getByRole('button', { name: 'Profile', exact: true }).click();
+    const profileModal = page.locator('#dialog');
+    await profileModal.getByRole('link', {name:'Inspect chats'}).waitFor();
+    assert.equal(await profileModal.getByRole('link', {name:'Inspect email'}).getAttribute('href'),
+      '#admin?view=email&employeeId=' + encodeURIComponent(engineer.id));
+    await profileModal.getByRole('link', {name:'Inspect email'}).click();
+    const emailEmployee = page.getByLabel('Employee', {exact:true});
+    await emailEmployee.waitFor();
+    assert.equal(await emailEmployee.inputValue(),engineer.id);
+    await nav(page, 'directory');
     await page.locator('#directory-search').fill(engineer.name);
     await page.getByRole('button', { name: 'Profile', exact: true }).click();
     await page.getByRole('button', { name: 'Pause employee', exact: true }).click();
@@ -250,7 +273,13 @@ export async function runCompanySmoke() {
     await page.locator('#dialog').getByRole('button', { name: 'Create task', exact: true }).click();
     await page.locator('#dialog').waitFor({ state: 'hidden' });
     await nav(page, 'dashboard');
-    await page.getByRole('button', { name: 'Goal ' + goal, exact: true }).waitFor();
+    const goalSummary = page.getByRole('button', { name: 'Goal ' + goal, exact: true });
+    await goalSummary.waitFor();
+    assert(await goalSummary.locator('strong').evaluate((title) => title.clientHeight < title.scrollHeight),
+      'the dashboard should summarize long outcomes');
+    await goalSummary.click();
+    await page.getByRole('heading', { name: goal, exact: true }).waitFor();
+    await page.locator('#dialog-close').click();
     await snapshot(page, 'desktop-dashboard');
     const sourceProject = await checkProjectCreation({
       page,
@@ -274,6 +303,9 @@ export async function runCompanySmoke() {
     await send(page, 'Shared release update.');
     assert.equal(await page.locator('#timeline .employee').count(), 0);
     await nav(page, 'admin');
+    await page.getByLabel('Employee', {exact:true}).selectOption(engineer.id);
+    await page.getByLabel('Audience', {exact:true}).selectOption('internal');
+    await page.waitForURL(url => url.hash.includes('scope=internal') && url.hash.includes('employeeId=' + engineer.id));
     assert.equal(await page.locator('#composer').count(), 0);
     await page.locator('[data-conversation-id="' + hidden.id + '"]').click();
     await page.getByText(privateText, { exact: true }).waitFor();
@@ -324,7 +356,7 @@ export async function runCompanySmoke() {
         taskId: task.id,
         claimToken,
         note: 'Release record checked.',
-        evidence: [reviewEvidence, 'javascript:alert(1)'],
+        evidence: ['Published at ' + reviewEvidence + '. Files: s3://evidence-records/release%20report.txt', 'javascript:alert(1)'],
       });
       const { task: blocked } = await command('owner', 'task.create', {
         goalId: evidenceGoal.id, title: blockedTitle, assigneeId: 'ceo',
@@ -361,6 +393,8 @@ export async function runCompanySmoke() {
     const blockedRow = mobile.getByRole('button', { name: 'Task ' + blockedTitle, exact: true });
     await blockedRow.click();
     await mobile.getByText('Which date should I use?', { exact: true }).waitFor();
+    const acceptance = mobile.locator('#dialog dt').filter({hasText: /^Acceptance criteria$/}).locator('+ dd');
+    assert((await acceptance.boundingBox()).width > 250, 'mobile criteria need a full-width reading column');
     await mobile.getByLabel('Clarification for the assignee (optional)').fill(clarification);
     await mobile.getByRole('button', { name: 'Resume task', exact: true }).click();
     await mobile.locator('#dialog').waitFor({ state: 'hidden' });
@@ -374,6 +408,10 @@ export async function runCompanySmoke() {
       await mobile.locator('#dialog').getByRole('link', { name: reviewEvidence }).getAttribute('href'),
       reviewEvidence,
     );
+    const artifactLink = mobile.locator('#dialog').getByRole('link', { name: 's3://evidence-records/release%20report.txt' });
+    const artifactUrl = new URL(await artifactLink.getAttribute('href'));
+    assert.equal(artifactUrl.hostname, 's3.console.aws.amazon.com');
+    assert.equal(artifactUrl.searchParams.get('prefix'), 'release report.txt');
     assert.equal(
       await mobile.locator('#dialog').getByRole('link', { name: 'javascript:alert(1)' }).count(),
       0,

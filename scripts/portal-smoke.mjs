@@ -116,6 +116,8 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
   await close(page);
   await page.locator('#content').getByText('Revoked', {exact:true}).waitFor();
   await nav(page, 'mail');
+  await page.getByText('Select an employee mailbox to read or reply to its email.', {exact:true}).waitFor();
+  await page.getByLabel('Mailbox', {exact:true}).selectOption('ceo');
   await button(page, 'Compose email').click();
   await page.getByLabel('Send as').selectOption('ceo');
   await page.getByLabel('To', { exact: true }).fill('reader@example.test');
@@ -131,6 +133,19 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
     .getByText(/External messages are captured locally/)
     .waitFor();
   await close(page);
+  await nav(page, 'admin');
+  await button(page, 'Email').click();
+  await page.getByLabel('Employee', {exact:true}).selectOption('ceo');
+  await page.getByRole('button', {name:/Bulletin review/}).click();
+  await dialog(page).getByText('The follow-up stays in this thread.', {exact:true}).waitFor();
+  assert.equal(await button(page, 'Reply to this message').count(), 0);
+  assert.equal(await button(page, 'Compose email').count(), 0);
+  await close(page);
+  await page.getByLabel('Audience', {exact:true}).selectOption('internal');
+  await page.waitForURL(url => url.hash.includes('scope=internal'));
+  await page.getByText('No email threads for this selection.',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:/Bulletin review/}).count(),0);
+
 }
 
 export async function checkProjectCreation({ page, nav, send, api, engineer, goalOutcome }) {
