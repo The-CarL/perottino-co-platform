@@ -58,12 +58,12 @@ async function broker() {
   const verifier = {username:'owner',passwordHash:await hashPassword(password)};
   const segments = [];
   function traceResult() {
-    const work = segments.find(s => s.annotations.operation === 'work.process' && s.annotations.work_kind === 'message');
+    const work = segments.find(s => s.annotations.operation === 'work.process' && s.metadata.perottino.work_kind === 'message');
     const [link] = work?.metadata.perottino.links ?? [];
     return { count:segments.length,
       producer: Boolean(link && segments.some(s => s.name === 'factory' && s.id === link.span_id && s.trace_id === link.trace_id)),
       consumer: Boolean(work && segments.some(s => s.name === 'factory' && s.trace_id === work.trace_id && s.parent_id)),
-      timer: segments.some(s => s.annotations.operation === 'work.process' && s.annotations.work_kind === 'pulse'),
+      timer: segments.some(s => s.annotations.operation === 'work.process' && s.metadata.perottino.work_kind === 'pulse'),
       privateText: [answer,focus,'Reply to the packaged smoke.',capability,password].some(value => JSON.stringify(segments).includes(value)) };
   }
   createServer(async (req,res) => {
