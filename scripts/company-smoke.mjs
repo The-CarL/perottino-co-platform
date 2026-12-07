@@ -244,11 +244,11 @@ export async function runCompanySmoke() {
     assert.equal(await page.locator('#composer').count(), 0);
     const channels = page.getByRole('navigation', {name:'Message channels'});
     await channels.getByRole('link', {name:'Email',exact:true}).click();
-    await channels.getByRole('link', {name:'Email',exact:true,current:'page'}).waitFor();
+    await channels.locator('a[aria-current="page"]').filter({hasText:/^Email$/}).waitFor();
     await page.locator('.feed-kind.email').first().waitFor();
     assert.equal(await page.locator('.feed-message').getByText(privateText,{exact:true}).count(),0);
     await channels.getByRole('link', {name:'Chat',exact:true}).click();
-    await channels.getByRole('link', {name:'Chat',exact:true,current:'page'}).waitFor();
+    await channels.locator('a[aria-current="page"]').filter({hasText:/^Chat$/}).waitFor();
     await latestChat.waitFor();
     assert.equal(await page.locator('.feed-kind.email').count(),0);
     await nav(page, 'mail');
