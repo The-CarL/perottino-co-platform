@@ -179,3 +179,13 @@ test('an overdue reminder runs even with a busy mailbox and the queued chat rema
   await save('engineer',{...turn('worked',1),nextWakeAt:Date.now()+300000});
   assert.equal((await pulse('engineer')).inbox.message.id,m.id);
 });
+
+test('an employee with a full personal plan can record recovery evidence and reschedule',async t=>{
+  const {save}=fixture(t);
+  const tasks=Array(48).fill('x'.repeat(500));
+  const first={...turn('full'),tasks,decision:'Saved plan.',reason:'Ready.',evidence:[]};
+  const {agenda}=await save('engineer',first);
+  const resumed={...first,expectedRevision:1,requestId:'resume-full',decision:'An external effect needs verification.',
+    nextWakeAt:Date.now()+60000,evidence:['receipt:'.padEnd(500,'x'),'another reference'.padEnd(500,'y')]};
+  assert.deepEqual((await save('engineer',resumed)).agenda.tasks,agenda.tasks);
+});

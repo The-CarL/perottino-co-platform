@@ -91,7 +91,10 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
       tasks:list(input.tasks,80,'tasks'), nextWakeAt};
     const entry = {decision:text(input.decision,2000,'decision'), reason:text(input.reason,2000,'reason'),
       evidence:list(input.evidence ?? [],16,'evidence')};
-    if (Buffer.byteLength(JSON.stringify([snapshot,entry])) > 24576) throw problem(400,'Agenda checkpoint is too large.');
+    // Plan and journal are independent records. A full personal plan must still allow
+    // a subsequent failure receipt and a new reminder without losing existing work.
+    if (Buffer.byteLength(JSON.stringify([snapshot.focus,snapshot.goals,snapshot.tasks])) > 24576 ||
+        Buffer.byteLength(JSON.stringify(entry)) > 24576) throw problem(400,'Agenda checkpoint is too large.');
     const delivery = deliveryInfo(input.delivery);
     // A replacement task obtains a fresh lease for the same source message.
     const {token,...source} = delivery ?? {};
