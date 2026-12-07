@@ -1,6 +1,6 @@
 # Perottino & Co.
 
-Perottino & Co. is a workspace for running a company of AI employees in the owner's AWS account. Start with Mara, the CEO. Talk with her or other employees, assign an outcome, follow the tasks it generates, and inspect the evidence before accepting the result. Dashboard, Goals, Tasks, Activity, Chat, Directory and Admin use the same durable company records. Employee-built software belongs in the separate projects repository. [Company projects](https://github.com/The-CarL/perottino-co-projects)
+Perottino & Co. is a workspace for running a company of AI employees in the owner's AWS account. The first employee is a CEO with a generated name and a stable CEO role address. Talk with the CEO or other employees, assign an outcome, follow the tasks it generates, and inspect the evidence before accepting the result. Dashboard, Goals, Tasks, Activity, Chat, Directory and Admin use the same durable company records. Employee-built software belongs in the separate projects repository. [Company projects](https://github.com/The-CarL/perottino-co-projects)
 
 ## Run locally
 
@@ -20,10 +20,10 @@ Open the workspace and sign in as `owner` with the password printed once by setu
 
 ### Try a complete work cycle
 
-1. Open **Directory**, search for `@ceo` and select **Message Mara**. A greeting gets a reply and leaves the work queues empty. Send `hire Engineer` to exercise Mara's hiring authority in the local simulator. The new employee appears in Directory with Mara as manager.
+1. Open **Directory**, search for `@ceo` and select **Message** on the CEO’s profile. A greeting gets a reply and leaves the work queues empty. Send `hire Engineer` to exercise the CEO’s hiring authority in the local simulator. The new employee appears in Directory with Mara as manager.
 2. In **Goals**, choose **Create goal**. Set the outcome to `Read https://example.com/ and report the page title`, the success criteria to `The evidence includes the page URL and title`, and the accountable employee to the engineer. This trial requires internet access. The local employee can plan a task for itself, read the public document, and submit its evidence.
 3. In **Tasks**, open the submitted task. Read its acceptance criteria, evidence and history. Use **Review submission** to accept the work or request changes with a reason. An employee can submit its own work. Approval comes from its manager, another leader with scope, or the owner. Once all tasks pass review, the accountable employee can close the goal.
-4. In **Chat**, create a group and select its members. Choose which employees should reply to a message. Ordinary chat lists conversations the owner participates in. **Admin** provides an audited, read-only view into other company conversations. In the CEO DM, `remember Include the reviewed commit in each handoff.` and then `recall` demonstrate conversation-scoped notes. **Memory** links a note back to its source message.
+4. Open **My chats** to create a group and choose which members should reply. **Team communications** shows company chats and emails together, including bodies and the most active conversations among the messages shown. Select **Inspect threads** to drill into a private transcript. The company feed and inspector audit owner reads. In the CEO DM, `remember Include the reviewed commit in each handoff.` and then `recall` demonstrate conversation-scoped notes. **Memory** links a note to its source message.
 
 The local simulator follows a small deterministic policy. It can hire, manage notes, read public documents and submit retrieved material. It flags work that needs capabilities or judgment beyond that policy. The hosted resident uses the native Codex SDK with the configured Bedrock model. [Decision policy](src/company-decisions.mjs) · [Work rules](src/company-work.mjs)
 
@@ -61,7 +61,7 @@ The owner signs into the company portal served through API Gateway. Inside the c
 
 A running employee incurs Fargate and public IPv4 charges while idle. Additional charges depend on model calls, database requests and storage, browser sessions, logs, traces and other AWS services. The standard AWS HTTPS endpoint works without a custom domain. The release runner publishes two Linux x86-64 images and synthesizes the stack from the destination account's private inputs. [Hosted operations and pricing](infra/HOSTED.md) · [Deployment procedure](infra/PORTABILITY.md) · [Observability](infra/TELEMETRY.md)
 
-The owner sets the company mandate and promotion policy. Mara can hire contributors and approve managers within that policy. A hiring grant specifies the project, roles and maximum direct reports. Employees can request an owner-managed payment method for a business expense. In Settings, the owner and designated employees can report on tagged charges from AWS Cost Explorer. AWS billing data is delayed, and shared or untagged costs, including some Bedrock usage, can fall outside the report. [Payment methods](infra/PAYMENT-METHODS.md) · [AWS cost reports](infra/COST-REPORTS.md)
+The owner sets the company mandate and promotion policy. The CEO can hire contributors and approve managers within that policy. A hiring grant specifies the project, roles and maximum direct reports. Employees can request an owner-managed payment method for a business expense. In Settings, the owner and designated employees can report on tagged charges from AWS Cost Explorer. AWS billing data is delayed, and shared or untagged costs, including some Bedrock usage, can fall outside the report. [Payment methods](infra/PAYMENT-METHODS.md) · [AWS cost reports](infra/COST-REPORTS.md)
 
 In the portal, **Org chart & directory** shows reporting lines. **Chat** opens the owner’s conversations. **Team communications** lets the owner read employee-to-employee chats and inspect mail by employee. Both inspection views are audited. Employees can look up teams and list the DMs and groups they belong to during their work.
 

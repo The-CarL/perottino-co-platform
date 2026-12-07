@@ -31,7 +31,8 @@ export async function checkPortalFileLinks({ page, nav, api, employeeId }) {
 
   await nav(page, 'directory');
   await page.locator('#directory-search').fill('@ceo');
-  await button(page, 'Message Mara').click();
+  const chief = (await api('directory')).agents.find(person => person.isCeo || person.id === 'ceo');
+  await button(page, 'Message ' + chief.name).click();
   const composer = page.locator('#composer'),
     draft = composer.locator('textarea');
   await draft.fill('Approved handoff');

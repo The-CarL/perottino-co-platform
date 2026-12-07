@@ -320,8 +320,8 @@ test('a new executive owns new goals and has no automatic access to the former e
   await assert.rejects(create('impostor'),{status:403});
   const {goal}=await create(chief);
   assert.equal(goal.accountableId,chief);
-  await assert.rejects(work.execute(chief,'goal.get',{goalId:old.id}),{status:403});
-  await assert.rejects(work.execute(chief,'task.get',{taskId:oldTask.id}),{status:403});
+  await assert.rejects(work.execute(chief,'goal.get',{goalId:old.id}),{status:404});
+  await assert.rejects(work.execute(chief,'task.get',{taskId:oldTask.id}),{status:404});
   assert.deepEqual((await work.execute(chief,'goal.list',{accountableId:chief,unplanned:true})).goals.map(g=>g.id),[goal.id]);
   assert.equal((await work.execute(chief,'task.list',{assigneeId:chief,available:true})).tasks.length,0);
 });
@@ -338,4 +338,32 @@ test('a longer checkout claim remains exclusive during a build and fences the st
   const next = await claim();
   assert.notEqual(next.claimToken,first.claimToken);
   await rejects(f.execute('engineer','task.progress',request({taskId:task.id,claimToken:first.claimToken,note:'stale'})),409);
+});
+
+test('coordination waits wake on independent acceptance or a timed follow-up without an operator', async t => {
+  const {execute,goal,task,advance,now} = fixture(t);
+  const g = await goal();
+  const coordination = await task(g.id,'lead');
+  const build = await task(g.id,'engineer');
+  const call = (actor,op,id,args={}) => execute(actor,'task.' + op,request({taskId:id,...args}));
+  let claim = await call('lead','claim',coordination.id);
+  await rejects(call('lead','wait',coordination.id,{claimToken:claim.claimToken,note:'Cycle',waitForTaskId:coordination.id}),400);
+  const wait = await call('lead','wait',coordination.id,{claimToken:claim.claimToken,note:'Inspect the reviewed build',waitForTaskId:build.id});
+  assert.equal(wait.task.wakeAt,now()+300000);
+  const ready = async () => (await execute('lead','task.list',{available:true})).tasks.some(t => t.id===coordination.id);
+  assert.equal(await ready(),false);
+  await rejects(call('lead','claim',coordination.id),409);
+  const child = await call('engineer','claim',build.id);
+  await call('engineer','submit',build.id,{claimToken:child.claimToken,evidence:['Test report']});
+  assert.equal(await ready(),false);
+  await call('lead','review',build.id,{decision:'accept',note:'Reproduced the result'});
+  assert.equal(await ready(),true);
+  claim = await call('lead','claim',coordination.id);
+  assert.equal(claim.task.waitForTaskId,build.id);
+  const timed = await call('lead','wait',coordination.id,{claimToken:claim.claimToken,note:'Await a reply'});
+  assert.equal(timed.task.wakeAt,now()+600000);
+  assert.equal(timed.task.waitForTaskId,undefined);
+  assert.equal(await ready(),false);
+  advance(600000);
+  assert.equal(await ready(),true);
 });

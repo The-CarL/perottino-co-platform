@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { dynamoRecordWrites } from './foundation-records.mjs';
+import { generatedIdentity } from './employee-identity.mjs';
 import { employmentWrites, governanceChanged } from './company-governance.mjs';
 import { isValidEmployeeLimit, maxCompanyEmployees } from './headcount.mjs';
 
@@ -19,11 +20,12 @@ function problem(status, message, code) { return Object.assign(new Error(message
 const forbidden = () => problem(403, 'Employee authority is unavailable.', 'EMPLOYEE_DENIED');
 // Only the trusted factory uses these writes, in the transaction that claims a completed retirement.
 export function successorRegistration(tableName,id,at) {
-  const handle='mara-'+id.slice(2,10);
+  const identity=generatedIdentity('chief',id);
+  const handle=identity.handle+'-'+id.slice(2,10);
   const rows=[
-    {...profile(id),id,name:'Mara',handle,role:'CEO',isCeo:true,canHire:true,managerId:null,desiredState:'active',generation:1,createdAt:at},
+    {...profile(id),id,name:identity.name,handle,role:'CEO',isCeo:true,canHire:true,managerId:null,desiredState:'active',generation:1,createdAt:at,workIndexVersion:1},
     {...meta(id),lastSequence:0,memoryRevision:0},
-    {...alias(handle),employeeId:id}, {...givenName('Mara'),employeeId:id},
+    {...alias(handle),employeeId:id}, {...givenName(identity.name),employeeId:id},
   ];
   return [...rows.map(Item=>({Put:{TableName:tableName,Item,ConditionExpression:'attribute_not_exists(pk)'}})),
     {Put:{TableName:tableName,Item:{...roster,headcount:1},ConditionExpression:'attribute_not_exists(pk) OR headcount=:zero',ExpressionAttributeValues:{':zero':0}}}];
@@ -116,13 +118,14 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
         if (!checks) return employeeView(e);
         bootstrap.push(...checks);
       }
-      const base = { id: 'ceo', name: 'Mara', handle: 'mara', role: 'CEO', managerId: null, canHire: true, isCeo:true,
-        desiredState: 'active', generation: 1, ...(e ?? {}) };
+      const identity = generatedIdentity('chief', bootstrapRequestId ?? tableName);
+      const base = { id: 'ceo', ...identity, role: 'CEO', managerId: null, canHire: true, isCeo:true,
+        desiredState: 'active', generation: 1, createdAt: iso(now()), ...(e ?? {}) };
       const saved = await write([...bootstrap,e?.desiredState ? check(profile('ceo'), 'desiredState=:s', { ':s':e.desiredState }) : e ? put(base, { ConditionExpression: 'attribute_not_exists(desiredState)' }) : insert({ ...profile('ceo'), ...base }),
         update(meta('ceo'), { UpdateExpression: 'SET lastSequence=if_not_exists(lastSequence,:z), memoryRevision=if_not_exists(memoryRevision,:z)', ExpressionAttributeValues: { ':z': 0 } }),
         update(roster, { UpdateExpression: 'SET headcount=if_not_exists(headcount,:n)', ExpressionAttributeValues: { ':n': base.desiredState === 'fired' ? 0 : 1 } }),
-        update(givenName('Mara'), { UpdateExpression: 'SET employeeId=:id', ConditionExpression: 'attribute_not_exists(employeeId) OR employeeId=:id', ExpressionAttributeValues: { ':id': 'ceo' } }),
-        update(alias('mara'), { UpdateExpression: 'SET employeeId=:id', ConditionExpression: 'attribute_not_exists(employeeId) OR employeeId=:id', ExpressionAttributeValues: { ':id': 'ceo' } })]);
+        update(givenName(base.name), { UpdateExpression: 'SET employeeId=:id', ConditionExpression: 'attribute_not_exists(employeeId) OR employeeId=:id', ExpressionAttributeValues: { ':id': 'ceo' } }),
+        update(alias(base.handle), { UpdateExpression: 'SET employeeId=:id', ConditionExpression: 'attribute_not_exists(employeeId) OR employeeId=:id', ExpressionAttributeValues: { ':id': 'ceo' } })]);
       if (saved) return employee('ceo');
     });
   }

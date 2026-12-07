@@ -157,6 +157,7 @@ export async function runCompanySmoke() {
       return r.json();
     };
 
+    const chief = (await authenticatedApi('directory')).agents.find(employee => employee.isCeo || employee.id === 'ceo');
     await page.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor();
     await page.getByText('No tasks need review or intervention.').waitFor();
     await nav(page, 'settings');
@@ -179,8 +180,8 @@ export async function runCompanySmoke() {
     assert.equal(await page.getByRole('button', { name: 'New document', exact: true }).count(), 1);
     await nav(page, 'directory');
     await page.locator('#directory-search').fill('@ceo');
-    await page.getByRole('button', { name: 'Message Mara', exact: true }).click();
-    await send(page, 'Hello, Mara.');
+    await page.getByRole('button', { name: 'Message ' + chief.name, exact: true }).click();
+    await send(page, 'Hello, ' + chief.name + '.');
     await page.locator('#timeline .employee .bubble').first().waitFor();
     const noWork = await authenticatedApi('company.overview');
     assert.deepEqual(noWork.goals, []);
@@ -234,15 +235,32 @@ export async function runCompanySmoke() {
     } finally {
       records.close();
     }
+    await nav(page, 'chat');
+    const latestChat = page.locator('.feed-message').filter({has:page.getByText(privateText,{exact:true})});
+    await latestChat.waitFor();
+    await latestChat.locator('.feed-route').getByText(engineer.name,{exact:true}).waitFor();
+    await page.getByText('The follow-up stays in this thread.', {exact:true}).waitFor();
+    await page.getByRole('heading', {name:'Working together'}).waitFor();
+    assert.equal(await page.locator('#composer').count(), 0);
+    const channels = page.getByRole('navigation', {name:'Message channels'});
+    await channels.getByRole('link', {name:'Email',exact:true}).click();
+    await page.locator('.feed-kind.email').first().waitFor();
+    assert.equal(await page.locator('.feed-message').getByText(privateText,{exact:true}).count(),0);
+    await channels.getByRole('link', {name:'Chat',exact:true}).click();
+    await latestChat.waitFor();
+    assert.equal(await page.locator('.feed-kind.email').count(),0);
+    await nav(page, 'mail');
+    await page.getByText('The follow-up stays in this thread.', {exact:true}).waitFor();
+    assert.equal(await page.getByLabel('Mailbox',{exact:true}).inputValue(),'');
     await nav(page, 'directory');
     const chart = page.getByRole('list', { name: 'Reporting lines' });
-    const ceoTeam = chart.locator(':scope > li').filter({has: page.locator('.directory-person strong', {hasText:'Mara'})});
-    assert.equal(await ceoTeam.locator(':scope > .directory-person strong').textContent(), 'Mara');
+    const ceoTeam = chart.locator(':scope > li').filter({has: page.locator('.directory-person strong', {hasText:chief.name})});
+    assert.equal(await ceoTeam.locator(':scope > .directory-person strong').textContent(), chief.name);
     await ceoTeam.locator(':scope > details > ul > li').getByText(engineer.name, {exact:true}).waitFor();
     await ceoTeam.locator(':scope > details > summary').click();
     assert.equal(await ceoTeam.locator(':scope > details > ul').isVisible(), false);
     await page.getByRole('button', {name:'Employee list',exact:true}).click();
-    await page.getByText('Reports to Mara', {exact:true}).waitFor();
+    await page.getByText('Reports to ' + chief.name, {exact:true}).waitFor();
     await page.locator('#directory-search').fill(engineer.name);
     await page.getByRole('button', { name: 'Profile', exact: true }).click();
     const profileModal = page.locator('#dialog');
@@ -289,11 +307,11 @@ export async function runCompanySmoke() {
       engineer,
       goalOutcome: goal,
     });
-    await nav(page, 'chat');
+    await nav(page, 'messages');
     assert.equal(await page.locator('[data-conversation-id="' + hidden.id + '"]').count(), 0);
     await page.getByRole('button', { name: 'New group', exact: true }).click();
     await page.getByLabel('Group name').fill(group);
-    await page.locator('#dialog').getByRole('checkbox', { name: /Mara/ }).check();
+    await page.locator('#dialog').getByRole('checkbox', { name: new RegExp(chief.name) }).check();
     await page
       .locator('#dialog')
       .getByRole('checkbox', { name: new RegExp(engineer.name) })
@@ -313,7 +331,7 @@ export async function runCompanySmoke() {
     await page.getByRole('button', { name: 'Audit log', exact: true }).click();
     await page.locator('#dialog').getByText('Admin messages read', { exact: true }).first().waitFor();
     await page.locator('#dialog-close').click();
-    await nav(page, 'chat');
+    await nav(page, 'messages');
     assert.equal(await page.getByText(privateText, { exact: true }).count(), 0);
     assert.equal(await page.locator('[data-conversation-id="' + hidden.id + '"]').count(), 0);
     assert.deepEqual(first.errors, []);
@@ -373,8 +391,8 @@ export async function runCompanySmoke() {
     const mobile = second.page;
     await checkHandoffAndPromotion({ page: mobile, nav, project: sourceProject, employeeId: engineer.id });
     await checkBrowserControl({ page: mobile, nav });
-    await nav(mobile, 'chat');
-    await mobile.locator('#conversation-list').getByRole('button', { name: 'Mara', exact: true }).click();
+    await nav(mobile, 'messages');
+    await mobile.locator('#conversation-list').getByRole('button', { name: chief.name, exact: true }).click();
     await mobile
       .locator('#timeline')
       .getByText('remember ' + note, { exact: true })

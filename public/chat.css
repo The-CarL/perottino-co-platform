@@ -458,6 +458,8 @@ main:focus {
 .row-link {
   line-height: 1.45;
 }
+.task-follow-up, .task-reason { display: block; color: var(--soft); overflow-wrap: anywhere; }
+.work-summary .task-reason { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .work-summary .item-line {
   align-items: flex-start;
 }

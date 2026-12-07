@@ -14,7 +14,7 @@ const maxReviewPages = 3;
 const pick = (row, keys) => Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key, row[key]]));
 const employee = row => ({...pick(row, ['id','handle','name','role','managerId','canHire']),isCeo:isChiefExecutive(row)});
 const goal = row => pick(row, ['id','outcome','successCriteria','accountableId','taskCount','openTaskCount','status']);
-const task = row => pick(row, ['id','goalId','assigneeId','reviewerId','title','acceptance','dependencies','status','progress','clarification','evidence','review','workStep']);
+const task = row => pick(row, ['id','goalId','assigneeId','reviewerId','title','acceptance','dependencies','waitForTaskId','status','progress','clarification','evidence','review','workStep']);
 const message = row => pick(row, ['id','senderId','text','seq','replyTo']);
 const shared = ['dm.send','group.create','group.send','conversations.list','browse'];
 const workActions = {
@@ -143,7 +143,8 @@ async function contextFor(actor, unit, execute, nativeWorkspace) {
     ctx.message = message(unit.message);
     ctx.history = (unit.history ?? []).slice(-16).map(row => ({ ...message(row), text:row.text.slice(0,2000) }));
   } else {
-    ctx.goal = goal(unit.goal ?? (await execute('goal.get', { goalId:unit.task.goalId })).goal);
+    ctx.goal = goal(unit.goal ?? (await execute('goal.get',{goalId:unit.task.goalId,
+      ...(unit.kind === 'review' && unit.task.executiveReview && {reviewTaskId:unit.task.id})})).goal);
     if (unit.task) ctx.task = task(unit.task);
     if (unit.kind === 'close') {
       let after;
@@ -161,8 +162,9 @@ async function contextFor(actor, unit, execute, nativeWorkspace) {
       } while (after);
       ctx.partialResults = ctx.goal.taskCount > ctx.results.length;
     }
-    if (ctx.task?.dependencies?.length) {
-      const rows = await Promise.all(ctx.task.dependencies.slice(0,8).map(async taskId => {
+    const dependencies = new Set([ctx.task?.waitForTaskId,...(ctx.task?.dependencies ?? [])].filter(Boolean));
+    if (dependencies.size) {
+      const rows = await Promise.all([...dependencies].slice(0,8).map(async taskId => {
         try { return (await execute('task.get', { taskId })).task; }
         catch (error) { if ([403,404].includes(error.status)) return { id:taskId }; throw error; }
       }));

@@ -116,7 +116,7 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
   await close(page);
   await page.locator('#content').getByText('Revoked', {exact:true}).waitFor();
   await nav(page, 'mail');
-  await page.getByText('Select an employee mailbox to read or reply to its email.', {exact:true}).waitFor();
+  assert.equal(await page.getByLabel('Mailbox', {exact:true}).inputValue(),'');
   await page.getByLabel('Mailbox', {exact:true}).selectOption('ceo');
   await button(page, 'Compose email').click();
   await page.getByLabel('Send as').selectOption('ceo');
@@ -176,7 +176,7 @@ export async function checkProjectCreation({ page, nav, send, api, engineer, goa
   await page.getByRole('heading', { name: projectName, exact: true }).waitFor();
   await send(page, 'Bulletin editorial decisions go here.');
   await nav(page, 'files');
-  await nav(page, 'chat');
+  await nav(page, 'messages');
   await page.locator('#conversation-list').getByRole('button', { name: projectName, exact: true }).click();
   await page.getByText('Bulletin editorial decisions go here.', { exact: true }).waitFor();
   await nav(page, 'projects');

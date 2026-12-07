@@ -1,10 +1,10 @@
+import { generatedIdentity } from './employee-identity.mjs';
 import { createEmployeeStore, firedError } from './employee-store.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 
-const ceo = { id: 'ceo', name: 'Mara', handle: 'mara', role: 'CEO' };
 const hash = text => createHash('sha256').update(text).digest('hex');
 const agentPk = id => 'AGENT#' + id;
 const ordinal = seq => String(seq).padStart(16, '0');
@@ -94,6 +94,7 @@ export function createCloudStore({ tableName = process.env.PEROTTINO_STATE_TABLE
   function initialize() {
     if (resident) return; // The factory owns directory provisioning in the hosted resident deployment.
     ready ??= optimistic(async () => {
+      const ceo = {id:'ceo',role:'CEO',...generatedIdentity('chief',tableName)};
       const id = { pk: 'DIRECTORY', sk: agentPk(ceo.id) };
       if (await get(id)) return true;
       const checks=await standaloneSeedChecks();

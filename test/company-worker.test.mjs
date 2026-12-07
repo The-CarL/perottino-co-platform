@@ -667,3 +667,45 @@ test('a native employee gets a checkout and a busy heartbeat only for assigned w
   assert.deepEqual(heartbeats,['busy']);
   assert.ok(leases[1] > 140_000 && leases[1] <= 150_000);
 });
+
+test('a direct report independently reviews CEO-created evidence with access limited to the submitted task', async t => {
+  const {exec,pulse,staff} = fixture(t);
+  const {goal} = await exec('owner','goal.create',{accountableId:'ceo',outcome:'Open a delivery project',
+    successCriteria:'Provide the project receipt',requestId:'mandate'});
+  const make = async (actor,title) => (await exec(actor,'task.create',{goalId:goal.id,assigneeId:'ceo',title,
+    acceptance:'Evidence of completion',requestId:title})).task;
+  const task = await make('ceo','Record project creation');
+  const reserved = await make('owner','Owner-assigned review');
+  const submit = async (work,evidence) => {
+    const {claimToken} = await exec('ceo','task.claim',{taskId:work.id,requestId:'claim-'+work.id});
+    return exec('ceo','task.submit',{taskId:work.id,claimToken,evidence:[evidence],requestId:'submit-'+work.id});
+  };
+  // The reviewer can be hired after the CEO creates the task and before it submits.
+  for (const [id,managerId,desiredState] of [['cto','ceo','active'],['alumni','ceo','fired'],['paused','ceo','paused'],['eng','cto','active']])
+    staff.set(id,{id,managerId,desiredState,role:'Employee',handle:id,name:id});
+  assert.equal((await submit(task,'Verified project receipt')).task.reviewerId,'cto');
+  assert.equal((await submit(reserved,'A second receipt')).task.reviewerId,'owner');
+  await assert.rejects(exec('cto','goal.get',{goalId:goal.id}),{status:403});
+  await assert.rejects(exec('eng','goal.get',{goalId:goal.id,reviewTaskId:task.id}),{status:403});
+  await assert.rejects(exec('cto','task.get',{taskId:reserved.id}),{status:403});
+  await assert.rejects(exec('ceo','task.review',{taskId:task.id,decision:'accept',note:'Self review',requestId:'self'}),{status:403});
+  await assert.rejects(exec('cto','task.review',{taskId:reserved.id,decision:'accept',note:'Owner only',requestId:'extra'}),{status:403});
+  assert.equal((await exec('cto','task.list',{reviewerId:'cto'})).tasks.length,1);
+  // Reporting-line changes invalidate previously recorded review authority.
+  staff.get('cto').managerId = null;
+  assert.deepEqual((await exec('cto','task.list',{reviewerId:'cto'})).tasks,[]);
+  await assert.rejects(exec('cto','task.review',{taskId:task.id,decision:'accept',note:'Stale reviewer',requestId:'stale'}),{status:403});
+  staff.get('cto').managerId = 'ceo';
+  assert.equal(await pulse('cto',ctx=>{
+    assert.equal(ctx.kind,'review');
+    assert.equal(ctx.goal.id,goal.id);
+    assert.deepEqual(ctx.task.evidence,['Verified project receipt']);
+    assert.ok(!ctx.allowed.includes('promotion.approve'));
+    return choice('task.review',{decision:'accept',note:'Inspected the project receipt'});
+  }),'worked');
+  assert.equal((await exec('owner','task.get',{taskId:task.id})).task.review.by,'cto');
+  assert.equal((await exec('owner','task.get',{taskId:reserved.id})).task.status,'submitted');
+  await assert.rejects(exec('cto','goal.get',{goalId:goal.id,reviewTaskId:task.id}),{status:403});
+  staff.get('cto').desiredState = 'paused';
+  assert.equal((await submit(await make('ceo','No active report'),'Receipt')).task.reviewerId,'owner');
+});

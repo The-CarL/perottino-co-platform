@@ -3,8 +3,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ECSClient, RunTaskCommand, StopTaskCommand, DescribeTasksCommand, ListTasksCommand } from '@aws-sdk/client-ecs';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { generatedIdentity } from './employee-identity.mjs';
 import { isChiefExecutive } from './executive.mjs';
 import { createCompanyService } from './company-service.mjs';
+import { currentCompanyRun } from './company-run.mjs';
 import { makeDynamoRecords } from './foundation-records.mjs';
 import { withSpan, flushTelemetry, operationFailure } from './telemetry.mjs';
 import { createCloudStore } from './cloud-store.mjs';
@@ -24,17 +26,6 @@ const allowed = company => company?.enabled && !company.suspended;
 function reject(status, code) { throw Object.assign(new Error(code), { status, code }); }
 function publicEmployee({ id, name, handle, role, managerId, desiredState, canHire, isCeo }) {
   return { id, name, handle, role, managerId, desiredState, canHire, isCeo:isChiefExecutive({id,isCeo}) };
-}
-
-function generatedIdentity(caller, request, candidate) {
-  const first = ['Ada', 'Inez', 'Jules', 'Kai', 'Lea', 'Noor', 'Remy', 'Sora'];
-  const last = ['Bell', 'Costa', 'Finch', 'Lin', 'Marin', 'Park', 'Reed', 'Silva'];
-  const digest = hash(JSON.stringify([caller, request, candidate]));
-  const name = first[digest[0] % first.length] + ' ' + last[digest[1] % last.length];
-  // Preserve an ordinary first choice. The deterministic suffix also works when the
-  // short name was reserved by a previous employee, including one who has left.
-  const suffix = candidate ? ' ' + digest.toString('hex', 2, 5) : '';
-  return { name: name + suffix, handle: (name + suffix).toLowerCase().replaceAll(' ', '-') };
 }
 
 function deployment(config) {
@@ -349,7 +340,9 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     const { op, input = {} } = event.command ?? {};
     if (!recordsFor || typeof op !== 'string' || !/^[a-z][a-z.]{0,63}$/.test(op)) reject(400,'INVALID_REQUEST');
     const records = recordsFor(common.binding, company?.version);
-    const service = createCompanyService({ records, store, adapters,
+    // All work and queue queries in this one authorized broker command share its run boundary.
+    let runSnapshot;
+    const service = createCompanyService({ records, store, adapters, getRun:() => runSnapshot ??= currentCompanyRun(store),
       heartbeat: data => store.recordPulse(common.binding,data,company.version),
       control: async (_actor, command, args, permit) => {
         if (!allowed(company) && command === 'employee.hire') reject(409,'COMPANY_SUSPENDED');

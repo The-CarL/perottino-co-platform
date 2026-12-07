@@ -7,7 +7,7 @@ import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { createCompanyService } from '../src/company-service.mjs';
 import { eventRows } from '../src/company-events.mjs';
 
-test('shipping Gateway handler scopes Chat to the owner and audits explicit read-only Admin inspection',async t => {
+test('shipping Gateway handler scopes My chats to the owner and audits inspection of employee communications',async t => {
   const origin = 'https://owner.example.test';
   const password = 'synthetic portal test credentials';
   const passwordHash = await hashPassword(password);
@@ -56,7 +56,7 @@ test('shipping Gateway handler scopes Chat to the owner and audits explicit read
       headers:{...await req.allHeaders(),host:url.hostname},requestContext:{domainName:url.hostname,http:{method:req.method(),sourceIp:'192.0.2.1'}}});
     await route.fulfill({status:result.statusCode,headers:result.headers,body:result.body});
   });
-  await page.goto(origin+'/chat');
+  await page.goto(origin+'/chat#messages');
   await page.locator('#timeline').getByText('Owner conversation',{exact:true}).waitFor();
   assert.equal(await page.getByText('Private team discussion').count(),0);
   assert.equal(await page.locator('[data-conversation-id="'+kai.id+'"]').count(),0);
@@ -96,8 +96,17 @@ test('shipping Gateway handler scopes Chat to the owner and audits explicit read
   await page.locator('#content').getByText('Delivery build',{exact:true}).waitFor();
   const headline = await page.locator('#content').innerText();
   assert.doesNotMatch(headline,/bs-6|th-4|profile-5|Private team discussion|Excluded subject|Audit details/);
-  await page.locator('#nav-chat').click();
+  await page.locator('#nav-messages').click();
   await page.locator('#timeline').getByText('Owner conversation',{exact:true}).waitFor();
   assert.equal(await page.getByText('Private team discussion').count(),0);
+  await page.goto(origin+'/chat');
+  await page.getByRole('heading',{name:'Team communications',exact:true}).waitFor();
+  await page.locator('.feed-body').filter({hasText:'Private team discussion'}).waitFor();
+  await page.locator('.feed-body').filter({hasText:'Owner conversation'}).waitFor();
+  assert.equal(await page.locator('#composer').count(),0);
+  await page.getByRole('heading',{name:'Working together',exact:true}).waitFor();
+  const reads = (await records.list('company-events')).items.filter(event => event.kind === 'admin.communications.read');
+  assert.ok(reads.some(event => event.actor === 'owner'));
+  assert.doesNotMatch(JSON.stringify(reads),/Private team discussion|Owner conversation/);
   assert.deepEqual(errors,[]);
 });

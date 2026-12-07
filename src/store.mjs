@@ -3,6 +3,7 @@ import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { makeSqliteRecords } from './foundation-records.mjs';
+import { generatedIdentity } from './employee-identity.mjs';
 import { employmentWrites, governanceChanged } from './company-governance.mjs';
 import { isValidEmployeeLimit, maxCompanyEmployees } from './headcount.mjs';
 
@@ -63,12 +64,10 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
       memory_id TEXT NOT NULL, source_message_id TEXT NOT NULL REFERENCES turn(id), method TEXT NOT NULL,
       content_hash TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE (agent_id, request_id)
     );
-    INSERT OR IGNORE INTO agent (id, name, handle, role) VALUES ('ceo', 'Mara', 'mara', 'CEO');
     CREATE TABLE IF NOT EXISTS employment (
       agent_id TEXT PRIMARY KEY REFERENCES agent(id), manager_id TEXT REFERENCES agent(id),
       desired_state TEXT NOT NULL DEFAULT 'active', generation INTEGER NOT NULL DEFAULT 1, can_hire INTEGER NOT NULL DEFAULT 0
     );
-    INSERT OR IGNORE INTO employment(agent_id,can_hire) SELECT id, id='ceo' FROM agent;
     CREATE TABLE IF NOT EXISTS employment_action (
       agent_id TEXT NOT NULL REFERENCES agent(id), request_id TEXT NOT NULL, operation TEXT NOT NULL,
       PRIMARY KEY(agent_id,request_id)
@@ -111,6 +110,11 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
 
   // Upgrade existing pilot databases in place before any dispatcher can claim a turn.
   transaction(() => {
+    if (!db.prepare("SELECT 1 FROM agent WHERE id='ceo'").get()) {
+      const {name,handle} = generatedIdentity('chief',randomUUID());
+      db.prepare("INSERT INTO agent(id,name,handle,role) VALUES ('ceo',?,?,'CEO')").run(name,handle);
+    }
+    db.exec("INSERT OR IGNORE INTO employment(agent_id,can_hire) SELECT id, id='ceo' FROM agent");
     const columns = db.prepare('PRAGMA table_info(turn)').all().map(column => column.name);
     if (!columns.includes('attempts'))
       db.exec('ALTER TABLE turn ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');

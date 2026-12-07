@@ -126,7 +126,7 @@ async function projectConversations(project) {
       (c) =>
         rowChoice(c.title, c.members.map(nameOf).join(', '), () => {
           pendingConversation = c;
-          return navigate('chat');
+          return navigate('messages');
         }),
       'No matching groups.',
     ),

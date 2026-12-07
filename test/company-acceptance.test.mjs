@@ -105,7 +105,7 @@ test('founder email triggers native checkout, independent review and merge; comp
     const internal=(await app.api('mail.list')).threads.find(thread=>thread.subject==='Country data handoff');
     const forwarded=(await app.api('mail.get',{threadId:internal.id})).messages.find(m=>m.direction==='internal');
     assert.equal(forwarded.from,engineer.handle+'@company.invalid');
-    assert.equal(forwarded.to,'mara@company.invalid');
+    assert.equal(forwarded.to,'ceo@company.invalid');
     await app.close();
     app=await server(dataDir,7*24*60*60*1000);
     assert.notEqual(app.pid,firstPid);

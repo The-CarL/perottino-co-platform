@@ -87,7 +87,7 @@ test('ambiguous ECS placement reuses identical input; repeated definite failures
     f.flags.loseLaunch=true;
     await f.factory.handler(scheduled);
     const uncertain=f.launches.at(-1);
-    assert.deepEqual(uncertain.tags,[{key:'Name',value:'perottino-co-dev-employee-mara'}]);
+    assert.deepEqual(uncertain.tags,[{key:'Name',value:'perottino-co-dev-employee-'+ceo.handle}]);
     assert.equal(uncertain.propagateTags,'TASK_DEFINITION');
     f.clock.time+=600_000;
     await f.factory.handler(scheduled);
@@ -371,8 +371,8 @@ test('only the owner commissions one fresh chief after retirement without adopti
   assert.equal([first,other].filter(r=>r.ok).length,1);
   const winner=first.ok?req:{...req,requestId:'succession-b'};
   const chief=(first.ok?first:other).employee;
-  assert.match(chief.id,/^e-[a-f0-9]{24}$/);assert.equal(chief.handle,'mara-'+chief.id.slice(2,10));
-  assert.equal(chief.name,'Mara');assert.equal(chief.role,'CEO');assert.equal(chief.isCeo,true);
+  assert.match(chief.id,/^e-[a-f0-9]{24}$/);assert.equal(chief.handle,chief.name.toLowerCase().replace(' ','-')+'-'+chief.id.slice(2,10));
+  assert.match(chief.name,/^[A-Z][a-z]+ [A-Z][a-z]+$/);assert.equal(chief.role,'CEO');assert.equal(chief.isCeo,true);
   assert.equal((await f.store.ensureCEO()).id,chief.id);assert.equal(await f.store.ceoId(),chief.id);
   assert.equal(await f.store.employee('ceo'),null);assert.deepEqual(await get('AGENT#ceo','NOTE#retired'),privateRecord);
   assert.equal(await get('AGENT#'+chief.id,'NOTE#retired'),undefined);

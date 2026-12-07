@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
+import { inCompanyRun } from './company-run.mjs';
 import { traceCarrier } from './telemetry.mjs';
 
 const owner = 'owner';
@@ -55,7 +56,7 @@ async function retry(action) {
   throw error(409, 'The conversation changed concurrently. Retry this operation.');
 }
 
-export function createConversations({ records, employee, now = Date.now }) {
+export function createConversations({ records, employee, getRun, now = Date.now }) {
   async function available(id) {
     if (id === owner) return;
     const person = await employee(id);
@@ -70,7 +71,7 @@ export function createConversations({ records, employee, now = Date.now }) {
   async function conversation(actor, id, admin = false) {
     reference(id, 'c');
     const row = await records.get(catalog, indexKey(id));
-    if (!row || (!admin && !row.members.includes(actor))) throw error(404, 'Conversation not found.');
+    if (!row || (!admin && (!row.members.includes(actor) || (getRun && !inCompanyRun(await getRun(),row.createdAt,row.runId))))) throw error(404, 'Conversation not found.');
     return row;
   }
   async function message(conv, id) {
@@ -93,30 +94,35 @@ export function createConversations({ records, employee, now = Date.now }) {
     if (members.length < 2) throw error(400, 'A conversation needs another participant.');
     const title = group ? string(input.title, 160, 'group title') : '';
     const id = group ? 'c-' + hash('group', actor, string(input.requestId, 160, 'request ID')).slice(0, 40) : dmId(members);
+    const run = getRun && await getRun();
+    if (getRun && !run) throw error(409,'A company run is required to start a conversation.');
     return retry(async () => {
       const prior = await records.get(catalog, indexKey(id));
       if (prior) {
+        if (getRun && !inCompanyRun(run,prior.createdAt,prior.runId)) throw error(404,'Conversation not found in this company run.');
         if (prior.title !== title || JSON.stringify(prior.members) !== JSON.stringify(members)) throw error(409, 'Request ID already used.');
         return { conversation: publicConversation(prior) };
       }
       await Promise.all(members.map(available));
-      const row = { id, type, members, title, createdBy: actor, createdAt: new Date(now()).toISOString() };
+      const row = { id, type, members, title, createdBy: actor, createdAt: new Date(now()).toISOString(), ...(run && {runId:run.id}) };
       // Index small sets of participants together to keep an all-company group within
       // a single DynamoDB transaction. Only exact members pass the read filter.
       const indexes = [...new Set(members.map(bucket))].map(pk => insert(pk, indexKey(id), row));
       if (await records.transact([insert(catalog, indexKey(id), { ...row, lastSeq: 0 }), ...indexes,
-        ...eventRows('conversation.created', { actor, conversationId: id }, 'conversation-' + id)])) return { conversation: row };
+        ...eventRows('conversation.created', { actor, conversationId: id }, 'conversation-' + id)])) return { conversation: publicConversation(row) };
     });
   }
   async function listConversations(actor, input, admin) {
     let after = cursor(input.after, /^C#c-[a-f0-9]{40}$/);
     const limit = pageSize(input.limit), conversations = [];
+    const run = getRun && await getRun();
+    const current = row => !getRun || inCompanyRun(run,row.createdAt,row.runId);
     if (admin) {
       const member = input.employeeId === undefined ? null : participant(input.employeeId);
       if (input.employeeOnly !== undefined && typeof input.employeeOnly !== 'boolean') throw error(400, 'Invalid employee chat filter.');
       await auditRead(actor, 'admin.conversations.read', member ? {employeeId:member} : {});
       const page = await records.list(member ? bucket(member) : catalog, {prefix:'C#',after,limit});
-      const matching = page.items.filter(row => (!member || row.members.includes(member)) &&
+      const matching = page.items.filter(row => current(row) && (!member || row.members.includes(member)) &&
         (!input.employeeOnly || !row.members.includes(owner)));
       return {conversations:matching.map(publicConversation), ...(page.next && {next:page.next})};
     }
@@ -124,7 +130,7 @@ export function createConversations({ records, employee, now = Date.now }) {
     for (;;) {
       const page = await records.list(bucket(actor), { prefix: 'C#', after, limit: Math.min(100, limit + 1) });
       for (const row of page.items) {
-        if (!row.members.includes(actor)) continue;
+        if (!row.members.includes(actor) || !current(row)) continue;
         if (conversations.length === limit) return { conversations, next: indexKey(conversations.at(-1).id) };
         conversations.push(publicConversation(row));
       }
@@ -334,5 +340,13 @@ export function createConversations({ records, employee, now = Date.now }) {
       default: throw error(404, 'Unknown conversation operation.');
     }
   }
-  return { execute };
+  async function inspectMessage(event,run,lookup) {
+    const thread = await lookup(event.conversationId,()=>conversation(owner,event.conversationId,true));
+    if (!inCompanyRun(run,thread.createdAt,thread.runId)) return null;
+    const msg = await message(thread,event.messageId);
+    if (!inCompanyRun(run,msg.createdAt)) return null;
+    return {channel:'chat',id:msg.id,at:event.at,text:msg.text,senderId:msg.senderId,
+      members:thread.members,conversationId:thread.id,conversationType:thread.type,title:thread.title};
+  }
+  return { execute, inspectMessage };
 }

@@ -29,7 +29,7 @@ RUN --mount=type=secret,id=build_ca,mode=0444 \
 ENV PEROTTINO_WORKSPACE=/work
 WORKDIR /app
 COPY package.json ./
-COPY src/telemetry.mjs src/company-worker.mjs src/company-capabilities.mjs src/payment-request-input.mjs src/project-source.mjs src/company-decisions.mjs src/company-governance.mjs src/company-work.mjs src/company-notifications.mjs src/company-events.mjs src/foundation-records.mjs src/resident.mjs src/employee-store.mjs src/headcount.mjs src/cloud-store.mjs src/agent.mjs src/agentcore-browser.mjs src/browser.mjs src/renderer.mjs src/private-socket.mjs src/executive.mjs ./src/
+COPY src/telemetry.mjs src/company-worker.mjs src/company-capabilities.mjs src/payment-request-input.mjs src/project-source.mjs src/company-decisions.mjs src/company-governance.mjs src/company-work.mjs src/company-run.mjs src/company-run.mjs src/company-notifications.mjs src/company-events.mjs src/foundation-records.mjs src/resident.mjs src/employee-store.mjs src/employee-identity.mjs src/headcount.mjs src/cloud-store.mjs src/agent.mjs src/agentcore-browser.mjs src/browser.mjs src/renderer.mjs src/private-socket.mjs src/executive.mjs ./src/
 RUN --mount=type=bind,from=dependencies,source=/build/node_modules,target=/app/node_modules \
     chmod -R a+rX,go-w src package.json \
     && node node_modules/@openai/codex/bin/codex.js --version \

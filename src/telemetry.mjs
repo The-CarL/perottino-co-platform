@@ -16,7 +16,7 @@ const operations = new Set([
 const knownValues = new Set([
   'commented','merged','passed','sent','delivered','bounced','complained','received','ignored','uncertain',
   'invalid_request','invalid_source','invalid_public_files','invalid_module','build_failed','missing_tests','test_failed','time_limit','invalid_result',
-  'mail_filtered','invalid_sender','unknown_recipient','setup_notice',
+  'mail_filtered','invalid_sender','unknown_recipient','setup_notice','company_inactive','stale_receipt',
   'review_required','reviewer_unconfigured','branch_blocked','sender_unready','sender_unavailable','provider_rejected','stale_attempt',
   'message', 'goal', 'task', 'review', 'blocker', 'owner', 'employee', 'system', 'ceo', 'factory', 'chat', 'inbox',
   'hire', 'fire', 'pause', 'resume', 'plan', 'create_goal', 'create_task', 'submit', 'progress', 'browse',
@@ -37,7 +37,7 @@ const commandNames = new Set([
   'inbox.claim', 'inbox.complete', 'inbox.release', 'goal.list', 'goal.get', 'goal.create', 'goal.close',
   'task.list', 'task.get', 'task.create', 'task.claim', 'task.progress', 'task.submit', 'task.review',
   'task.block', 'task.wait', 'task.resume', 'journal.get', 'journal.stage', 'journal.confirm', 'journal.fail',
-  'admin.conversations', 'admin.messages', 'admin.events', 'admin.goals', 'admin.tasks',
+  'admin.communications', 'admin.conversations', 'admin.messages', 'admin.events', 'admin.goals', 'admin.tasks',
   'directory.list', 'directory.get', 'directory.team', 'employee.hire', 'employee.pause', 'employee.resume', 'employee.fire',
   'files.list','files.read','files.write','files.versions','files.part','files.commit','soul.get',
   'settings.effective','settings.get','settings.history','settings.update','settings.restore',

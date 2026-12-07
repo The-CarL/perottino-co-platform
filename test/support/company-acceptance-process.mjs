@@ -101,7 +101,7 @@ async function decide(ctx) {
       const projectId = steps[0].result.project.id;
       if (steps.length === 1) return action('files.write',{path:handoffPath,text:JSON.stringify({projectId,source:'ISO 3166-1: CA, US'}),expectedVersion:0});
       if (steps.length === 2) return action('knowledge.save',{projectId,text:note});
-      if (steps.length === 3) return action('mail.send',{to:'mara@'+domain,subject:'Country data handoff',text:'The source registry and ISO code decision are recorded.'});
+      if (steps.length === 3) return action('mail.send',{to:'ceo@'+domain,subject:'Country data handoff',text:'The source registry and ISO code decision are recorded.'});
       return action('task.progress',{note:JSON.stringify({projectId,baseSha:null})});
     }
     if (!steps.length) return action('files.read',{path:handoffPath});
@@ -161,7 +161,7 @@ process.on('message',async msg=>{
     const {number,reference,text} = msg;
     const headers = ['From: '+founder,'To: ceo@'+domain,'Subject: Country code app','Message-ID: <brief-'+number+'@example.invalid>'];
     if (reference) headers.push('In-Reply-To: '+reference,'References: <brief-1@example.invalid> '+reference);
-    const item = {notificationType:'Received',mail:{messageId:'receipt-'+number,source:founder},
+    const item = {notificationType:'Received',mail:{timestamp:new Date().toISOString(),messageId:'receipt-'+number,source:founder},
       receipt:{recipients:['owner-'+token+'@'+domain],...Object.fromEntries(['dkim','dmarc','spf','spam','virus'].map(k=>[k+'Verdict',{status:'PASS'}]))},
       content:Buffer.from([...headers,'Content-Type: text/plain; charset=utf-8','',text].join('\r\n')).toString('base64')};
     const received=await receive({Records:[{EventSource:'aws:sns',Sns:{TopicArn:topicArn,Message:JSON.stringify(item)}}]});

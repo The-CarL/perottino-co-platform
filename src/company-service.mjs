@@ -1,6 +1,8 @@
+import { companyCommunications } from './company-communications.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createConversations } from './conversations.mjs';
 import { createWork } from './company-work.mjs';
+import { currentCompanyRun, inCompanyRun } from './company-run.mjs';
 import { makeCompanyJournal } from './company-journal.mjs';
 import { deliverNextGoalNotice } from './company-notifications.mjs';
 import { eventRows } from './company-events.mjs';
@@ -37,11 +39,11 @@ function profile(row) {
     runtimeStatus: row.runtimeStatus ?? (desiredState === 'active' ? activeStatus : desiredState) };
 }
 
-export function createCompanyService({ records, store, control, heartbeat, adapters = {} }) {
+export function createCompanyService({ records, store, control, heartbeat, adapters = {}, getRun = () => currentCompanyRun(store) }) {
   const employee = id => store.employee(id);
   const ceoId = () => store.ceoId ? store.ceoId() : 'ceo';
   const costs = createCompanyCosts({ records, employee, report:adapters.costReport });
-  const conversations = createConversations({ records, employee });
+  const conversations = createConversations({ records, employee, getRun });
   async function canReadSource(actor, source) {
     try { await conversations.execute(actor,'messages.get',source); return true; }
     catch (error) { if ([403,404].includes(error.status)) return false; throw error; }
@@ -49,9 +51,10 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
   const governance = createGovernance({records,store});
   const files = adapters.blobs && createCompanyFiles({records,blobs:adapters.blobs,employee});
   const settings = createSettings({records,employee,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
-  const mail = createCompanyMail({records,store,...adapters.mail,transport:adapters.mailTransport?.(records)});
-  const work = createWork({ records, employee, ceoId, canReadSource, canUseMailSource:mail.canUseSource });
-  const projects = createProjects({records,store,work,git:adapters.git,nativeAuthoring:adapters.nativeAuthoring});
+  const mail = createCompanyMail({records,store,getRun,...adapters.mail,transport:adapters.mailTransport?.(records)});
+  const work = createWork({ records, employee, ceoId, getRun,
+    listEmployees:() => store.listEmployees ? store.listEmployees() : store.directory(), canReadSource, canUseMailSource:mail.canUseSource });
+  const projects = createProjects({records,store,work,getRun,git:adapters.git,nativeAuthoring:adapters.nativeAuthoring});
   const payments=createPayments({records,projects,slots:adapters.paymentSlots});
   const knowledge = createKnowledge({records,employee,files,conversations,projects});
   const browser = adapters.browser?.({records,employee,ceoId,files});
@@ -78,8 +81,21 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
     return { agents };
   }
   async function activity(input) {
-    const page = await records.list('work-events', paging(input));
-    return { events: page.items.map(value), ...(page.next && { next: page.next }) };
+    const opts = paging(input);
+    const run = await getRun();
+    if (!run) return {events:[]};
+    const page = await records.list('work-events',opts);
+    // Event keys are newest first. Crossing the appointment ends this run's feed.
+    const recent = page.items.filter(row => inCompanyRun(run,row.at));
+    // A pre-upgrade event can be newer than its historical goal. Resolve each
+    // legacy goal once per page so a later touch does not revive the old work.
+    const oldGoalIds = [...new Set(recent.filter(row => run.startedAt && !row.runId && row.goalId).map(row => row.goalId))];
+    const currentGoals = new Set(await Promise.all(oldGoalIds.map(async id => {
+      const goal = await records.get('work:goals',id);
+      return goal && inCompanyRun(run,goal.createdAt,goal.runId) ? id : null;
+    })));
+    const events = recent.filter(row => row.runId ? row.runId === run.id : !run.startedAt || !row.goalId || currentGoals.has(row.goalId));
+    return {events:events.map(value), ...(recent.length === page.items.length && page.next && {next:page.next})};
   }
   async function memory(actor, op, input) {
     const { conversation } = await conversations.execute(actor, 'conversations.get', { conversationId: input.conversationId });
@@ -142,6 +158,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
       return { ...roster, goals:goals.goals, tasks:tasks.tasks, events:feed.events,
         more: { goals: Boolean(goals.next), tasks: Boolean(tasks.next), events: Boolean(feed.next) } };
     }
+    if (op === 'admin.communications') return companyCommunications({actor,input,records,getRun,conversations,mail});
     if (op === 'admin.activity') {
       requireOwner(actor);
       const opts = paging(input);

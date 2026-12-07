@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { traceCarrier } from './telemetry.mjs';
 
-const fields = ['actor','threadId','browserSessionId','browserProfileId','resourceId','managerId','proposalId','reservationId','purpose','amountKind','amountCents', 'projectId', 'commitSha', 'mergeSha', 'prNumber', 'jobId', 'buildId', 'grantId', 'fundingGrantId', 'policyVersion', 'conversationId', 'messageId', 'goalId', 'taskId', 'employeeId', 'assigneeId', 'reviewerId', 'accountableId', 'status', 'reasonCode'];
+const fields = ['runId','actor','threadId','browserSessionId','browserProfileId','resourceId','managerId','proposalId','reservationId','purpose','amountKind','amountCents', 'projectId', 'commitSha', 'mergeSha', 'prNumber', 'jobId', 'buildId', 'grantId', 'fundingGrantId', 'policyVersion', 'conversationId', 'messageId', 'goalId', 'taskId', 'employeeId', 'assigneeId', 'reviewerId', 'accountableId', 'status', 'reasonCode'];
 
 // This allowlist is the public audit schema. Business content belongs in its
 // access-controlled record, never inside a company activity row.

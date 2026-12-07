@@ -51,7 +51,12 @@ test('DynamoDB Local executes durable, fenced, ordered company transactions', { 
     await waitUntilTableExists({ client: raw, maxWaitTime: 20, minDelay: 1, maxDelay: 2 }, { TableName: name });
     await t.test('bootstrap and HTTP request ids survive concurrent cold starts', async () => {
       const lists = await Promise.all([store.directory(), another.directory()]);
-      for (const list of lists) assert.deepEqual(list, [{ id: 'ceo', name: 'Mara', role: 'CEO', handle: 'mara' }]);
+      assert.deepEqual(lists[0],lists[1]);
+      assert.equal(lists[0].length,1);
+      const [chief]=lists[0];
+      assert.equal(chief.id,'ceo');
+      assert.equal(chief.role,'CEO');
+      assert.match(chief.handle,/^[a-z]+-[a-z]+$/);
       const equal = await Promise.all([store.enqueue('ceo', 'first', 'send-first'), another.enqueue('ceo', 'first', 'send-first')]);
       assert.equal(equal[0].turnId, equal[1].turnId);
       assert.equal((await another.enqueue('ceo', 'different', 'send-first')).conflict, true);

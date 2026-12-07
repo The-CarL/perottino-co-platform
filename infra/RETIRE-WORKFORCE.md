@@ -25,4 +25,8 @@ After a completed retirement, the owner can appoint a new CEO using the existing
 
 The successor has a new employee ID and a new personal handle. Company email addressed to the CEO role resolves to the current officeholder. The former CEO’s private conversations, inbox, personal memory, incomplete assignments and employee-specific permissions stay associated with the former employee ID. Shared corporate files and projects remain available under their ordinary permissions. When retiring a later workforce, the retirement tool archives the preceding appointment and records the new retirement.
 
+The commissioned CEO's immutable identity selects the current run. The owner dashboard, Goals, Tasks, Activity and default Projects view open on this run. A replacement worker, pause/resume or platform update continues the same run. Freshly commissioned runs use dedicated work and project indexes. On an existing installation, a successor's original profile creation time identifies legacy records from its run. A legacy goal's original creation time controls its events even if a prior release touched it later. The original bootstrap CEO keeps all of its pre-upgrade work until retirement.
+
+Explicitly attaching a shared project to a goal in the current run brings it back into the Projects list. The owner audit log retains historical access records. A full assessment data purge is a separate operation from retiring the workforce.
+
 To create a separate company with separate corporate history, deploy a new stack with its own state table and file space. A mail-domain transfer is needed only if that company will use this company’s addresses.

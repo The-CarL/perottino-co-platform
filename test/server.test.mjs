@@ -73,7 +73,7 @@ async function until(operation) {
 const messagesPath = '/api/agents/ceo/messages';
 const memoryPath = '/api/agents/ceo/memory';
 
-test('console protects private routes and serves Mara from the directory', async t => {
+test('console protects private routes and serves the appointed CEO from the directory', async t => {
   const app = await open(await directory(t), async () => 'OK');
   try {
     assert.equal((await app.get('/healthz', {})).status, 200);
@@ -82,9 +82,11 @@ test('console protects private routes and serves Mara from the directory', async
     assert.equal((await app.get('/')).status, 200);
     assert.equal((await app.get('/.local/owner.json')).status, 404);
     assert.equal((await app.get('/api/agents/missing/messages')).status, 404);
-    assert.deepEqual(await (await app.get('/api/directory')).json(), {
-      agents: [{ id: 'ceo', name: 'Mara', handle: 'mara', role: 'CEO' }], mode: process.env.PEROTTINO_AGENT_MODE || 'local'
-    });
+    const {agents,mode} = await (await app.get('/api/directory')).json();
+    assert.equal(mode,process.env.PEROTTINO_AGENT_MODE || 'local');
+    assert.equal(agents.length,1);
+    assert.match(agents[0].name,/^[A-Z][a-z]+ [A-Z][a-z]+$/);
+    assert.deepEqual(agents[0],{id:'ceo',role:'CEO',name:agents[0].name,handle:agents[0].name.toLowerCase().replace(' ','-')});
     assert.equal((await app.post('empty', '  ')).status, 400);
   } finally { await app.close(); }
 });

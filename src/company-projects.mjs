@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
 import { createWork } from './company-work.mjs';
+import { currentCompanyRun, inCompanyRun } from './company-run.mjs';
 import { createProjectReviews } from './company-project-reviews.mjs';
 import { branchFor, fault, insist, pathFor, projectFormat, shaFormat, sourceFiles, stableId, taskBranch } from './project-source.mjs';
 
 const projects='projects:catalog';
 const jobs='projects:jobs';
 const byGoal=id=>'projects:goal:'+id;
+const byRun=id=>'projects:run:'+id;
 const handoffs=id=>'projects:history:'+id;
 const snapshots=id=>'projects:snapshots:'+id;
 const fieldValues=({pk,sk,version,...value})=>value;
@@ -27,7 +29,7 @@ const mutation=(pk,sk,expect,value)=>({pk,sk,expect,value});
 const next=page=>page.next?{next:page.next}:{};
 
 export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()=>store.ceoId ? store.ceoId() : 'ceo',
-  work=createWork({records,employee:id=>store.employee(id),ceoId}),now=Date.now}) {
+  getRun=()=>currentCompanyRun(store),work=createWork({records,employee:id=>store.employee(id),ceoId,getRun}),now=Date.now}) {
   async function leadsCompany(actor) {
     return actor==='owner' || actor===await ceoId();
   }
@@ -62,7 +64,16 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
     const req=request(input);
     const name=typeof input.name==='string'?input.name.trim():'';
     insist(typeof name==='string' && name.length>0 && name.length<=100,400,'Supply a project name.');
-    const id=stableId('p',actor,req);
+    const legacyId=stableId('p',actor,req);
+    const id=g.runId && g.runId!=='ceo' ? stableId('p',g.runId,actor,req) : legacyId;
+    // A pre-upgrade retry resolves to the original project in this same goal.
+    if (id!==legacyId) {
+      const prior=await records.get(projects,legacyId);
+      if(prior?.goalId===g.id) {
+        insist(prior.name===name,409,'Project request already used.');
+        return {project:fieldValues(prior)};
+      }
+    }
     const existing=await records.get(projects,id);
     if (existing) {
       insist(existing.goalId===g.id && existing.name===name,409,'Project request already used.');
@@ -74,10 +85,11 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
       insist(task.goalId===g.id,403,'Project is outside this task.');
     }
     insist(git?.repo,503,'Projects Git worker is not configured.');
-    const value={id,name,goalId:g.id,goalIds:[g.id],ownerId:g.accountableId,createdBy:actor,createdAt:new Date(now()).toISOString(),
+    const value={id,name,...(g.runId && {runId:g.runId}),goalId:g.id,goalIds:[g.id],ownerId:g.accountableId,createdBy:actor,createdAt:new Date(now()).toISOString(),
       repo:git.repo,path:pathFor(id),latestSha:null,latestTaskId:null,latestHandoff:null};
     const done=await records.transact([
       mutation(projects,id,null,value),mutation(byGoal(g.id),id,null,{id}),
+      ...(g.runId ? [mutation(byRun(g.runId),id,null,{id})] : []),
       ...eventRows('project.created',{actor,projectId:id,goalId:g.id},id),
     ]);
     if (!done) {
@@ -94,8 +106,9 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
     const req=request(input);
     if (p.goalIds.includes(g.id)) return {project:fieldValues(p)};
     insist(g.status==='active' && p.goalIds.length<64,409,'Cannot attach this goal.');
-    const value={...fieldValues(p),goalIds:[...p.goalIds,g.id]};
-    const ok=await records.transact([mutation(projects,p.id,p.version,value),mutation(byGoal(g.id),p.id,null,{id:p.id}),
+    const value={...fieldValues(p),...(g.runId && {runId:g.runId}),goalIds:[...p.goalIds,g.id]};
+    const link=g.runId && !await records.get(byRun(g.runId),p.id) ? [mutation(byRun(g.runId),p.id,null,{id:p.id})] : [];
+    const ok=await records.transact([mutation(projects,p.id,p.version,value),mutation(byGoal(g.id),p.id,null,{id:p.id}),...link,
       ...eventRows('project.attached',{actor,projectId:p.id,goalId:g.id},stableId('a',p.id,g.id,req))]);
     if (!ok) {
       const winner=await project(actor,p.id);
@@ -112,8 +125,11 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
       return {projects:loaded.filter(Boolean).map(fieldValues),...next(page)};
     }
     insist(await leadsCompany(actor),403,'Select a goal to list its projects.');
-    const page=await records.list(projects,paging(input));
-    return {projects:page.items.map(fieldValues),...next(page)};
+    const run=await getRun();
+    if (!run) return {projects:[]};
+    const page=await records.list(run.indexedWork ? byRun(run.id) : projects,paging(input));
+    const rows=run.indexedWork ? await Promise.all(page.items.map(row=>records.get(projects,row.id))) : page.items;
+    return {projects:rows.filter(row=>inCompanyRun(run,row.createdAt,row.runId)).map(fieldValues),...next(page)};
   }
   function receipt(job,result) {
     insist(result && result.repo===git.repo && result.path===pathFor(job.projectId) && result.branch===branchFor(job) &&

@@ -15,17 +15,14 @@ async function mailPage(token, inspect = false) {
     toolbar = inspectionControls('email');
   } else {
     const employees = optionSelect('employeeId',
-      [['', 'Select an employee'], ...roster.map(a => [a.id, a.name + ' · ' + a.role])], selected, false);
+      [['', 'All employee mail'], ...roster.map(a => [a.id, a.name + ' · ' + a.role])], selected, false);
     employees.onchange = () => { location.hash = routeTo('mail', employees.value ? {employeeId:employees.value} : {}); };
     toolbar = el('div', {class:'resource-toolbar'}, field('Mailbox', employees),
-      el('a', {href:routeTo('admin',{view:'email'})}, 'Inspect all employee mail'));
+      el('a', {href:routeTo('admin',{view:'email'})}, 'Inspect email threads'));
     if (roster.some(a => a.desiredState === 'active')) {
       actions.append(btn('Compose email', () => composeEmail(selected), {class:'primary'}));
     }
-    if (!selected) {
-      content.replaceChildren(toolbar, empty('Select an employee mailbox to read or reply to its email.'));
-      return;
-    }
+    if (!selected) return communicationFeed(token, 'email', toolbar);
   }
   const rows = el('ul', { class: 'resource-list' }),
     list = el('div', {}, rows),

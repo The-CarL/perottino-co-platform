@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
+import { inCompanyRun } from './company-run.mjs';
 import { isChiefExecutive } from './executive.mjs';
 
 export const mailHash = (...values) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
@@ -68,7 +69,7 @@ export async function mailRetry(fn) {
   throw failMail(503,'Mail changed concurrently. Retry the same request.');
 }
 
-export function createCompanyMail({records,store,domain='company.invalid',externalEnabled=false,transport,now=Date.now}) {
+export function createCompanyMail({records,store,getRun,domain='company.invalid',externalEnabled=false,transport,now=Date.now}) {
   if(!domainPattern.test(domain)) throw new TypeError('Invalid company mail domain.');
   const outbound=transport?.localCapture ? 'capture' : externalEnabled ? 'ses' : 'disabled';
   const people=()=>store.listEmployees ? store.listEmployees() : store.directory();
@@ -107,7 +108,10 @@ export function createCompanyMail({records,store,domain='company.invalid',extern
       // Sequence is monotonic even if several messages arrive in the same millisecond.
       const updated=Math.max(when,(current?.updatedMs??0)+1);
       const index=padded(9999999999999-updated)+'#'+threadId;
-      const thread={id:threadId,members,contact,subject:current?.subject??subject,seq,index,updatedMs:updated,
+      const run=!current && getRun ? await getRun() : undefined;
+      if (!current && getRun && !run) throw failMail(409,'A company run is required to start an email thread.');
+      const runId=current ? current.runId : run?.id ?? args.runId;
+      const thread={id:threadId,members,contact,...(runId && {runId}),subject:current?.subject??subject,seq,index,updatedMs:updated,
         createdAt:current?.createdAt??at,updatedAt:new Date(updated).toISOString()};
       const status=direction==='outbound'?'queued':direction==='inbound'?'received':'delivered';
       const msg={id,threadId,requestHash,seq,from,to,sender:sender??null,recipient:recipient??null,subject,text,direction,status,createdAt:at,
@@ -143,7 +147,8 @@ export function createCompanyMail({records,store,domain='company.invalid',extern
     const employee=await store.employee(input.employeeId);
     const from=mailAddress(input.from),to=mailAddress(input.to);
     if(!employee || employee.desiredState==='fired') throw failMail(410,'Recipient is unavailable.');
-    if(mailRoute(to,domain,await people())?.id!==employee.id) {
+    const roster=await people();
+    if(mailRoute(to,domain,roster)?.id!==employee.id) {
       const frozen=await records.get('mail-routing',input.providerId);
       if(!frozen?.routes.some(r=>r.employeeId===employee.id && r.to===to))
         throw failMail(410,'Recipient is unavailable.');
@@ -152,7 +157,10 @@ export function createCompanyMail({records,store,domain='company.invalid',extern
     const linked=await matchedThread(from,employee.id,refs);
     const id=mailHash('received',employee.id,input.providerId);
     const text=requireText(input.text,16000),subject=requireText(input.subject||'(no subject)',250,true);
-    return append({id,actor:input.trustedOwner===true?'owner':'external',requestHash:mailHash(input.providerId,employee.id,from,subject,text),...linked,from,to,subject,text,members:[employee.id],
+    // Ingress already has the routing directory and can attribute the message
+    // without granting the mail Lambda access to the factory control partition.
+    const chief=roster.find(person=>person.desiredState!=='fired' && isChiefExecutive(person));
+    return append({id,runId:chief?.id,actor:input.trustedOwner===true?'owner':'external',requestHash:mailHash(input.providerId,employee.id,from,subject,text),...linked,from,to,subject,text,members:[employee.id],
       recipient:employee.id,direction:'inbound',contact:from,rfcMessageId:rfcId(input.rfcMessageId),inReplyTo:refs.at(-1),references:refs,
       trustedOwner:input.trustedOwner===true,allowThreading:input.allowThreading!==false,canReply:input.canReply!==false,notify:input.notify!==false});
   }
@@ -255,7 +263,16 @@ export function createCompanyMail({records,store,domain='company.invalid',extern
     if(!await records.transact(eventRows(kind,{actor:'owner',...ids},randomUUID())))
       throw failMail(503,'Could not record administrative mail access.');
   }
-  return {receive,routesForReceipt,canUseSource,async execute(actor,op,input={}) {
+  async function inspectMessage(event,run,lookup) {
+    const thread=await lookup(event.threadId,()=>threadFor('owner',event.threadId));
+    if (!inCompanyRun(run,thread.createdAt,thread.runId)) return null;
+    const msg=await records.get('mail-messages',event.messageId);
+    if (!msg || msg.threadId!==thread.id) throw failMail(404,'Mail message not found.');
+    if (!inCompanyRun(run,msg.createdAt)) return null;
+    return {channel:'email',id:msg.id,at:event.at,text:msg.text,senderId:msg.sender,members:thread.members,
+      threadId:thread.id,subject:msg.subject,from:msg.from,to:msg.to,direction:msg.direction,status:msg.status};
+  }
+  return {receive,routesForReceipt,canUseSource,inspectMessage,async execute(actor,op,input={}) {
     if(op==='mail.list') {
       const employeeId=actor==='owner'?(input.employeeId??'owner'):actor;
       if(actor!=='owner'&&input.employeeId!==undefined&&input.employeeId!==actor) throw failMail(403,'Private employee mailbox.');
@@ -269,7 +286,8 @@ export function createCompanyMail({records,store,domain='company.invalid',extern
       if(actor==='owner' && employeeId!=='owner' && !input.after && !page.items.length && !await store.employee(employeeId))
         throw failMail(404,'Employee mailbox not found.');
       const threads=await Promise.all(page.items.map(i=>threadFor(actor,i.threadId)));
-      return {domain,outbound,threads:threads.filter(t=>!input.internalOnly||!t.contact).map(publicThread),
+      const run=getRun && await getRun();
+      return {domain,outbound,threads:threads.filter(t=>(!getRun||inCompanyRun(run,t.createdAt,t.runId)) && (!input.internalOnly||!t.contact)).map(publicThread),
         ...(page.next&&{next:page.next})};
     }
     if(op==='mail.get') {

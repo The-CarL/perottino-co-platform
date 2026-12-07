@@ -8,13 +8,14 @@ const sections = {
   goals: 'Goals',
   tasks: 'Tasks',
   activity: 'Activity',
-  chat: 'Chat',
+  chat: 'Team communications',
+  messages: 'My chats',
   directory: 'Org chart & directory',
-  admin: 'Team communications',
+  admin: 'Inspect threads',
   files: 'Files',
   settings: 'Settings',
   projects: 'Projects',
-  mail: 'Email',
+  mail: 'Mailboxes',
   browsers: 'Browsers',
 };
 let page = '',
@@ -229,12 +230,13 @@ async function render() {
     const overview = await api(currentPage === 'dashboard' ? 'company.overview' : 'directory');
     if (token !== revision) return;
     roster = overview.agents || [];
-    if (!['chat', 'admin'].includes(currentPage)) actions.append(btn('Refresh', render));
+    if (!['messages', 'admin'].includes(currentPage)) actions.append(btn('Refresh', render));
     if (currentPage === 'dashboard') dashboard(overview);
     if (currentPage === 'goals' || currentPage === 'tasks') await workPage(currentPage, token);
     if (currentPage === 'activity') await activityPage(token);
     if (currentPage === 'directory') directoryPage();
     const extraPages = {
+      chat: communicationsPage,
       files: filesPage,
       settings: settingsPage,
       projects: projectsPage,
@@ -242,7 +244,7 @@ async function render() {
       browsers: browsersPage,
     };
     if (Object.hasOwn(extraPages, currentPage)) await extraPages[currentPage](token);
-    if (currentPage === 'chat' || currentPage === 'admin') await chatPage(currentPage === 'admin', token);
+    if (currentPage === 'messages' || currentPage === 'admin') await chatPage(currentPage === 'admin', token);
   } catch (error) {
     if (token === revision) {
       content.replaceChildren(empty('The workspace could not be loaded.'), btn('Retry', render));
@@ -268,6 +270,16 @@ function workRow(kind, row) {
     }),
   );
 }
+function taskFollowUp(task) {
+  if (task.status === 'submitted') return 'Review requested from ' + summaryName(task.reviewerId || 'owner');
+  if (task.status === 'blocked') return 'Blocked · ' + summaryName(task.blockedManagerId || person(task.assigneeId)?.managerId || 'owner') + ' can intervene';
+  if (task.status === 'waiting') {
+    if (task.waitForTaskId && task.wakeAt) return 'Wakes on task completion or ' + date(new Date(task.wakeAt).toISOString());
+    if (task.wakeAt) return 'Checks again ' + date(new Date(task.wakeAt).toISOString());
+    return 'No follow-up scheduled';
+  }
+}
+
 function workList(kind, items, emptyText, compact = false) {
   if (!items.length) return empty(emptyText);
   const rows = el('ul', { class: compact ? 'rows work-summary' : 'rows' });
@@ -288,6 +300,12 @@ function workList(kind, items, emptyText, compact = false) {
               (row.taskCount === 1 ? ' task' : ' tasks'),
       ),
     );
+    const nextAction = task && taskFollowUp(row);
+    if (nextAction) {
+      li.firstElementChild.append(el('small', {class:'task-follow-up'}, nextAction));
+      if (row.progress && ['waiting','blocked'].includes(row.status))
+        li.firstElementChild.append(el('span', {class:'task-reason'}, row.progress));
+    }
     rows.append(li);
   }
   return rows;
@@ -401,8 +419,10 @@ function dashboard(data) {
   const attentionOrder = ['blocked', 'submitted', 'waiting'];
   const recentFirst = (a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
   const attention = tasks
-    .filter((t) => attentionOrder.includes(t.status))
+    .filter((t) => t.status === 'blocked' || (t.status === 'submitted' && t.reviewerId === 'owner') || (t.status === 'waiting' && !t.wakeAt))
     .sort((a, b) => attentionOrder.indexOf(a.status) - attentionOrder.indexOf(b.status) || recentFirst(a, b));
+  const teamFollowUp = tasks.filter(t => (t.status === 'submitted' && t.reviewerId !== 'owner') ||
+    (t.status === 'waiting' && t.wakeAt)).sort(recentFirst);
   const activeGoals = goals.filter((goal) => goal.status === 'active').sort(recentFirst);
   actions.append(btn('Create goal', goalForm, { class: 'primary' }));
   const stats = el('div', { class: 'stats' });
@@ -441,6 +461,7 @@ function dashboard(data) {
           ),
           link('tasks', 'View tasks'),
         ),
+        teamFollowUp.length ? panel('Team follow-up', workList('tasks',teamFollowUp.slice(0,5),'',true),link('tasks','View tasks')) : null,
         panel(
           'Active goals',
           workList(
@@ -835,7 +856,7 @@ let pendingConversation;
 async function openDM(peerId) {
   const { conversation } = await api('conversations.dm', { peerId });
   pendingConversation = conversation;
-  await navigate('chat');
+  await navigate('messages');
 }
 function groupForm(title = '') {
   const options = activeEmployees().map((a) => [a.id, a.name + ' · ' + a.role]);
@@ -848,7 +869,7 @@ function groupForm(title = '') {
       if (!members.length) throw new Error('Choose at least one employee.');
       const result = await change('conversations.group', { title: data.get('title'), members });
       pendingConversation = result.conversation;
-      await navigate('chat');
+      await navigate('messages');
     },
   );
 }
