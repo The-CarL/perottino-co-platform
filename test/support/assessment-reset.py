@@ -25,6 +25,11 @@ class Fake(Assessment):
         self.functions=["web","sender"]
         self.binding={"hosted":self.stack,"functions":self.functions}
         self.limits={"web":None,"sender":2}
+        self.clock={"name":"outbox","arn":"arn:aws:events:us-east-1:123456789012:rule/outbox","bus":"default",
+                    "targetId":"mail-outbox","targetArn":"arn:aws:lambda:us-east-1:123456789012:function:sender"}
+        self.rule={"Name":"outbox","Arn":self.clock["arn"],"EventBusName":"default","State":"ENABLED","ScheduleExpression":"rate(1 minute)"}
+        self.clock_targets=[{"Id":"mail-outbox","Arn":self.clock["targetArn"],"Input":'{"operation": "dispatch"}'}]
+        self.mutations=[]
         self.items={"tableRows":[["DIRECTORY","AGENT#ceo","digest-1"],["V2#mail-messages","item","digest-2"]],"versions":[["a","1","Versions"]],"uploads":[]}
         self.state={}
         self.marker=None
@@ -40,9 +45,19 @@ class Fake(Assessment):
     def queue_size(self):return {"count":0}
     def concurrency(self,n):return self.limits[n]
     def aws(self,*a):
-        service,op=a[:2];assert service=="lambda"
+        service,op=a[:2]
+        if service=="events":
+            assert a[3]=="outbox" and a[4:]==("--event-bus-name","default")
+            if op=="describe-rule":return dict(self.rule)
+            if op=="list-targets-by-rule":return {"Targets":self.clock_targets}
+            assert op in ("enable-rule","disable-rule")
+            self.mutations.append((op,"outbox"))
+            self.rule["State"]="ENABLED" if op=="enable-rule" else "DISABLED"
+            return {}
+        assert service=="lambda"
         name=a[a.index("--function-name")+1]
         if op=="get-function-configuration":return 0
+        self.mutations.append((op,name))
         if op=="delete-function-concurrency":self.limits[name]=None
         elif op=="put-function-concurrency":self.limits[name]=int(a[-1])
         else:raise AssertionError(a[:2])
@@ -89,7 +104,7 @@ def guards():
         assert op.limits==before["concurrency"]
         actual=digest(stable)
         op.fail_delete=True;refusal(lambda:op.apply(stable,actual))
-        assert op.state["status"]["S"]=="deleting" and not op.items["versions"]
+        assert op.state["status"]["S"]=="deleting" and not op.items["versions"] and op.rule["State"]=="DISABLED"
         refusal(lambda:op.restore_preparation(stable,actual))
         op.items["tableRows"].append(["V2#mail-outbox","new","hash"]);refusal(lambda:op.apply(stable,actual))
         op.items["tableRows"].pop()
@@ -98,6 +113,74 @@ def guards():
         assert op.limits==before["concurrency"] and not any(op.items.values())
         assert op.marker["planDigest"]["S"]==actual and "commissionedEmployeeId" not in op.marker
         assert op.apply(stable,actual)["alreadyCompleted"]
+
+def clocks():
+    with patch("time.sleep") as sleep, tempfile.TemporaryDirectory() as private:
+        op=Fake()
+        plan=op.plan();approval=digest(plan)
+        path=pathlib.Path(private)/"stable.json"
+        sealed=op.prepare(plan,approval,path)
+        assert op.mutations[0]==("disable-rule","outbox") and op.rule["State"]=="DISABLED"
+        sleep.assert_any_call(65)
+        assert sealed["outboxClock"]==plan["outboxClock"] and sealed["outboxClock"]["state"]=="ENABLED"
+        assert op.apply(sealed,digest(sealed))["verified"]
+        assert op.mutations[-1]==("enable-rule","outbox") and op.limits==plan["concurrency"]
+        before=list(op.mutations)
+        assert op.apply(sealed,digest(sealed))["alreadyCompleted"] and op.mutations==before
+
+        # A failure after any subset of reservations has been changed restores the original settings.
+        op=Fake();plan=op.plan()
+        previous=op.aws
+        def fail(*args):
+            if args[:2]==("lambda","put-function-concurrency") and args[3]=="sender" and args[-1]=="0":
+                raise RuntimeError("sender freeze failed")
+            return previous(*args)
+        op.aws=fail
+        refusal(lambda:op.prepare(plan,digest(plan),pathlib.Path(private)/"failed.json"))
+        assert op.mutations==[("disable-rule","outbox"),("put-function-concurrency","web"),
+                              ("delete-function-concurrency","web"),("enable-rule","outbox")]
+        assert op.limits==plan["concurrency"]
+
+        # An interrupted restoration must leave the timer off until the sender admits work again.
+        op=Fake();plan=op.plan()
+        stable=op.prepare(plan,digest(plan),pathlib.Path(private)/"restoring.json")
+        previous=op.aws
+        def fail_restore(*args):
+            if args[:2]==("lambda","put-function-concurrency") and args[3]=="sender" and args[-1]=="2":
+                raise RuntimeError("sender restoration failed")
+            return previous(*args)
+        op.aws=fail_restore
+        refusal(lambda:op.apply(stable,digest(stable)))
+        assert op.state["status"]=={"S":"completed"} and op.rule["State"]=="DISABLED" and op.limits["sender"]==0
+        op.aws=previous
+        assert op.apply(stable,digest(stable))["alreadyCompleted"] and op.rule["State"]=="ENABLED"
+
+        op=Fake();op.rule["State"]="DISABLED";plan=op.plan()
+        assert op.apply(plan,digest(plan))["verified"] and op.rule["State"]=="DISABLED"
+        assert not any(action.endswith("-rule") for action,_ in op.mutations)
+        op=Fake();plan=op.plan()
+        op.clock_targets.append(dict(op.clock_targets[0]))
+        refusal(lambda:op.apply(plan,digest(plan)))
+        assert op.mutations==[]
+        op.clock_targets.pop()
+        op.clock_targets[0]["Input"]='{"operation":"other"}'
+        refusal(lambda:op.plan())
+        op.clock_targets[0]["Input"]='{"operation":"dispatch"}'
+        op.clock_targets[0]["Arn"]="unrelated"
+        refusal(lambda:op.plan())
+
+        # V1 never owned the timer. It can restore its reservations or complete a sealed, marked
+        # deletion under an independently suspended timer. It cannot start a new deletion.
+        op=Fake();legacy=op.plan();legacy["schema"]=1;del legacy["outboxClock"];proof=digest(legacy)
+        refusal(lambda:op.apply(legacy,proof))
+        op.limits["sender"]=0
+        op.restore_preparation(legacy,proof)
+        assert op.rule["State"]=="ENABLED" and op.limits==legacy["concurrency"]
+        op.state={"status":{"S":"deleting"},"planDigest":{"S":proof}}
+        refusal(lambda:op.apply(legacy,proof))
+        op.rule["State"]="DISABLED"
+        assert op.apply(legacy,proof)["verified"] and op.apply(legacy,proof)["alreadyCompleted"]
+        assert op.rule["State"]=="DISABLED" and not any(action.endswith("-rule") for action,_ in op.mutations)
 
 def integration():
     ddb,s3=os.environ["PEROTTINO_DDB_TEST_ENDPOINT"],os.environ["S3_TEST_ENDPOINT"]
@@ -111,7 +194,7 @@ def integration():
             super().__init__();self.table="Reset"+uuid.uuid4().hex
             self.bucket="qa-reset-"+uuid.uuid4().hex;self.account="123456789012"
         def aws(self,*args):
-            if args[0]=="lambda":return super().aws(*args)
+            if args[0] in ("lambda","events"):return super().aws(*args)
             port={"dynamodb":ddb,"s3api":s3}[args[0]]
             out=subprocess.run([aws,"--output","json","--no-cli-pager","--endpoint-url",port,*args],capture_output=True,text=True,env=env,timeout=30)
             if out.returncode:raise RuntimeError(out.stderr)
@@ -153,4 +236,4 @@ def integration():
         op.aws("s3api","delete-bucket","--bucket",op.bucket)
 
 if __name__=="__main__":
-    {"guards":guards,"integration":integration}[sys.argv[1]]()
+    {"guards":guards,"clocks":clocks,"integration":integration}[sys.argv[1]]()

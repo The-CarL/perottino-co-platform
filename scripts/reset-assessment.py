@@ -76,6 +76,11 @@ class Assessment(Retirement):
             return record["PhysicalResourceId"]
         self.bucket = physical(hosted,"CorporateFiles","AWS::S3::Bucket")
         self.queue = physical(mailing,"Failures","AWS::SQS::Queue")
+        clock = physical(mailing,"OutboxClock","AWS::Events::Rule")
+        sender = physical(mailing,"Sender","AWS::Lambda::Function")
+        partition = self.mail_stack.split(":")[1]
+        self.clock = {"name":clock, "bus":"default", "arn":f"arn:{partition}:events:{self.region}:{self.account}:rule/{clock}",
+                      "targetId":"mail-outbox", "targetArn":f"arn:{partition}:lambda:{self.region}:{self.account}:function:{sender}"}
         self.functions = sorted(r["PhysicalResourceId"] for group in (hosted,mailing)
                                 for r in group.values() if r["ResourceType"]=="AWS::Lambda::Function")
         for lid in ("MailFunction","Sender"):
@@ -120,17 +125,46 @@ class Assessment(Retirement):
     def concurrency(self, name):
         return self.aws("lambda","get-function-concurrency","--function-name",name).get("ReservedConcurrentExecutions")
 
+    def clock_state(self):
+        clock = self.clock
+        bus = ["--event-bus-name",clock["bus"]]
+        rule = self.aws("events","describe-rule","--name",clock["name"],*bus)
+        result = self.aws("events","list-targets-by-rule","--rule",clock["name"],*bus)
+        targets = result.get("Targets",[])
+        require(rule.get("Arn")==clock["arn"] and rule.get("Name")==clock["name"]
+                and rule.get("EventBusName", "default")==clock["bus"] and not rule.get("ManagedBy")
+                and rule.get("ScheduleExpression")=="rate(1 minute)" and not rule.get("EventPattern")
+                and rule.get("State") in ("ENABLED","DISABLED"), "Mail outbox rule or schedule changed.")
+        require(len(targets)==1 and not result.get("NextToken") and targets[0].get("Id")==clock["targetId"]
+                and targets[0].get("Arn")==clock["targetArn"] and isinstance(targets[0].get("Input"),str)
+                and json.loads(targets[0]["Input"])=={"operation":"dispatch"}, "Mail outbox rule target changed.")
+        return rule["State"]
+
+    def set_clock(self, state):
+        op = "enable-rule" if state=="ENABLED" else "disable-rule"
+        self.aws("events",op,"--name",self.clock["name"],"--event-bus-name",self.clock["bus"])
+        for _ in range(15):
+            if self.clock_state()==state:
+                return
+            time.sleep(2)
+        raise RuntimeError("Mail outbox clock state change was not confirmed.")
+
     def plan(self):
         company=self.item(CONTROL,"COMPANY","stackId,suspended,#v",{"#v":"version"})
         require(company.get("stackId",{}).get("S")==self.stack,"Company ownership mismatch.")
-        return {"schema":1, "binding":self.binding,"companyVersion":company["version"],
+        return {"schema":2, "binding":self.binding,"companyVersion":company["version"],
                 "suspended":company.get("suspended",{}).get("BOOL",False),
+                "outboxClock":{**self.clock,"state":self.clock_state()},
                 "concurrency":{name:self.concurrency(name) for name in self.functions},
                 "inventory":self.inventory(),"mailDlq":self.queue_size()}
 
     def validate_plan(self, plan, approval):
-        require(plan.get("schema")==1 and plan.get("binding")==self.binding and digest(plan)==approval,
+        require(plan.get("schema") in (1,2) and plan.get("binding")==self.binding and digest(plan)==approval,
                 "Manifest checksum or bound resources do not match.")
+        if plan["schema"]==2:
+            saved = plan.get("outboxClock",{})
+            require(saved.get("state") in ("ENABLED","DISABLED") and saved=={**self.clock,"state":saved["state"]},
+                    "Mail outbox rule binding changed.")
         require(set(plan["concurrency"])==set(self.functions),"Writer inventory changed.")
         require(plan["suspended"],"This was an online estimate. Pause the company and save a fresh plan.")
         self.drained()
@@ -138,6 +172,7 @@ class Assessment(Retirement):
 
     def prepare(self,plan,approval,path):
         self.validate_plan(plan,approval)
+        require(plan["schema"]==2,"Save a new manifest with the mail outbox clock before preparation.")
         require(not path.exists(),"Refusing to overwrite an existing private manifest.")
         status=self.item(CONTROL,RESET,"#s",{"#s":"status"})
         require(status.get("status",{}).get("S")!="deleting","Resume the existing deletion instead.")
@@ -146,6 +181,7 @@ class Assessment(Retirement):
             fresh=self.plan()
             require(fresh["companyVersion"]==self.version,"Company changed during preparation.")
             fresh["concurrency"]=plan["concurrency"]
+            fresh["outboxClock"]=plan["outboxClock"]
             private_file(path,fresh)
         except BaseException:
             self.restore(plan)
@@ -165,8 +201,27 @@ class Assessment(Retirement):
             if n is None: self.aws("lambda","delete-function-concurrency","--function-name",name)
             else: self.aws("lambda","put-function-concurrency","--function-name",name,"--reserved-concurrent-executions",str(n))
         require(all(self.concurrency(name)==n for name,n in plan["concurrency"].items()),"Traffic restoration incomplete.")
+        if plan["schema"]==2:
+            state = self.clock_state()
+            original = plan["outboxClock"]["state"]
+            if state!=original:
+                require(original=="ENABLED","Mail outbox clock was enabled independently.")
+                self.set_clock("ENABLED")
 
     def freeze(self,plan):
+        state = self.clock_state()
+        if plan["schema"]==1:
+            require(state=="DISABLED","Resuming a legacy deletion requires its operator to hold the mail outbox clock disabled.")
+        else:
+            original = plan["outboxClock"]["state"]
+            require(state in (original,"DISABLED"),"Mail outbox clock changed independently.")
+            if state=="ENABLED":
+                self.set_clock("DISABLED")
+            # EventBridge documents eventual propagation. Let a final tick reach the still-available sender.
+            # Repeat this wait after an interrupted preparation where the clock was already disabled.
+            if original=="ENABLED" and any(self.concurrency(name)!=0 for name in self.functions):
+                time.sleep(65)
+        require(self.clock_state()=="DISABLED","Mail outbox clock is still active.")
         timeout=0
         for name in self.functions:
             current=self.concurrency(name)
@@ -195,11 +250,15 @@ class Assessment(Retirement):
         status=self.item(CONTROL,RESET,"planDigest,#s",{"#s":"status"})
         same=status.get("planDigest",{}).get("S")==approval
         if same and status.get("status")=={"S":"completed"}:
+            require(not sum(self.queue_size().values()) and not any(self.inventory().values()),
+                    "New data arrived after the completed reset; review a new plan.")
             self.restore(plan)
             require(not sum(self.queue_size().values()) and not any(self.inventory().values()),
                     "New data arrived after the completed reset; review a new plan.")
             return {"verified":True,"planDigest":approval,"alreadyCompleted":True}
         require(same or status.get("status",{}).get("S") in (None,"completed"),"Finish the previous reset using its sealed plan.")
+        require(plan["schema"]==2 or (same and status.get("status")=={"S":"deleting"}),
+                "Save a new manifest with the mail outbox clock before starting deletion.")
         destructive_started=same
         try:
             self.freeze(plan)
