@@ -9,5 +9,5 @@ src/**
 !public/
 public/**
 !public/index.html
-!public/chat.css
+!public/*.css
 !public/*.js

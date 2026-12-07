@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const [worker, lambda, database] = process.argv.slice(2);
@@ -40,6 +40,17 @@ try {
     '--env','AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8000','--env','AWS_ENDPOINT_URL_SECRETS_MANAGER=http://127.0.0.1:8099'];
   const lambdaLimits = ['--user','1000:1000','--memory','512m','--read-only','--tmpfs','/tmp:rw,mode=1777'];
   const api = start('api',[...common,...lambdaLimits,'--env','PEROTTINO_OWNER_SECRET_ARN=synthetic-owner',lambda]);
+  const publicDir = new URL('../public/', import.meta.url);
+  const assetNames = readdirSync(publicDir);
+  const digests = docker(['exec',api,'node','-e',`
+    const { readFileSync } = require('node:fs');
+    const { createHash } = require('node:crypto');
+    for (const name of process.argv.slice(1))
+      console.log(createHash('sha256').update(readFileSync('public/' + name)).digest('hex'));
+  `, ...assetNames]).split('\n');
+  for (const [index,name] of assetNames.entries())
+    assert.equal(digests[index],createHash('sha256').update(readFileSync(new URL(name,publicDir))).digest('hex'),
+      'Packaged owner console asset differs: ' + name);
   docker(['exec','--detach',api,'node','--input-type=module','-e',probe,'fixtures']);
   const generation = runProbe(api,'setup');
   assert.match(generation,/^\d+$/);

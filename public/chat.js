@@ -859,22 +859,26 @@ function correspondenceName(id) {
 function inspectionControls(view) {
   const employee = routeOption('employeeId') || '';
   const internal = routeOption('scope') === 'internal';
-  function go(view, employee, internal) {
-    location.hash = routeTo('admin', {view, ...(employee && {employeeId:employee}), ...(internal && {scope:'internal'})});
+  function updateFilter(key, value) {
+    // Several controls can change before the hashchange render replaces them.
+    const params = new URLSearchParams(location.hash.split('?')[1] || '');
+    if (value) params.set(key, value);
+    else params.delete(key);
+    location.hash = routeTo('admin', params);
   }
   const choices = [['', 'All employees'], ...roster.map(a => [a.id, a.name + ' · ' + a.role])];
   if (employee && !choices.some(([id]) => id === employee)) choices.push([employee, correspondenceName(employee)]);
   const employees = optionSelect('employeeId', choices, employee, false);
-  employees.onchange = () => go(view, employees.value, internal);
+  employees.onchange = () => updateFilter('employeeId', employees.value);
   const audience = optionSelect('scope', [
     ['', view === 'email' ? 'All correspondence' : 'All conversations'],
     ['internal', 'Between employees'],
   ], internal ? 'internal' : '', false);
-  audience.onchange = () => go(view, employee, audience.value === 'internal');
+  audience.onchange = () => updateFilter('scope', audience.value);
   return el('div', {},
     el('div', {class:'resource-tabs', role:'group', 'aria-label':'Inspect communications'},
       ...[['chat','Chats'],['email','Email']].map(([key, title]) =>
-        btn(title, () => go(key, employee, internal), {'aria-pressed': String(view === key)}))),
+        btn(title, () => updateFilter('view', key), {'aria-pressed': String(view === key)}))),
     el('div', {class:'resource-toolbar'}, field('Employee', employees), field('Audience', audience)),
     sectionNote('Read-only inspection. Each list and thread you open is recorded in the audit log.'),
   );

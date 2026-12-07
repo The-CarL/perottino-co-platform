@@ -134,8 +134,20 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
     .waitFor();
   await close(page);
   await nav(page, 'admin');
+  // Select an employee during the tab click, before hashchange replaces the Chats controls.
+  await page.getByLabel('Employee', {exact:true}).evaluate(employee => {
+    document.addEventListener('click', () => {
+      employee.value = 'ceo';
+      employee.dispatchEvent(new Event('change', {bubbles:true}));
+    }, {once:true});
+  });
   await button(page, 'Email').click();
-  await page.getByLabel('Employee', {exact:true}).selectOption('ceo');
+  await page.waitForURL(url => {
+    const params = new URLSearchParams(url.hash.split('?')[1]);
+    return params.get('view') === 'email' && params.get('employeeId') === 'ceo';
+  });
+  await page.getByRole('heading', {name:'Email threads', exact:true}).waitFor();
+  assert.equal(await page.getByLabel('Employee', {exact:true}).inputValue(), 'ceo');
   await page.getByRole('button', {name:/Bulletin review/}).click();
   await dialog(page).getByText('The follow-up stays in this thread.', {exact:true}).waitFor();
   assert.equal(await button(page, 'Reply to this message').count(), 0);
