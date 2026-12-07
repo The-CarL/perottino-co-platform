@@ -111,6 +111,8 @@ At the owner’s direction, the DynamoDB company table was deleted without a dat
 
 ## Northern Virginia assessment
 
+During the assessment phase, a new live end-to-end test requires a clean company. Complete the scoped operational reset and remove the previous assessment’s generated resources and test branches before commissioning a CEO. The acceptance check looks for empty operational state, an empty file-version listing, a drained mail queue, and no old project endpoints or open test PRs. Platform releases and ordinary employee restarts preserve state. [Assessment reset](infra/ASSESSMENT-RESET.md)
+
 The assessment runs from the feature branch in `us-east-1`. It uses small standalone Fargate tasks on public subnets with three concurrent resident seats. The monthly AWS spending target is $100. AWS Cost Explorer reports charges with the provider's billing delay. AWS Budgets requires payer permissions and an active assessment cost-allocation tag to send project-filtered alerts. [Budget setup and estimate](infra/ASSESSMENT-BUDGET.md)
 
 The live checks covered owner sign-in, private and group chat, two versions of a shared file, internal email threading, model replies, conversation memory after task replacement and company activity in CloudWatch and X-Ray. The CEO hired a contributor, reviewed the contributor's work and approved a project-specific grant for one QA hire. The test employees were paused after verification. An earlier assessment also exercised the former static build executor and temporary queue provisioner. Existing test receipts describe the release on which those checks ran.

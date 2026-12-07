@@ -237,7 +237,7 @@ async function mail() {
   const topicArn = 'arn:aws:sns:us-east-1:111111111111:test-mail';
   const to = 'ceo@company.example.com';
   const rawMessage = 'From: reader@example.test\r\nTo: ' + to + '\r\nSubject: Follow-up\r\n\r\nHello Mara.';
-  const payload = {notificationType:'Received',mail:{messageId:'image-follow-up',source:'reader@example.test'},
+  const payload = {notificationType:'Received',mail:{timestamp:new Date().toISOString(),messageId:'image-follow-up',source:'reader@example.test'},
     receipt:{recipients:[to],spamVerdict:{status:'PASS'},virusVerdict:{status:'PASS'}},content:Buffer.from(rawMessage).toString('base64')};
   const event = {Records:[{EventSource:'aws:sns',Sns:{TopicArn:topicArn,Message:JSON.stringify(payload)}}]};
   assert.deepEqual(await eventually(() => invoke(event)),{delivered:1,ignored:0});

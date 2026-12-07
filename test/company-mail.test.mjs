@@ -243,7 +243,7 @@ test('owner MIME brief and follow-up run through the same persistent SQLite reco
   const mime=(provider,rfc,subject,text,reference)=>{
     const raw=['From: '+owner,'To: owner-'+token+'@'+domain,'Message-ID: '+rfc,'Subject: '+subject,
       ...(reference?['In-Reply-To: '+reference,'References: '+reference]:[]),'Content-Type: text/plain','',''+text].join('\r\n');
-    const item={notificationType:'Received',mail:{messageId:provider,source:owner},receipt:{recipients:['owner-'+token+'@'+domain],
+    const item={notificationType:'Received',mail:{timestamp:new Date().toISOString(),messageId:provider,source:owner},receipt:{recipients:['owner-'+token+'@'+domain],
       ...Object.fromEntries(['virusVerdict','spamVerdict','dkimVerdict','dmarcVerdict'].map(k=>[k,{status:'PASS'}]))},content:Buffer.from(raw).toString('base64')};
     return {Records:[{EventSource:'aws:sns',Sns:{TopicArn:'fixture',Message:JSON.stringify(item)}}]};
   };

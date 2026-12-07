@@ -41,6 +41,7 @@ jobs:
       - run: npm run check
         env:
           S3_TEST_ENDPOINT: http://127.0.0.1:38971
+          PEROTTINO_RESET_AWS_CLI: aws
       - name: Validate hosted, foundation and bootstrap CloudFormation schemas
         run: >-
           pipx run --spec cfn-lint==1.45.0 cfn-lint --non-zero-exit-code error -t

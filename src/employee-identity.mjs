@@ -10,4 +10,3 @@ export function generatedIdentity(caller, request, candidate = 0) {
   const suffix = candidate ? ' ' + digest.toString('hex', 2, 5) : '';
   return { name: name + suffix, handle: (name + suffix).toLowerCase().replaceAll(' ', '-') };
 }
-

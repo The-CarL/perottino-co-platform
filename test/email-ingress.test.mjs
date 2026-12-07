@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { App, Stack } from 'aws-cdk-lib';
 import { CfnInclude } from 'aws-cdk-lib/cloudformation-include';
 import { Template } from 'aws-cdk-lib/assertions';
-import { createEmailIngress } from '../src/email-ingress.mjs';
+import { createEmailIngress, hostedIngressMail } from '../src/email-ingress.mjs';
 import { createCompanyMail } from '../src/company-mail.mjs';
 import { createLocalMailTransport } from '../src/company-mail-outbox.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
@@ -19,7 +19,7 @@ const token='a'.repeat(51)+'q',capability='owner-'+token+'@'+domain;
 const store={listEmployees:async()=>employees};
 function fixture(recipients,extraHeaders=[],body='Review draft',from='founder@example.net') {
   return {notificationType:'Received',receipt:{recipients,spamVerdict:{status:'PASS'},virusVerdict:{status:'PASS'},
-    dkimVerdict:{status:'PASS'},dmarcVerdict:{status:'PASS'},spfVerdict:{status:'PASS'}},mail:{messageId:'receipt-123',source:from},
+    dkimVerdict:{status:'PASS'},dmarcVerdict:{status:'PASS'},spfVerdict:{status:'PASS'}},mail:{messageId:'receipt-123',timestamp:new Date().toISOString(),source:from},
   content:Buffer.from(['From: '+from,'To: mara@'+domain,'Subject: =?UTF-8?B?UmV2aWV3IOKckw==?=','Message-ID: <this@example.net>',
     ...extraHeaders,'Content-Type: text/plain; charset=utf-8','',body].join('\r\n')).toString('base64')};
 }
@@ -88,9 +88,13 @@ test('the reserved office and founder routes follow the commissioned chief witho
   t.after(()=>records.close());
   const mail=createCompanyMail({domain,store:directory,records,transport:createLocalMailTransport({records})});
   const receive=createEmailIngress({store:directory,mail,domain,topicArn,readOwnerIdentity:async()=>({address:'founder@example.net',token})});
+  let time=Date.now();
+  const receiptTimes=new Map();
   const route=(provider,recipients,body,references=[])=>{
     const message=fixture(recipients,references,body);
     message.mail.messageId=provider;
+    if(!receiptTimes.has(provider)) receiptTimes.set(provider,new Date(++time).toISOString());
+    message.mail.timestamp=receiptTimes.get(provider);
     return receive(event(message));
   };
   const office='ceo@'+domain;
@@ -103,6 +107,7 @@ test('the reserved office and founder routes follow the commissioned chief witho
   assert.deepEqual(await route('no-chief',[office,capability],'No chief'),{delivered:0,ignored:1});
   assert.equal((await mail.execute(pretender.id,'mail.list',{})).threads.length,0);
 
+  successor.createdAt=new Date(++time).toISOString();
   people.push(successor);
   assert.deepEqual(await previousMail(),{delivered:0,ignored:1});
   assert.deepEqual(await route('no-chief',[office,capability],'No chief'),{delivered:0,ignored:1});
@@ -129,6 +134,60 @@ test('the reserved office and founder routes follow the commissioned chief witho
   const thread=await mail.execute(successor.id,'mail.get',{threadId:fresh.threadId});
   assert.deepEqual(thread.messages.map(m=>m.text),['Fresh private assignment','Fresh private reply']);
   assert.equal((await mail.execute('owner','mail.get',{threadId:archived.threadId})).messages.length,2);
+});
+test('late SES mail for the CEO cannot seed a clean run, including before and during commissioning',async t=>{
+  const since='2026-12-07T20:00:00.000Z';
+  const successor={id:'e-next',name:'Alex',handle:'alex',role:'CEO',isCeo:true,createdAt:since,desiredState:'paused'};
+  const people=[];
+  const directory={listEmployees:async()=>people,employee:async id=>people.find(p=>p.id===id)};
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const mail=createCompanyMail({records,store:directory,domain});
+  const receive=createEmailIngress({store:directory,mail,domain,topicArn,readOwnerIdentity:async()=>({address:'founder@example.net',token})});
+  const delayed=fixture(['ceo@'+domain,capability],['Date: Sat, 12 Dec 2026 11:00:00 +0000']);
+  delayed.mail.timestamp='2026-12-07T19:59:59.999Z';
+  const notification=event(delayed);
+  notification.Records[0].Sns.Timestamp='2026-12-09T21:11:10.000Z';
+  assert.deepEqual(await receive(notification),{delivered:0,ignored:1});
+  assert.deepEqual((await records.list('mail-routing')).items,[]);
+  people.push(successor);
+  assert.deepEqual(await receive(notification),{delivered:0,ignored:1});
+  const noTimestamp=structuredClone(delayed);delete noTimestamp.mail.timestamp;
+  assert.deepEqual(await receive(event(noTimestamp)),{delivered:0,ignored:1});
+  for (const pk of ['mail-routing','mail-messages','mail-threads','company-events','mail-inbox#e-next'])
+    assert.deepEqual((await records.list(pk)).items,[]);
+  const fresh=fixture(['ceo@'+domain]);fresh.mail.timestamp=since;fresh.mail.messageId='new-receipt';
+  assert.deepEqual(await receive(event(fresh)),{delivered:1,ignored:0});
+  assert.deepEqual(await receive(event(fresh)),{delivered:1,ignored:0});
+  assert.equal((await records.list('mail-messages')).items.length,1);
+  const routing=(await records.list('mail-routing')).items;
+  assert.deepEqual(routing.map(r=>r.sk),['new-receipt']);
+  assert.equal(routing[0].routes[0].employeeId,successor.id);
+});
+
+test('an in-flight SES routing write cannot outlive the enrolled chief',async()=>{
+  const chief={id:'e-next',handle:'alex',isCeo:true,role:'CEO',desiredState:'active',createdAt:'2026-12-07T19:00:00.000Z'};
+  const directory={listEmployees:async()=>[chief],employee:async id=>id===chief.id?chief:null};
+  let checked=0;
+  const client={async send(command) {
+    if(command.constructor.name==='GetCommand') return {};
+    assert.equal(command.constructor.name,'TransactWriteCommand');
+    const items=command.input.TransactItems;
+    assert.equal(items[0].Update.Key.pk,'V2#mail-routing');
+    const guard=items[1].ConditionCheck;
+    assert.deepEqual(guard.Key,{pk:'DIRECTORY',sk:'AGENT#'+chief.id});
+    assert.equal(guard.ExpressionAttributeValues[':appointment'],chief.createdAt);
+    assert.equal(guard.ExpressionAttributeValues[':fired'],'fired');
+    checked++;
+    throw Object.assign(new Error('Directory changed'),{name:'TransactionCanceledException',
+      CancellationReasons:[{Code:'None'},{Code:'ConditionalCheckFailed'}]});
+  }};
+  const receive=createEmailIngress({store:directory,domain,topicArn,
+    mailForChief:chief=>hostedIngressMail({tableName:'Company',client,store:directory,domain,chief})});
+  const current=fixture(['ceo@'+domain]);
+  current.mail.timestamp='2026-12-07T20:10:02.000Z';
+  assert.deepEqual(await receive(event(current)),{delivered:0,ignored:1});
+  assert.equal(checked,1);
 });
 test('optional receiving and sending roles isolate SES, event origins and foundation writes',()=>{
   const stack=new Stack(new App(),'Mail');new CfnInclude(stack,'Records',{templateFile:fileURLToPath(new URL('../infra/inbound-email.yaml',import.meta.url))});

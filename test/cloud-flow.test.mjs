@@ -78,7 +78,7 @@ function publicMail(to) {
   const content = 'From: Person <person@example.test>\r\nTo: ' + to + '\r\nSubject: Dataset\r\n'
     + 'Message-ID: <dataset@example.test>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPlease check the public dataset.';
   const envelope = {notificationType:'Received',receipt:{recipients:[to],spamVerdict:{status:'PASS'},virusVerdict:{status:'PASS'},spfVerdict:{status:'PASS'}},
-    mail:{messageId:'resident-integration-mail',source:'person@example.test'},content:Buffer.from(content).toString('base64')};
+    mail:{timestamp:new Date().toISOString(),messageId:'resident-integration-mail',source:'person@example.test'},content:Buffer.from(content).toString('base64')};
   return {Records:[{EventSource:'aws:sns',Sns:{TopicArn:topicArn,Message:JSON.stringify(envelope)}}]};
 }
 
