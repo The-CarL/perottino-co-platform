@@ -8,16 +8,6 @@ import {spanAttributes} from './telemetry.mjs';
 import {browserSessionSeconds,interactiveResource,validatePublicPage} from './browser.mjs';
 
 const viewport={width:1280,height:800};
-function deliveryPage(raw,deliveryOrigin) {
-  if(!deliveryOrigin)return false;
-  const url=new URL(raw);
-  return url.origin===deliveryOrigin && /^\/(?:p\/p-[a-f0-9]{32}|v\/p-[a-f0-9]{32}\/b-[a-f0-9]{32})\/(?:[a-z\d_.-]+\/)*[a-z\d_.-]*$/i.test(url.pathname);
-}
-const check=(raw,origins,fixtureOrigin,deliveryOrigin)=>validatePublicPage(raw,{origins,
-  fixtureOrigin:!origins&&deliveryPage(raw,deliveryOrigin)?deliveryOrigin:fixtureOrigin});
-const configured=async value=>typeof value==='function'?value():value;
-
-
 // Chromium can acknowledge input before it dispatches a form or link navigation.
 // Keep the request guard and this CDP connection until the new document commits.
 async function deliverInput(page, input) {
@@ -53,16 +43,15 @@ async function deliverInput(page, input) {
   }
 }
 
-async function operate(context,op,input,{origins,fixtureOrigin,deliveryOrigin}={}) {
+async function operate(context,op,input,{origins,fixtureOrigin}={}) {
   const signal=AbortSignal.timeout(12_000);
   let count=0,bytes=0;
   async function guard(route) {
     try {
       const req=route.request();
       if(++count>65||bytes>5*1024*1024)throw new Error('Too many page requests.');
-      const site=!origins&&deliveryPage(req.url(),deliveryOrigin);
       const response=await interactiveResource({raw:req.url(),method:req.method(),headers:await req.allHeaders(),
-        body:req.postDataBuffer(),origins,fixtureOrigin:site?deliveryOrigin:fixtureOrigin,signal,site});
+        body:req.postDataBuffer(),origins,fixtureOrigin,signal});
       bytes+=response.body.length;
       if(bytes>5*1024*1024)throw new Error('Page too large.');
       await route.fulfill(response);
@@ -82,15 +71,15 @@ async function operate(context,op,input,{origins,fixtureOrigin,deliveryOrigin}={
   context.on('page',popup);
   await context.route('**/*',guard);
   try {
-    if(page.url()!=='about:blank')await check(page.url(),origins,fixtureOrigin,deliveryOrigin);
+    if(page.url()!=='about:blank')await validatePublicPage(page.url(),{origins,fixtureOrigin});
     await page.setViewportSize(viewport);
     if(op==='browser.navigate') {
-      await check(input.url,origins,fixtureOrigin,deliveryOrigin);
+      await validatePublicPage(input.url,{origins,fixtureOrigin});
       await page.goto(input.url,{waitUntil:'domcontentloaded',timeout:10_000});
     } else if(op==='browser.download') {
-      await check(input.url,origins,fixtureOrigin,deliveryOrigin);
+      await validatePublicPage(input.url,{origins,fixtureOrigin});
       const cookies=origins?await context.cookies(input.url):[];
-      const response=await interactiveResource({raw:input.url,method:'GET',origins,fixtureOrigin:!origins&&deliveryPage(input.url,deliveryOrigin)?deliveryOrigin:fixtureOrigin,
+      const response=await interactiveResource({raw:input.url,method:'GET',origins,fixtureOrigin,
         headers:{cookie:cookies.map(c=>c.name+'='+c.value).join('; ')},signal});
       if(response.status!==200 || response.body.length>60*1024 || !/^(application\/(json|pdf)|text\/(plain|csv)|image\/(png|jpeg))(?:;|$)/i.test(response.headers['content-type']))
         throw Object.assign(new Error('Unsupported browser import or size.'),{status:400});
@@ -131,7 +120,7 @@ export function browserFailure(stage,error) {
   return 'browser_action';
 }
 
-export function agentCoreInteractiveBrowser({region=process.env.AWS_REGION||'us-east-1',browserIdentifier='aws.browser.v1',control=browserControl,deliveryOrigin}={}) {
+export function agentCoreInteractiveBrowser({region=process.env.AWS_REGION||'us-east-1',browserIdentifier='aws.browser.v1',control=browserControl}={}) {
   if(browserIdentifier!=='aws.browser.v1'||!/^[a-z]{2}(?:-[a-z]+)+-\d$/.test(region))throw new Error('Invalid public browser configuration.');
   async function service(fn){const api=await control(region,browserIdentifier);try{return await fn(api);}finally{api.close();}}
   async function act(sessionId,op,input,origins) {
@@ -143,7 +132,7 @@ export function agentCoreInteractiveBrowser({region=process.env.AWS_REGION||'us-
         const context=browser.contexts()[0];
         if(!context)throw new Error('Browser session unavailable.');
         stage='browser_action';
-        return await operate(context,op,input,{origins,deliveryOrigin:await configured(deliveryOrigin)});
+        return await operate(context,op,input,{origins});
       } catch(error) {
         // WebSocket exceptions may include the entire signed handshake. Export only fixed categories.
         spanAttributes({reason:browserFailure(stage,error)});
@@ -151,7 +140,7 @@ export function agentCoreInteractiveBrowser({region=process.env.AWS_REGION||'us-
       } finally {if(browser)await browser.close();}
     });
   }
-  return {validate:async(url,origins)=>check(url,origins,undefined,await configured(deliveryOrigin)),action:act,
+  return {validate:(url,origins)=>validatePublicPage(url,{origins}),action:act,
     async start(s) {
       const signal=AbortSignal.timeout(10_000);
       const sessionId=await service(api=>api.start(signal,{clientToken:s.id,timeoutSeconds:browserSessionSeconds.interactive,guardNetwork:true,profileId:s.profileId}));
@@ -162,7 +151,7 @@ export function agentCoreInteractiveBrowser({region=process.env.AWS_REGION||'us-
     save:(id,p,token)=>service(api=>api.save(id,p,token)),stop:id=>service(api=>api.stop(id))};
 }
 
-export function localInteractiveBrowser({dataDir,fixtureOrigin,deliveryOrigin}={}) {
+export function localInteractiveBrowser({dataDir,fixtureOrigin}={}) {
   const sessions=new Map(),starts=new Map();
   async function stop(id){const s=sessions.get(id);if(s){sessions.delete(id);clearTimeout(s.timer);await s.browser.close();await rm(s.temp,{recursive:true,force:true});}}
   async function start(s) {
@@ -184,7 +173,7 @@ export function localInteractiveBrowser({dataDir,fixtureOrigin,deliveryOrigin}={
         await context.newPage();
         const timer=setTimeout(()=>void stop(s.id).catch(()=>{}),Math.max(1000,s.expiresAt-Date.now()));timer.unref();
         sessions.set(s.id,{browser,context,temp,timer});
-        if(s.url)await operate(context,'browser.navigate',{url:s.url},{origins:s.origins,fixtureOrigin,deliveryOrigin:await configured(deliveryOrigin)});
+        if(s.url)await operate(context,'browser.navigate',{url:s.url},{origins:s.origins,fixtureOrigin});
         return s.id;
       }catch(e){if(sessions.has(s.id))await stop(s.id);else{await browser?.close();await rm(temp,{recursive:true,force:true});}throw e;}
     })();
@@ -192,8 +181,8 @@ export function localInteractiveBrowser({dataDir,fixtureOrigin,deliveryOrigin}={
     try{return await operation;}finally{starts.delete(s.id);}
   }
   const session=id=>{const s=sessions.get(id);if(!s)throw Object.assign(new Error('Local browser process ended. Stop the session and start again.'),{status:409});return s;};
-  return {validate:async(url,origins)=>check(url,origins,fixtureOrigin,await configured(deliveryOrigin)),start,stop,
-    action:async(id,op,input,origins)=>operate(session(id).context,op,input,{origins,fixtureOrigin,deliveryOrigin:await configured(deliveryOrigin)}),
+  return {validate:(url,origins)=>validatePublicPage(url,{origins,fixtureOrigin}),start,stop,
+    action:async(id,op,input,origins)=>operate(session(id).context,op,input,{origins,fixtureOrigin}),
     async save(id,profile){const dir=join(dataDir,'browser-profiles');await mkdir(dir,{recursive:true,mode:0o700});
       const temporary=join(dir,randomUUID()+'.tmp');
       try{await writeFile(temporary,JSON.stringify(await session(id).context.storageState()),{mode:0o600,flag:'wx'});

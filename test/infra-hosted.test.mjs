@@ -26,7 +26,11 @@ test('one explicitly bootstrapped CEO uses standalone employee tasks with durabl
     'ECS::Service', 'Lambda::EventSourceMapping', 'StepFunctions::StateMachine', 'ElasticLoadBalancingV2::LoadBalancer']) {
     assert.ok(!types.includes('AWS::' + kind));
   }
-  assert.equal(types.filter(x => x === 'AWS::Lambda::Function').length, 7);
+  const functions = Object.values(r).filter(x => x.Type === 'AWS::Lambda::Function');
+  assert.deepEqual(functions.map(fn => fn.Properties.FunctionName).sort(), [
+    'agent-factory', 'employee-api', 'github-review', 'owner-api', 'owner-console',
+  ].map(name => 'perottino-co-example-' + name));
+  assert.equal(types.filter(x => x === 'AWS::ApiGatewayV2::Api').length, 1);
   assert.equal(types.filter(x => x === 'AWS::ECS::TaskDefinition').length, 1);
   const table = props(r, 'State');
   assert.equal(table.BillingMode, 'PAY_PER_REQUEST');
@@ -140,6 +144,7 @@ test('company resources and console links use the configured deployment name and
 test('existing installations preserve storage, cluster, IAM bindings and their stack identity during the function rename', t => {
   const provenance = fixture('example-provenance.json');
   provenance.tags['factory:environment'] = 'dev';
+  provenance.overrides = { ...provenance.overrides, DeliveryExecutorRole: { 'factory:last-source-commit': 'f'.repeat(40) } };
   const result = render(t, { ...sample(), factoryScopedNames: true, existingDeployment: true }, provenance);
   const scope = provenance.tags['factory:project-id'] + '-dev';
   const prefix = 'factory-' + scope + '-r-';
@@ -229,6 +234,11 @@ test('the resident task runs at the configured size with no incoming network con
   assert.equal(vars.PEROTTINO_EMPLOYEE_CAPABILITY, undefined);
   assert.equal(vars.PEROTTINO_WORKSPACE, '/work');
   assert.equal(vars.PEROTTINO_PROJECTS_REPOSITORY, 'The-CarL/perottino-co-projects');
+  assert.equal(vars.PEROTTINO_PROJECT_AWS_PREFIX, 'perottino-co-example-app-');
+  assert.ok(vars.PEROTTINO_PROJECT_BUCKET_PREFIX.endsWith('-'));
+  assert.equal(vars.PEROTTINO_PROJECT_AWS_SCOPE, fixture('example-provenance.json').tags['factory:project-id'] + '-example');
+  assert.deepEqual(vars.PEROTTINO_PROJECT_RUNTIME_ROLE_ARN, att('ProjectRuntimeRole', 'Arn'));
+  assert.equal(JSON.parse(vars.PEROTTINO_PROJECT_AWS_TAGS)['factory:s'], vars.PEROTTINO_PROJECT_AWS_SCOPE);
   assert.equal(vars.GH_TOKEN, undefined);
   assert.equal(props(r, 'WorkerSecurityGroup').SecurityGroupIngress, undefined);
   assert.deepEqual(props(r, 'WorkerSecurityGroup').SecurityGroupEgress.map(e => e.ToPort), [80, 443]);
@@ -280,8 +290,14 @@ test('the owner, employees and trusted control code have disjoint entry points a
     const invoke = grants(r, id).filter(g => g.Action === 'lambda:InvokeFunction');
     assert.equal(invoke.length, 1);
     assert.equal(invoke[0].Resource, 'arn:aws:lambda:us-east-1:111111111111:function:' + props(r, target).FunctionName);
-    assert.ok(!actions(r, id).some(a => /^(ecs:|iam:PassRole)/.test(a)));
-    assert.ok(!actions(r, id).some(action => action.startsWith('dynamodb:')));
+    assert.ok(!actions(r, id).some(a => a.startsWith('ecs:')));
+    if (id === 'WebRole') assert.ok(!actions(r, id).some(a => a === 'iam:PassRole' || a.startsWith('dynamodb:')));
+    if (id === 'WorkerRole') {
+      const pass = grants(r, id).find(s => [s.Action].flat().includes('iam:PassRole'));
+      assert.deepEqual(pass.Resource, att('ProjectRuntimeRole', 'Arn'));
+      assert.equal(pass.Condition.StringEquals['iam:PassedToService'], 'lambda.amazonaws.com');
+      assert.ok(!JSON.stringify(grants(r,id)).includes('"State"'));
+    }
   }
   const gate = id => grants(r, id).find(s => s.Condition?.['ForAllValues:StringLike']?.['dynamodb:LeadingKeys']?.includes('COMPANY#GATE'));
   assert.equal(gate('WorkerRole'), undefined);

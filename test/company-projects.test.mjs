@@ -8,7 +8,8 @@ import { promisify } from 'node:util';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { createWork } from '../src/company-work.mjs';
 import { createProjects } from '../src/company-projects.mjs';
-import { useCapability } from '../src/company-capabilities.mjs';
+import { createCompanyService } from '../src/company-service.mjs';
+import { eventRows } from '../src/company-events.mjs';
 import { createLocalProjectGit } from '../src/project-git-local.mjs';
 import { sourceFiles } from '../src/project-source.mjs';
 
@@ -20,10 +21,10 @@ async function fixture(t,ceoId=()=>'ceo') {
   const store={employee:async id=>people[id],ceoId};
   let count=0,clock=Date.now();
   const time=()=>clock;
-  function open(git=createLocalProjectGit({directory:repo}),getBuild) {
+  function open(git=createLocalProjectGit({directory:repo})) {
     const records=makeSqliteRecords({filename:db});t.after(()=>records.close());
     const work=createWork({records,employee:store.employee,ceoId,now:time});
-    return {...createProjects({records,work,store,git,getBuild,now:time}),work};
+    return {...createProjects({records,work,store,git,now:time}),work};
   }
   const service=open();
   async function assign() {
@@ -97,24 +98,21 @@ test('immutable code, task ownership, repeat PR delivery and a future goal recov
   assert.deepEqual(history.handoffs.map(x=>x.sha),[h.sha,follow.sha]);
   assert.equal((await second.execute('ceo','project.list',{goalId:next.goalId})).projects[0].latestSha,follow.sha);
 });
-test('an employee can recover from asking for HEAD on a new project and inspect the exact first handoff',async t=>{
-  const f=await fixture(t);
-  const execute=(op,input)=>f.service.execute('engineer',op,input);
-  const worker={unit:{task:{id:f.taskId}}, execute, call:(op,input)=>execute(op,{...input,requestId:'first-commit'})};
-  const snapshot={projectId:f.projectId,taskId:f.taskId,commitSha:'HEAD'};
-  const newProject=await useCapability('project.snapshot',snapshot,worker);
-  assert.match(newProject.error,/initial files.*omit baseSha/);
-  const guessedBase={projectId:f.projectId,baseSha:'HEAD',files};
-  assert.deepEqual(await useCapability('project.commit',guessedBase,worker),newProject);
-  await rejects(useCapability('project.snapshot',snapshot,{...worker,execute:(op,input)=>f.service.execute('unrelated',op,input)}),404);
+test('retiring project hosting and provisioning commands preserves historical company activity', async t => {
+  const records = makeSqliteRecords({filename:':memory:'});
+  t.after(() => records.close());
+  const store = {employee:async id => ({id, desiredState:'active'})};
+  const service = createCompanyService({records,store});
+  const event = eventRows('delivery.released',{actor:'ceo',status:'released'},'historical-release');
+  assert.ok(await records.transact(event));
 
-  const {handoff}=await useCapability('project.commit',{projectId:f.projectId,files},worker);
-  assert.equal(await inspect(f.repo,'rev-parse','main'),handoff.baseSha);
-  const {latest}=await useCapability('project.snapshot',snapshot,worker);
-  assert.deepEqual(latest,{taskId:f.taskId,commitSha:handoff.sha});
-  const actual=await useCapability('project.snapshot',{...snapshot,...latest,path:'public/index.html'},worker);
-  assert.equal(actual.content,'Tide table');
-  await rejects(useCapability('project.snapshot',{...snapshot,commitSha:handoff.sha,taskId:'wrong-task'},worker),404);
+  for (const actor of ['owner','ceo']) {
+    for (const op of ['delivery.build','delivery.preview','delivery.release','infra.provision','infra.remove']) {
+      await rejects(service.execute(actor,op,{}),404);
+    }
+  }
+  const {events} = await service.execute('owner','activity.list');
+  assert.deepEqual(events.map(({kind,status}) => ({kind,status})),[{kind:'delivery.released',status:'released'}]);
 });
 
 test('a lost Git response can be reconciled across processes without duplicating the commit or PR',async t=>{
@@ -149,15 +147,14 @@ async function reviewFixture(t) {
   const target={projectId:f.projectId,taskId:f.taskId,commitSha:handoff.sha};
   const approve={...target,decision:'approve',note:'I checked the source and the tests.',requestId:'approved'};
   const merge={...target,requestId:'merge'};
-  const getBuild=async()=>({...target,status:'passed',testsPassed:1,buildId:'b-'+'1'.repeat(32)});
   const result={sha:handoff.sha,mergeSha:'e'.repeat(40),prNumber:handoff.pr.number};
   const git={...createLocalProjectGit({directory:f.repo}),merge:async()=>result};
-  const service=f.open(git,getBuild);
+  const service=f.open(git);
   async function submit() {
     await f.service.work.execute('engineer','task.submit',{taskId:f.taskId,claimToken:f.claimToken,
       evidence:['Project handoff '+handoff.sha],requestId:'submit'});
   }
-  return {...f,write,handoff,target,approve,merge,getBuild,git,service,result,submit};
+  return {...f,write,handoff,target,approve,merge,git,service,result,submit};
 }
 
 test('only an independent, assigned peer or designated reviewer can review and merge a project change',async t=>{
@@ -203,31 +200,24 @@ test('only an independent, assigned peer or designated reviewer can review and m
   assert.equal(receipt.sha,f.handoff.sha);
   assert.equal(receipt.mergeSha,f.result.mergeSha);
   assert.equal(receipt.prNumber,f.handoff.pr.number);
-  assert.deepEqual((await f.open(f.git,f.getBuild).execute('owner','project.review.status',target)).merge,receipt);
+  assert.deepEqual((await f.open(f.git).execute('owner','project.review.status',target)).merge,receipt);
 });
 
-test('a failed or mismatched build cannot authorize merge and approval does not carry forward to another SHA',async t=>{
+test('a peer approval does not carry forward to another Git head',async t=>{
   const f=await reviewFixture(t);
-  const pass=await f.getBuild();
-  let build=pass,dispatches=0;
-  const service=f.open({...f.git,merge:async()=>{dispatches++;return f.result;}},async()=>build);
+  let dispatches=0;
+  const service=f.open({...f.git,merge:async()=>{dispatches++;return f.result;}});
   await service.execute('ceo','project.review',f.approve);
-  for(const denied of [null,{...pass,status:'failed'},{...pass,commitSha:'f'.repeat(40)},{...pass,taskId:'other'},{...pass,projectId:'p-'+'0'.repeat(32)}]) {
-    build=denied;
-    await rejects(service.execute('ceo','project.merge',f.merge),409);
-  }
-  build=pass;
   const {handoff:updated}=await service.execute('engineer','project.commit',{...f.write,baseSha:f.handoff.sha,
     files:[{path:'public/index.html',content:'New tide forecast.'}],requestId:'update'});
   await rejects(service.execute('ceo','project.merge',f.merge),409);
-  build={...pass,commitSha:updated.sha};
   await rejects(service.execute('ceo','project.merge',{...f.merge,commitSha:updated.sha,requestId:'merge-updated'}),409);
   assert.equal(dispatches,0);
 });
 
 test('a definite branch-rule refusal releases the pending merge for a fresh review',async t=>{
   const f=await reviewFixture(t);
-  const service=f.open({...f.git,merge:async()=>{throw Object.assign(new Error('Branch protection requires additional checks.'),{status:409});}},f.getBuild);
+  const service=f.open({...f.git,merge:async()=>{throw Object.assign(new Error('Branch protection requires additional checks.'),{status:409});}});
   await service.execute('ceo','project.review',f.approve);
   await rejects(service.execute('ceo','project.merge',f.merge),409);
   const {review}=await service.execute('ceo','project.review',{...f.approve,decision:'changes',note:'Fix the required check.',requestId:'review-rejection'});
@@ -246,7 +236,7 @@ test('a pending external merge fences changes; a fresh broker reconciles an ambi
     attempts.push({sha:handoff.sha,...actors});
     entered.resolve();await release.promise;
     throw new Error('Response lost after provider applied the merge.');
-  }},f.getBuild);
+  }});
   await service.execute('ceo','project.review',f.approve);
   const pending=service.execute('ceo','project.merge',f.merge);
   await Promise.race([entered.promise,pending]);
@@ -262,7 +252,7 @@ test('a pending external merge fences changes; a fresh broker reconciles an ambi
   const recovered=f.open({...f.git,merge:async(handoff,actors)=>{
     attempts.push({sha:handoff.sha,...actors});
     return f.result;
-  }},f.getBuild);
+  }});
   const first=await recovered.execute('unrelated','project.merge',{...f.merge,reviewTaskId:peer.id,requestId:'recover'});
   assert.equal(first.merge.mergedBy,'ceo');
   assert.equal(first.merge.mergeSha,f.result.mergeSha);
@@ -280,7 +270,7 @@ test('a review is bound to its provider receipt before it can authorize a merge'
     entered.resolve();
     await release.promise;
     throw new Error('Lost provider review response');
-  }},f.getBuild);
+  }});
   const first=unreliable.execute('ceo','project.review',f.approve);
   await Promise.race([entered.promise,first]);
   try {
@@ -295,7 +285,7 @@ test('a review is bound to its provider receipt before it can authorize a merge'
   const recovered=f.open({...f.git,publishReview:async(h,metadata)=>{
     attempts.push(metadata);
     return f.git.publishReview(h,metadata);
-  }},f.getBuild);
+  }});
   const {review}=await recovered.execute('ceo','project.review',f.approve);
   assert.equal(review.publicationStatus,'published');
   assert.deepEqual(review.publication,{id:review.reviewId,url:null,sha:f.target.commitSha,prNumber:f.handoff.pr.number,state:'APPROVED'});
@@ -307,7 +297,7 @@ test('a review is bound to its provider receipt before it can authorize a merge'
 test('a public review refusal keeps a change request effective and a later decision can replace it',async t=>{
   const f=await reviewFixture(t);
   await f.service.execute('ceo','project.review',f.approve);
-  const denied=f.open({...f.git,publishReview:async()=>{throw Object.assign(new Error('Protected review.'),{status:403});}},f.getBuild);
+  const denied=f.open({...f.git,publishReview:async()=>{throw Object.assign(new Error('Protected review.'),{status:403});}});
   const change={...f.approve,decision:'changes',requestId:'changes-rejected'};
   await rejects(denied.execute('ceo','project.review',change),403);
   const rejected=(await denied.execute('owner','project.review.status',f.target)).review;
@@ -393,7 +383,7 @@ test('a missing reviewer App produces an actionable unapproved receipt until a l
   const f=await reviewFixture(t);
   const unavailable=f.open({...f.git,publishReview:async()=>{
     throw Object.assign(new Error('App enrollment required'),{status:503,reason:'reviewer_unconfigured'});
-  }},f.getBuild);
+  }});
   const {review}=await unavailable.execute('ceo','project.review',f.approve);
   assert.equal(review.reason,'reviewer_unconfigured');
   assert.equal(review.publicationStatus,'refused');

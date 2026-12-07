@@ -8,7 +8,7 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { PutTraceSegmentsCommand, XRayClient } from '@aws-sdk/client-xray';
 
 const operations = new Set([
-  'git.head','git.handoff','git.inspect','git.snapshot','git.review','git.merge','git.confirm_merge','git.reject','build.execute','mail.ingress','mail.dispatch','mail.receipt',
+  'git.head','git.handoff','git.inspect','git.snapshot','git.review','git.merge','git.confirm_merge','git.reject','mail.ingress','mail.dispatch','mail.receipt',
   'company.command', 'company.admin_read', 'worker.work', 'worker.decision', 'work.process', 'work.failure',
   'model.decision', 'browser.read', 'tool.execute', 'factory.hire', 'factory.reconcile',
   'resident.start', 'resident.heartbeat', 'resident.stop', 'deployment.probe',
@@ -46,8 +46,7 @@ const commandNames = new Set([
   'browser.document','browser.read','browser.frame','browser.screenshot','browser.download','governance.get','policy.get','policy.set',
   'promotion.list','promotion.propose','promotion.approve','grant.revoke',
   'project.create','project.list','project.get','project.history',
-  'project.attach','project.handoff','project.merge.confirm','project.commit','project.snapshot','project.review','project.merge','project.review.status','delivery.contract','delivery.build','delivery.preview','delivery.status',
-  'delivery.release','delivery.rollback','delivery.withdraw','delivery.expire','infra.list','infra.provision','infra.status','infra.remove',
+  'project.attach','project.handoff','project.merge.confirm','project.commit','project.snapshot','project.review','project.merge','project.review.status',
   'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup',
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',
   'deliveries.claim','deliveries.ack','deliveries.stage','deliveries.release','activity.list','admin.activity',
@@ -61,7 +60,7 @@ const counts = new Set(['prNumber','testsPassed','shellCommands','failedShellCom
 const identifier = /^(?:ceo|owner|[0-9a-f]{24,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[acdegmtw]-[0-9a-f]{16,64})$/;
 const releasePattern = /^[0-9a-f]{40,64}$/;
 const scopePattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[a-z][a-z0-9-]{0,30}$/;
-const services = new Set(['git','build','mail-in','mail-out','resident', 'worker', 'api', 'factory', 'company', 'mail', 'local']);
+const services = new Set(['git','mail-in','mail-out','resident', 'worker', 'api', 'factory', 'company', 'mail', 'local']);
 const propagator = new W3CTraceContextPropagator();
 
 function safeAttributes(attributes) {

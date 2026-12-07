@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { buildContract } from './static-template.mjs';
 import { createConversations } from './conversations.mjs';
 import { createWork } from './company-work.mjs';
 import { makeCompanyJournal } from './company-journal.mjs';
@@ -12,7 +11,6 @@ import { createSettings } from './company-settings.mjs';
 import { createKnowledge } from './company-knowledge.mjs';
 import { createGovernance } from './company-governance.mjs';
 import { createCompanyMail } from './company-mail.mjs';
-import { createInfrastructure } from './company-infrastructure.mjs';
 import { createPayments } from './company-payments.mjs';
 import { createProjects } from './company-projects.mjs';
 import { isChiefExecutive } from './executive.mjs';
@@ -53,13 +51,10 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
   const settings = createSettings({records,employee,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
   const mail = createCompanyMail({records,store,...adapters.mail,transport:adapters.mailTransport?.(records)});
   const work = createWork({ records, employee, ceoId, canReadSource, canUseMailSource:mail.canUseSource });
-  const projects = createProjects({records,store,work,git:adapters.git,nativeAuthoring:adapters.nativeAuthoring,
-    getBuild:async (actor,input)=>(await deployments()?.status(actor,input))?.build});
+  const projects = createProjects({records,store,work,git:adapters.git,nativeAuthoring:adapters.nativeAuthoring});
   const payments=createPayments({records,projects,slots:adapters.paymentSlots});
-  const infrastructure=createInfrastructure({records,projects,provider:adapters.infrastructure});
   const knowledge = createKnowledge({records,employee,files,conversations,projects});
   const browser = adapters.browser?.({records,employee,ceoId,files});
-  const deployments = () => adapters.deployments?.({records,projects});
   async function directoryProfile(row) {
     const person=profile(row);
     return {...person,canHire:await governance.canHire(person.id),soulPath:'agents/'+person.handle+'/SOUL.md',
@@ -117,7 +112,6 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
       requireOwner(actor);
       return {links:adapters.observability ?? null};
     }
-    if (op==='delivery.contract') return {contract:buildContract};
     if (op.startsWith('cost.')) return costs.execute(actor,op,input);
     if (op === 'directory' || op === 'directory.list') {
       const roster=await directory(actor === 'owner');
@@ -140,9 +134,6 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
         !(await settings.effective(actor,{})).settings.networkAccess) throw problem(403,'Network access is disabled for this employee.');
       return browser.execute(actor,op,input);
     }
-    if(op.startsWith('infra.') && ['provision','status','list','remove'].includes(op.slice(6))) return infrastructure[op.slice(6)](actor,input);
-    if(op.startsWith('delivery.') && adapters.deployments && ['build','preview','release','rollback','status','withdraw','expire'].includes(op.slice(9)))
-      return deployments()[op.slice(9)](actor,input);
     if(/^(policy|promotion|grant|governance)\./.test(op)) return governance.execute(actor,op,input);
     if (op === 'company.overview') {
       requireOwner(actor);

@@ -1,5 +1,4 @@
 import {interactiveResource} from './browser.mjs';
-import {shaFormat} from './project-source.mjs';
 import {isChiefExecutive} from './executive.mjs';
 // Trusted runtime supplies actor, work IDs, lease and idempotency keys. Decisions
 // describe business inputs only; no decision can call a generic broker command.
@@ -24,33 +23,25 @@ export const capabilityFields = {
   'promotion.approve':{proposalId:'string'}, 'grant.revoke':{employeeId:'string'},
   'project.create':{name:'string'}, 'project.list':{goalId:'?string'}, 'project.get':{projectId:'string'},
   'project.history':{projectId:'string',after:'?string'}, 'project.attach':{projectId:'string',goalId:'string'},
-  'project.snapshot':{projectId:'string',taskId:'string',commitSha:'string',path:'?string',offset:'?integer'},
   'project.review.status':{projectId:'string',taskId:'string',commitSha:'string'},
   'project.review':{projectId:'string',taskId:'string',commitSha:'string',decision:'codeReview',note:'string'},
-  'project.merge':{projectId:'string',taskId:'string',commitSha:'string'},
   'project.merge.confirm':{projectId:'string',taskId:'string',commitSha:'string'},
   'project.handoff':{projectId:'string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
-  'project.commit':{projectId:'string',baseSha:'?string',files:'files',remove:'?array'},
-  'delivery.contract':{},'delivery.build':{projectId:'string',commitSha:'string'},
-  'delivery.preview':{projectId:'string',buildId:'string',ttlHours:'?integer'},
-  'infra.provision':{projectId:'string',ttlHours:'integer'}, 'infra.status':{projectId:'string',resourceId:'string'},
-  'delivery.release':{projectId:'string',buildId:'string'},'delivery.rollback':{projectId:'string'},
-  'delivery.status':{projectId:'string',taskId:'string',commitSha:'string'},
 };
 const read = ['payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','knowledge.list','search',
-  'governance.get','promotion.list','project.list','project.get','project.history','project.snapshot','project.review.status','delivery.contract','delivery.status','infra.status'];
+  'governance.get','promotion.list','project.list','project.get','project.history','project.review.status'];
 const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.stop','browser.download','browser.screenshot'];
 const write = ['payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
 
 export function capabilitiesFor(ctx) {
-  if (ctx.kind === 'blocker') return ['delivery.contract','task.resume'];
+  if (ctx.kind === 'blocker') return ['files.list','files.read','task.resume'];
   if (ctx.kind === 'mail' && !ctx.trustedOwner || ctx.kind === 'message' && ctx.message.senderId !== 'owner' &&
       (!ctx.agent.managerId || ctx.message.senderId !== ctx.agent.managerId)) return [];
   const ops = [...read];
   if (ctx.canReadAwsCosts===true) ops.push('cost.report');
-  if (ctx.kind === 'task' || ctx.kind === 'review') ops.push('messages.receipts','project.review',ctx.nativeWorkspace ? 'project.merge.confirm' : 'project.merge');
+  if (ctx.kind === 'task' || ctx.kind === 'review') ops.push('messages.receipts','project.review','project.merge.confirm');
   if (!['review','close'].includes(ctx.kind)) ops.push(...write);
-  if (ctx.kind === 'task') ops.push('project.create',ctx.nativeWorkspace ? 'project.handoff' : 'project.commit','delivery.build','delivery.preview','delivery.release','delivery.rollback','infra.provision');
+  if (ctx.kind === 'task') ops.push('project.create','project.handoff');
   if (['message','plan','mail','task'].includes(ctx.kind)) ops.push('project.attach','task.resume');
   if (isChiefExecutive(ctx.agent) && ['message','plan','mail','task'].includes(ctx.kind)) ops.push('promotion.approve','grant.revoke');
   return ops;
@@ -74,8 +65,6 @@ function small(value,budget=10000) {
   }
   return visit(value);
 }
-
-const firstCommitHelp = 'This project has no committed handoff. Submit the initial files with project.commit and omit baseSha. The Git worker resolves the repository default branch.';
 
 export async function useCapability(op,input,{ctx,unit,execute,call,browse,signal}) {
   if (!Object.hasOwn(capabilityFields,op)) throw new Error('Unknown employee capability.');
@@ -105,48 +94,13 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   if (op === 'project.list') return small(await execute(op,{...input,goalId:input.goalId??ctx.goal?.id,limit:12}));
   if (op === 'project.create') return small(await call(op,{name:input.name,goalId:ctx.goal.id,taskId:unit.task.id}));
   if (op === 'project.handoff') return small(await call(op,{...input,taskId:unit.task.id}));
-  if (['project.review','project.merge','project.merge.confirm'].includes(op)) {
+  if (['project.review','project.merge.confirm'].includes(op)) {
     if (ctx.kind === 'review') {
       if (input.taskId !== unit.task.id) return {error:'Use the producing task currently under review.'};
       return small(await call(op,input));
     }
     return small(await call(op,{...input,reviewTaskId:unit.task.id}));
   }
-  if (op === 'project.snapshot') {
-    if (!shaFormat.test(input.commitSha)) {
-      const {project} = await execute('project.get',{projectId:input.projectId});
-      if (!project.latestHandoff) return {error:ctx?.nativeWorkspace ? 'No pull request is recorded. Open a PR from your checkout and record its number and SHA with project.handoff.' : firstCommitHelp};
-      const {taskId,sha} = project.latestHandoff;
-      return {error:'Use the producing task ID and exact commit SHA from a project handoff.',latest:{taskId,commitSha:sha}};
-    }
-    const snapshot=await execute(op,{projectId:input.projectId,taskId:input.taskId,commitSha:input.commitSha});
-    if (!input.path) return {commitSha:snapshot.commitSha,files:snapshot.files.map(f=>({path:f.path,size:f.content.length}))};
-    const file=snapshot.files.find(f=>f.path===input.path);
-    if(!file) return {error:'File is absent from the requested commit.'};
-    const offset=input.offset??0;
-    return {path:file.path,commitSha:snapshot.commitSha,offset,content:file.content.slice(offset,offset+6500),
-      ...(offset+6500<file.content.length&&{nextOffset:offset+6500})};
-  }
-  if(op==='project.commit') {
-    const {project}=await execute('project.get',{projectId:input.projectId});
-    const baseSha=input.baseSha??null;
-    const paths=new Map();
-    // Always use the recorded, exact base that the employee actually read, then
-    // preserve untouched files. The Git broker rejects an obsolete base.
-    if(baseSha) {
-      if (!project.latestHandoff) return {error:firstCommitHelp};
-      const history=await execute('project.history',{projectId:project.id,limit:100});
-      const handoff=history.handoffs.find(h=>h.sha===baseSha);
-      if (!handoff) return {error:'The base revision is outside the recent project history. Refresh the project.'};
-      const base=await execute('project.snapshot',{projectId:project.id,taskId:handoff.taskId,commitSha:baseSha});
-      for(const file of base.files) paths.set(file.path,file);
-    }
-    for(const path of input.remove??[]) paths.delete(path);
-    for(const file of input.files) paths.set(file.path,file);
-    return small(await call(op,{projectId:project.id,taskId:unit.task.id,baseSha,files:[...paths.values()]}));
-  }
-  if(op==='infra.provision')return small(await call(op,{...input,template:'temporary-queue-v1'}));
-  if(op==='delivery.build') return small(await call(op,{...input,taskId:unit.task.id}));
   if(op==='mail.get') {
     const result=await execute(op,input);
     return small({thread:result.thread,messages:result.messages?.map(({id,subject,text,from,createdAt})=>({id,subject,text,from,createdAt}))});

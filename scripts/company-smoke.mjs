@@ -418,9 +418,6 @@ export async function runCompanySmoke() {
     await second.context.close();
     console.log(
       'Company portal smoke passed for desktop, mobile, restart recovery, reviewed work, private chat and mail, protected file versions, model configuration, hiring policy and promotion, payment-method enrollment and revocation, Git handoffs and browser takeover.',
-      process.env.PEROTTINO_UI_DELIVERY === '1'
-        ? 'Docker build, preview, release, withdrawal and temporary sandbox queue passed.'
-        : '',
     );
   } finally {
     await browser?.close();

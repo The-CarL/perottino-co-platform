@@ -32,7 +32,7 @@ async function projectsPage(token) {
         'div',
         {},
         rows,
-        rows.children.length ? null : empty('Projects connect a goal to its source, builds and deployments.'),
+        rows.children.length ? null : empty('Projects link company goals to source code and reviewed handoffs.'),
         el('div', { class: 'page-more' }, more),
       ),
     ),
@@ -90,7 +90,6 @@ async function projectDialog(projectId) {
       { class: 'actions' },
       btn('Project conversation', () => projectConversations(p)),
       btn('Project decisions', () => knowledgeDialog(null, p.id)),
-      btn('Sandbox resources', () => projectResources(p)),
       btn('Link goal', () => projectForm(p)),
     ),
     el('h3', {}, 'Linked goals'),
@@ -113,7 +112,7 @@ async function projectDialog(projectId) {
     ),
     body,
   );
-  if (p.latestSha && p.latestTaskId) await deliveryPanel(p, p.latestTaskId, p.latestSha, body);
+  if (p.latestSha && p.latestTaskId) await reviewPanel(p, p.latestTaskId, p.latestSha, body);
 }
 async function projectConversations(project) {
   const conversations = await collect('conversations.list', 'conversations');
@@ -137,7 +136,15 @@ async function projectConversations(project) {
 
 async function handoffDialog(p, h) {
   const sourceUrl = h.native && !h.pr?.local ? 'https://github.com/'+h.repo+'/tree/'+h.sha+'/'+h.path : null;
-  const snapshot = sourceUrl ? null : await api('project.snapshot', { projectId: p.id, taskId: h.taskId, commitSha: h.sha });
+  let snapshot;
+  let snapshotError;
+  if (!sourceUrl) {
+    try {
+      snapshot = await api('project.snapshot', { projectId: p.id, taskId: h.taskId, commitSha: h.sha });
+    } catch (error) {
+      snapshotError = error.message;
+    }
+  }
   const body = el('div', { class: 'stack' });
   showDialog(
     'Source handoff',
@@ -153,7 +160,7 @@ async function handoffDialog(p, h) {
       ],
     ]),
     el('h3', {}, 'Committed files'),
-    sourceUrl ? webLink(sourceUrl, 'View files at this commit') : resourceList(
+    sourceUrl ? webLink(sourceUrl, 'View files at this commit') : snapshotError ? sectionNote(snapshotError) : resourceList(
       snapshot.files,
       (f) =>
         rowChoice(f.path, null, () =>
@@ -167,96 +174,11 @@ async function handoffDialog(p, h) {
     ),
     body,
   );
-  await deliveryPanel(p, h.taskId, h.sha, body);
+  await reviewPanel(p, h.taskId, h.sha, body);
 }
-async function deliveryPanel(p, taskId, commitSha, body) {
+async function reviewPanel(p, taskId, commitSha, body) {
   const args = { projectId: p.id, taskId, commitSha };
-  const [result, { review, merge }] = await Promise.all([
-    api('delivery.status', args),
-    api('project.review.status', args),
-  ]);
-  const build = result.build;
-  function operation(title, fields, button, op, params) {
-    form(title, [sectionNote(p.name + ' · ' + commitSha.slice(0, 12)), ...fields], button, async (data) => {
-      await change(op, { ...params, ...(data.has('hours') ? { ttlHours: Number(data.get('hours')) } : {}) });
-      await projectDialog(p.id);
-    });
-  }
-  const commands = el(
-    'div',
-    { class: 'actions' },
-    btn('Build and test', () => operation('Build committed source', [], 'Run build', 'delivery.build', args)),
-  );
-  if (build?.status === 'passed')
-    commands.append(
-      btn('Create preview', () =>
-        operation(
-          'Create preview',
-          [field('Lifetime (hours)', textControl('hours', 24, { type: 'number', min: 1, step: '1' }))],
-          'Create preview',
-          'delivery.preview',
-          { projectId: p.id, buildId: build.buildId },
-        ),
-      ),
-      btn('Release build', () =>
-        operation(
-          'Release build',
-          [sectionNote('Publish the approved build at the production URL.')],
-          'Publish release',
-          'delivery.release',
-          { projectId: p.id, buildId: build.buildId },
-        ),
-      ),
-    );
-  if (result.preview?.buildId)
-    commands.append(
-      btn(
-        'Remove preview',
-        () =>
-          operation(
-            'Remove preview',
-            [sectionNote('Withdraw the current temporary preview.')],
-            'Confirm removal',
-            'delivery.expire',
-            { projectId: p.id, buildId: result.preview.buildId },
-          ),
-        { class: 'danger' },
-      ),
-    );
-  if (result.production?.buildId)
-    commands.append(
-      btn(
-        'Withdraw production release',
-        () =>
-          operation(
-            'Withdraw production release',
-            [sectionNote('The production URL will stop serving this release.')],
-            'Confirm withdrawal',
-            'delivery.withdraw',
-            { projectId: p.id, buildId: result.production.buildId },
-          ),
-        { class: 'danger' },
-      ),
-    );
-  if (result.production?.previousBuildId)
-    commands.append(
-      btn('Roll back release', () =>
-        operation(
-          'Roll back release',
-          [sectionNote('Restore the previous successful production build.')],
-          'Confirm rollback',
-          'delivery.rollback',
-          { projectId: p.id },
-        ),
-      ),
-    );
-  const details = [
-    ['Build', build ? label(build.status) : 'No recorded build'],
-    ['Build detail', build?.reason],
-    ['Preview', result.preview && webLink(result.preview.url, 'Open preview', true)],
-    ['Expires', result.preview?.expiresAt && date(result.preview.expiresAt)],
-    ['Production', result.production && webLink(result.production.url, 'Open release', true)],
-  ];
+  const { review, merge } = await api('project.review.status', args);
   const reviewDetails = [
     ['Decision', review ? (review.decision === 'approve' ? 'Approved' : 'Changes requested') : 'Awaiting review'],
     ['Reviewer', review && nameOf(review.reviewerId)],
@@ -270,104 +192,5 @@ async function deliveryPanel(p, taskId, commitSha, body) {
     ['Confirmed by', merge?.confirmedBy && nameOf(merge.confirmedBy)],
     ['Merge commit', merge?.mergeSha],
   ];
-  body.replaceChildren(el('h3', {}, 'Pull request review'), facts(reviewDetails),
-    el('h3', {}, 'Builds and deployment'), facts(details), commands);
-}
-
-async function projectResources(project) {
-  const projectId = project.id;
-  const page = await api('infra.list', { projectId });
-  if (!page.enabled) {
-    showDialog(
-      'Sandbox resources',
-      sectionNote(project.name),
-      empty('A provisioning sandbox has not been configured for this project.'),
-    );
-    return;
-  }
-  const resources = el('ul', { class: 'resource-list' });
-  function append(rows) {
-    for (const resource of rows) {
-      resources.append(
-        rowChoice(
-          resource.resourceId,
-          'Private queue · Expires ' + date(resource.expiresAt),
-          () => inspectResource(project, resource.resourceId),
-          status(resource.status),
-        ),
-      );
-    }
-  }
-  append(page.resources);
-  let cursor = page.next;
-  const more = btn('More resources', async () => {
-    const nextPage = await api('infra.list', { projectId, after: cursor });
-    append(nextPage.resources);
-    cursor = nextPage.next;
-    more.hidden = !cursor;
-  });
-  more.hidden = !cursor;
-  showDialog(
-    'Sandbox resources',
-    sectionNote(project.name),
-    resources,
-    resources.children.length ? null : empty('No resources provisioned.'),
-    more,
-    btn(
-      'Provision temporary queue',
-      () =>
-        form(
-          'Provision temporary queue',
-          [
-            sectionNote('Create a private encrypted queue in the project sandbox.'),
-            field('Lifetime (hours)', textControl('hours', 24, { type: 'number', min: 1, step: '1' })),
-          ],
-          'Create queue',
-          async (data) => {
-            const resource = await change('infra.provision', {
-              projectId,
-              template: 'temporary-queue-v1',
-              ttlHours: Number(data.get('hours')),
-            });
-            await inspectResource(project, resource.resourceId);
-          },
-        ),
-      { class: 'primary' },
-    ),
-  );
-}
-async function inspectResource(project, resourceId) {
-  const resource = await api('infra.status', { projectId: project.id, resourceId });
-  showDialog(
-    'Private queue',
-    sectionNote(project.name),
-    facts([
-      ['Resource ID', resource.resourceId],
-      ['Template', resource.template],
-      ['Status', label(resource.status)],
-      ['Expires', date(resource.expiresAt)],
-      ['Queue URL', resource.url],
-    ]),
-    el(
-      'div',
-      { class: 'actions' },
-      btn('Back to resources', () => projectResources(project)),
-      resource.status === 'active'
-        ? btn(
-            'Remove queue',
-            () =>
-              form(
-                'Remove queue',
-                [sectionNote('Remove this project queue and its messages.'), sectionNote(resourceId)],
-                'Confirm queue removal',
-                async () => {
-                  await change('infra.remove', { projectId: project.id, resourceId });
-                  await projectResources(project);
-                },
-              ),
-            { class: 'danger' },
-          )
-        : null,
-    ),
-  );
+  body.replaceChildren(el('h3', {}, 'Pull request review'), facts(reviewDetails));
 }

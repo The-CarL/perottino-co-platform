@@ -11,7 +11,7 @@ const busy = () => fault(409,'Project review changed. Refresh and retry.');
 const audit = (actor,h,status) => ({actor,projectId:h.projectId,taskId:h.taskId,goalId:h.goalId,
   jobId:h.jobId,commitSha:h.sha,prNumber:h.pr.number,status});
 
-export function createProjectReviews({records,work,git,getBuild,project,claimed,request,now}) {
+export function createProjectReviews({records,work,git,project,claimed,request,now}) {
   async function target(actor,input) {
     const p=await project(actor,input.projectId);
     insist(typeof input.commitSha==='string' && shaFormat.test(input.commitSha),400,'An exact handoff commit SHA is required.');
@@ -153,15 +153,11 @@ export function createProjectReviews({records,work,git,getBuild,project,claimed,
       insist(state?.review?.decision==='approve' && state.review.publication,409,'A published independent approval of this commit is required.');
       insist(!p.pendingMerge || p.pendingMerge===h.sha,409,'A different merge is in progress.');
       insist(!(state.leaseUntil>now()),409,'This merge is in progress. Retry to reconcile it.');
-      insist(typeof git?.merge==='function' && typeof getBuild==='function',503,'Project merge services are unavailable.');
-      let pending=state.merge;
-      if (!pending) {
-        const build=await getBuild(actor,{projectId:p.id,taskId:h.taskId,commitSha:h.sha});
-        insist(build?.status==='passed' && build.testsPassed>0 && build.taskId===h.taskId &&
-          build.projectId===p.id && build.commitSha===h.sha,409,'A passing build for this task and exact commit is required.');
-        pending={projectId:p.id,taskId:h.taskId,sha:h.sha,prNumber:h.pr.number,buildId:build.buildId,status:'pending',
-          reviewerId:state.review.reviewerId,mergedBy:actor,requestedAt:new Date(now()).toISOString()};
-      }
+      insist(typeof git?.merge==='function',503,'Project merge services are unavailable.');
+      const pending=state.merge ?? {
+        projectId:p.id,taskId:h.taskId,sha:h.sha,prNumber:h.pr.number,status:'pending',
+        reviewerId:state.review.reviewerId,mergedBy:actor,requestedAt:new Date(now()).toISOString(),
+      };
       // Write the merge intent before contacting Git. Its fence survives process loss.
       const dispatchId=randomUUID();
       const changes=[write(catalog,p.id,p,{...fields(p),pendingMerge:h.sha}),

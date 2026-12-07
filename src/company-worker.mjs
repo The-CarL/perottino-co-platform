@@ -52,14 +52,12 @@ function unitId(actorId, unit) {
 // Carry verified identifiers and outcomes into a fresh journal page. Source,
 // private messages and browser content stay in the original worker journal.
 function priorReviewStep({decision:{op,input},result}) {
-  const summary = pick(result,['error','path','offset','nextOffset','commitSha','projectId','taskId','status','testsPassed','url']);
+  const summary = pick(result,['error','commitSha','projectId','taskId','status','url']);
   if (result.review) {
     summary.review = pick(result.review,['reviewerId','decision','commitSha','taskId','prNumber','publicationStatus','reason']);
     if (result.review.note) summary.review.note = result.review.note.slice(0,500);
     if (result.review.publication) summary.review.publication = pick(result.review.publication,['id','state','sha','prNumber','url']);
   }
-  if (result.build) summary.build = pick(result.build,['buildId','commitSha','taskId','status','testsPassed','reason']);
-  if (result.preview) summary.preview = pick(result.preview,['projectId','taskId','commitSha','buildId','url','expiresAt']);
   if (result.merge) summary.merge = pick(result.merge,['mergedBy','confirmedBy','sha','mergeSha','prNumber','status']);
   return {op,input:pick(input,['projectId','taskId','commitSha','path','offset','decision']),result:summary};
 }
@@ -344,7 +342,7 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
           if (!declined || error.code === 'MANAGER_DENIED') throw error;
           const unreadable = error.code === 'BROWSER_DOCUMENT_UNREADABLE' && ['browse','search'].includes(entry.steps[index].decision.op);
           result = { error:unreadable
-            ? 'This URL did not provide a readable document. Choose a public HTML or plain-text page. For a GitHub pull request, use the PR page or its /files page. For a company project, inspect the producing task and commit with project.snapshot and review the current SHA when authorized.'
+            ? 'This URL did not provide a readable document. Choose a public HTML or plain-text page. For a GitHub pull request, use the PR page or its /files page. For a company project, fetch the submitted commit in your checkout and review its exact SHA.'
             : 'The service declined this action (' + error.status + ').' };
         }
         entry = (await execute('journal.confirm',{id,index,result})).entry;
@@ -361,7 +359,7 @@ export async function runCompanyPulse({ actor, execute:command, decide, browse, 
             ...(r.handoff?.sha&&{sha:r.handoff.sha,branch:r.handoff.branch,pr:r.handoff.pr?.url??r.handoff.pr?.number}),
             ...(r.review?.commitSha && {review:pick(r.review,['reviewerId','decision','commitSha','taskId','publicationStatus','reason'])}),
             ...(r.merge?.mergeSha && {merge:pick(r.merge,['mergedBy','confirmedBy','sha','mergeSha','prNumber'])}),
-            ...pick(r,['projectId','commitSha','taskId','buildId','url','testsPassed','status']),
+            ...pick(r,['projectId','commitSha','taskId','url','status']),
             ...(r.session?.id&&{session:r.session.id}),...(r.file?.path&&{file:r.file.path,version:r.file.version})};
         });
         await execute('task.progress',{taskId:unit.task.id,claimToken:unit.claimToken,release:true,

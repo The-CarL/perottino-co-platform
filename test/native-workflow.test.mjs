@@ -5,10 +5,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { createDeployments } from '../src/company-deployments.mjs';
 import { createProjects } from '../src/company-projects.mjs';
 import { createWork } from '../src/company-work.mjs';
-import { handler as buildStatic } from '../src/delivery-executor.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { createGitHubProjects } from '../src/project-git.mjs';
 
@@ -26,7 +24,7 @@ async function git(cwd, ...args) {
   return stdout.trimEnd();
 }
 
-// Emulate the GitHub API surface the broker uses, reading every source object from the actual pushed repository.
+// The hosted broker needs only pull metadata and review receipts. Source and tests stay in the checkouts.
 function githubFixture(bareRepo) {
   const inspect = (...args) => git(bareRepo, ...args);
   const apiPrefix = '/repos/' + repository;
@@ -46,22 +44,6 @@ function githubFixture(bareRepo) {
         base: { ref: 'main', sha: pull.baseSha, repo: repoInfo },
       });
       if (path === '/pulls/1/reviews') return Response.json(reviews);
-      const [, group, kind, sha] = path.split('/');
-      assert.equal(group, 'git');
-      assert.match(sha, /^[a-f0-9]{40}$/);
-      if (kind === 'commits') return Response.json({ sha, tree: { sha: await inspect('rev-parse', sha + '^{tree}') } });
-      if (kind === 'trees') {
-        const listing = await inspect('ls-tree', '-l', ...(url.searchParams.has('recursive') ? ['-r'] : []), sha);
-        const tree = listing.split('\n').map(line => {
-          const [, mode, type, sha, size, path] = /^(\d+) (\w+) ([a-f0-9]+)\s+(\d+|-)\t(.+)$/.exec(line);
-          return { mode, type, sha, path, ...(size !== '-' && { size: Number(size) }) };
-        });
-        return Response.json({ sha, truncated: false, tree });
-      }
-      if (kind === 'blobs') {
-        const { stdout } = await exec('git', ['--git-dir', bareRepo, 'cat-file', 'blob', sha], { encoding: 'buffer' });
-        return Response.json({ sha, size: stdout.length, encoding: 'base64', content: stdout.toString('base64') });
-      }
     }
     if (path === '/pulls/1/reviews' && init.method === 'POST') {
       assert.equal(init.headers.Authorization, 'Bearer app-fixture');
@@ -103,9 +85,7 @@ test('an employee tests before push and a separate checkout reviews and confirms
   t.after(() => records.close());
   const store = { employee: async id => ({ id, managerId: id === 'ceo' ? null : 'ceo' }), ceoId: () => 'ceo' };
   const work = createWork({ records, employee: store.employee, ceoId: store.ceoId });
-  const projects = createProjects({ records, work, store, git: provider.git, nativeAuthoring: true,
-    getBuild: async (actor, target) => (await delivery.status(actor, target)).build });
-  const delivery = createDeployments({ records, projects, execute: buildStatic, origin: 'https://preview.invalid' });
+  const projects = createProjects({ records, work, store, git: provider.git, nativeAuthoring: true });
   const { goal } = await work.execute('owner', 'goal.create', {
     accountableId: 'ceo', outcome: 'A greeting app', successCriteria: 'Shows Hello', requestId: 'brief' });
   const { task } = await work.execute('ceo', 'task.create', {
@@ -121,14 +101,16 @@ test('an employee tests before push and a separate checkout reviews and confirms
   await writeFile(join(authorApp, 'test/greeting.test.mjs'), [
     "import test from 'node:test';",
     "import assert from 'node:assert/strict';",
-    "import build from '../build.mjs';",
-    "test('greeting', () => assert.strictEqual(build()[0].content, '<h1>Hello</h1>'));",
+    "import { greet } from '../greeting.mjs';",
+    "test('greeting', () => assert.equal(greet('Kai'), 'Hello, Kai'));",
   ].join('\n'));
-  const buildSource = greeting => 'export default () => [{path:"public/index.html",content:"<h1>' + greeting + '</h1>"}];\n';
-  await writeFile(join(authorApp, 'build.mjs'), buildSource('Goodbye'));
+  const greetingSource = greeting => 'export const greet = name => ' + JSON.stringify(greeting + ', ') + ' + name;\n';
+  await writeFile(join(authorApp, 'greeting.mjs'), greetingSource('Goodbye'));
+  // Native handoffs can include release assets larger than the optional inline source viewer allows.
+  await writeFile(join(authorApp, 'font.bin'), Buffer.alloc(70_000, 0xff));
   const runTests = cwd => exec(process.execPath, ['test/greeting.test.mjs'], { cwd, env: { PATH: process.env.PATH } });
   await assert.rejects(runTests(authorApp), error => error.code === 1);
-  await writeFile(join(authorApp, 'build.mjs'), buildSource('Hello'));
+  await writeFile(join(authorApp, 'greeting.mjs'), greetingSource('Hello'));
   await runTests(authorApp);
   assert.equal(await git(bare, 'for-each-ref', '--format=%(refname)', 'refs/heads/'), 'refs/heads/main');
   await git(author, 'add', project.path);
@@ -145,7 +127,6 @@ test('an employee tests before push and a separate checkout reviews and confirms
   assert.equal(handoff.sha, sha);
   assert.equal(handoff.branch, branch);
   assert.equal(handoff.pr.url, 'https://github.com/' + repository + '/pull/1');
-  assert.equal((await delivery.build('engineer', { ...target, requestId: 'build' })).testsPassed, 1);
   await work.execute('engineer', 'task.submit', { taskId: task.id, claimToken,
     evidence: [handoff.pr.url, sha], requestId: 'submit' });
 

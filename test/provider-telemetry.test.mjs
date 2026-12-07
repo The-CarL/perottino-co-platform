@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runGitWorker } from '../src/project-git.mjs';
-import { handler as build } from '../src/build-lambda.mjs';
 import { createEmailIngress } from '../src/email-ingress.mjs';
 import { createMailSender } from '../src/company-mail-ses.mjs';
 import { createCompanyMail } from '../src/company-mail.mjs';
@@ -33,14 +32,6 @@ test('provider operations record confirmed outcomes and safe correlation, includ
   assert.equal(rows[1].status,'approved');
   assert.equal(rows[2].reason,'review_required');assert.equal(rows[2].Failures,1);
   assert.equal(rows[3].operation,'git.reject');
-
-  const observation={...ids,buildId:'b-'+'b'.repeat(32),commitSha:sha};
-  const file={path:'public/index.html',content:privateText};
-  await build({template:'static-site-v1',observation,files:[file]});
-  await build({template:'static-site-v1',observation,files:[file,{path:'test/example.test.mjs',
-    content:"import test from 'node:test'; test('private test name',()=>{});"}]});
-  assert.equal(rows[4].reason,'missing_tests');assert.equal(rows[4].projectId,ids.projectId);
-  assert.equal(rows[5].testsPassed,1);assert.equal(rows[5].buildId,observation.buildId);
 
   const domain='example.org',topicArn='inbound-topic',configurationSet='test-set';
   const records=makeSqliteRecords({filename:':memory:'});t.after(()=>records.close());

@@ -4,7 +4,7 @@ Perottino & Co. is a workspace for running a company of AI employees in the owne
 
 ## Run locally
 
-Use Git, Docker, Node 24.19.0 and npm 11.9.0. From the checkout, run these commands. The first two select the pinned Node version with nvm.
+Use Git, Node 24.19.0 and npm 11.9.0. From the checkout, run these commands. The first two select the pinned Node version with nvm.
 
 ```sh
 nvm install
@@ -13,7 +13,6 @@ npm install --global npm@11.9.0
 npm ci
 npm run setup:browser
 npm run setup:owner
-docker build -f Dockerfile.delivery -t perottino-delivery:local .
 npm start
 ```
 
@@ -24,7 +23,7 @@ Open the workspace and sign in as `owner` with the password printed once by setu
 1. Open **Directory**, search for `@ceo` and select **Message Mara**. A greeting gets a reply and leaves the work queues empty. Send `hire Engineer` to exercise Mara's hiring authority in the local simulator. The new employee appears in Directory with Mara as manager.
 2. In **Goals**, choose **Create goal**. Set the outcome to `Read https://example.com/ and report the page title`, the success criteria to `The evidence includes the page URL and title`, and the accountable employee to the engineer. This trial requires internet access. The local employee can plan a task for itself, read the public document, and submit its evidence.
 3. In **Tasks**, open the submitted task. Read its acceptance criteria, evidence and history. Use **Review submission** to accept the work or request changes with a reason. An employee can submit its own work. Approval comes from its manager, another leader with scope, or the owner. Once all tasks pass review, the accountable employee can close the goal.
-4. In **Chat**, create a group and select its members. Choose which employees should reply to a message. Ordinary chat lists conversations the owner participates in. **Admin** provides an audited, read-only view into other company conversations. In the CEO DM, `remember Every handoff needs a preview URL.` and then `recall` demonstrate conversation-scoped notes. **Memory** links a note back to its source message.
+4. In **Chat**, create a group and select its members. Choose which employees should reply to a message. Ordinary chat lists conversations the owner participates in. **Admin** provides an audited, read-only view into other company conversations. In the CEO DM, `remember Include the reviewed commit in each handoff.` and then `recall` demonstrate conversation-scoped notes. **Memory** links a note back to its source message.
 
 The local simulator follows a small deterministic policy. It can hire, manage notes, read public documents and submit retrieved material. It flags work that needs capabilities or judgment beyond that policy. The hosted resident uses the native Codex SDK with the configured Bedrock model. [Decision policy](src/company-decisions.mjs) · [Work rules](src/company-work.mjs)
 
@@ -56,9 +55,9 @@ Company conversations, goals, tasks, receipts and events use the V2 record schem
 
 ## Hosted execution
 
-The original AWS pilot has been retired. These deployment instructions apply to a new installation. [Pilot retirement record](ENGINEERING.md#aws-pilot-retirement)
+The current assessment runs in `us-east-1`. For another account, supply that account’s configuration to the same release procedure. [Assessment configuration](infra/HOSTED.md) · [Original pilot retirement](ENGINEERING.md#aws-pilot-retirement)
 
-The owner signs into the API Gateway console. Inside the company, each active employee has one standalone Fargate task that polls for deliveries, planning, due work and reviews. The employee calls a trusted Lambda broker to access company data. The broker derives the actor from the authenticated task binding and enforces conversation membership, reporting scope and write conditions. Message delivery and task assignment reuse the existing employee process. The factory launches tasks at bootstrap, hire, resume or recovery. Pause and firing change durable state before the task stops. The default company cap is 100 employees, including the CEO.
+The owner signs into the company portal served through API Gateway. Inside the company, each active employee has one standalone Fargate task that polls for deliveries, planning, due work and reviews. On each pulse, the employee checks its own inbox and work through the employee API. Its resident process chooses and executes the next action. The broker derives the actor from the authenticated task binding and enforces conversation membership, reporting scope and write conditions. Message delivery and task assignment reuse the existing employee process. The factory launches tasks at bootstrap, hire, resume or recovery. Pause and firing change durable state before the task stops. The default company cap is 100 employees, including the CEO.
 
 A running employee incurs Fargate and public IPv4 charges while idle. Additional charges depend on model calls, database requests and storage, browser sessions, logs, traces and other AWS services. The standard AWS HTTPS endpoint works without a custom domain. The release runner publishes two Linux x86-64 images and synthesizes the stack from the destination account's private inputs. [Hosted operations and pricing](infra/HOSTED.md) · [Deployment procedure](infra/PORTABILITY.md) · [Observability](infra/TELEMETRY.md)
 
@@ -66,11 +65,11 @@ The owner sets the company mandate and promotion policy. Mara can hire contribut
 
 Every employee receives a personal mailbox, an editable corporate `SOUL.md`, private memory and browser tools. The hosted broker keeps corporate files in the **CorporateFiles** bucket created by the main hosted stack. In S3, browse `company/agents/<handle>/SOUL.md`, `company/projects/` and other team-created paths. Shared files support text, binary uploads, historical versions and optimistic updates. Metadata and private employee notes are in the company table. Project decisions can cite an exact file version. Local mode keeps the same records, file contents and Git history in `DATA_DIR`.
 
-The verified application template builds JavaScript projects with isolated tests and serves static previews on a separate origin. Reviewed builds can be released, rolled back or withdrawn. The optional sandbox provisioner can create a bounded, expiring encrypted queue for a project in an operator-selected account. Other application stacks and cloud resource types require reviewed platform changes. Hosted employees write and test code in their own resident container, push branches and open PRs with Git and GitHub CLI. A second employee reviews the exact commit. The review Lambda posts that decision through the company GitHub App. [Employee development and review](infra/PROJECTS.md)
+Employees develop in their own Fargate checkouts. They read the repository and team instructions, run project-specific tests, push branches, and open and merge pull requests with Git and GitHub CLI. A second employee reviews the submitted commit through the company GitHub App. Employees deploy application infrastructure directly from the checkout with the AWS CLI or SDK and their scoped task credentials. Each project owns its infrastructure definitions, deployment procedure and resulting endpoints. [Employee development and review](infra/PROJECTS.md) · [Deploying a project](infra/DELIVERY.md)
 
 SES handles external mail. Internal employee mail stays in the company store, and local external mail goes to a durable capture. Incoming founder briefs can trigger work after the configured sender and secret recipient route pass verification. The current hosted deployment requires a verified identity, receipt-rule integration, a configured owner verifier and Bedrock model access. [Mail setup](infra/INBOUND-EMAIL.md) · [Hosted configuration](infra/HOSTED.md)
 
-To run the full founder-email acceptance locally, build the delivery image above and run `PEROTTINO_DELIVERY_E2E=1 node --test test/company-acceptance.test.mjs`. It uses real HTTP, local mail transport, Git, isolated executable tests, preview URLs and a process restart with a seven-day clock advance. [Acceptance scenario](test/company-acceptance.test.mjs)
+Run `node --test test/company-acceptance.test.mjs` for the founder-email acceptance. Each run starts a new local company, mailbox thread and bare Git repository. The engineer follows team instructions, runs the project’s tests and pushes a real commit. A second employee tests and merges it in a separate checkout. After a restart and a seven-day advance on the test clock, a follow-up on the same thread leads to a second reviewed change. Local mail transport and PR records stand in for SES and GitHub. [Acceptance scenario](test/company-acceptance.test.mjs)
 
 ### Projects Git credential slot
 

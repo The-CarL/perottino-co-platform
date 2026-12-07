@@ -120,7 +120,7 @@ test('the hosted template grants cost reads only to the broker and fixes its lin
   const config=await fixture('example-hosted.json');
   const dir=await mkdtemp(join(tmpdir(),'cost-synth-')); t.after(()=>rm(dir,{recursive:true,force:true}));
   const {Resources:r}=synthHosted(config,await fixture('example-provenance.json'),dir).template;
-  for(const name of ['WorkerTask','State','CorporateFiles','FactoryFn','Logs','WorkerRole','DeliveryExecutor']) {
+  for(const name of ['WorkerTask','State','CorporateFiles','FactoryFn','Logs','WorkerRole','ProjectRuntimeRole']) {
     assert.equal(r[name].Properties.Tags.find(row=>row.Key===assessmentTag).Value,
       '11111111-1111-4111-8111-111111111111-example');
   }

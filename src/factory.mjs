@@ -9,8 +9,6 @@ import { makeDynamoRecords } from './foundation-records.mjs';
 import { withSpan, flushTelemetry, operationFailure } from './telemetry.mjs';
 import { createCloudStore } from './cloud-store.mjs';
 import { hostedAdapters } from './company-adapters.mjs';
-import { reconcileInfrastructure } from './company-infrastructure.mjs';
-import { expirePreviews } from './company-deployments.mjs';
 import { createCompanyFiles } from './company-files.mjs';
 import { createFactoryState } from './factory-state.mjs';
 import { isValidEmployeeLimit, maxCompanyEmployees } from './headcount.mjs';
@@ -211,11 +209,8 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
   async function repair() {
     const company = await state.company();
     if (!company) return;
-    if(adapters && recordsFor) {
-      const records=recordsFor();
-      await expirePreviews(records);
-      if(adapters.infrastructure) await reconcileInfrastructure(records,adapters.infrastructure);
-      if(adapters.blobs) await createCompanyFiles({records,blobs:adapters.blobs,employee:id=>store.employee(id)}).repair();
+    if(adapters?.blobs && recordsFor) {
+      await createCompanyFiles({records:recordsFor(),blobs:adapters.blobs,employee:id=>store.employee(id)}).repair();
     }
     const page = await store.employeePage({ cursor: company.cursor, limit: maxPage });
     let replace = true, launches = 0;

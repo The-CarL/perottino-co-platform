@@ -105,14 +105,14 @@ function createWorker(store, runner, browser, turnTimeoutMs, mode) {
 }
 
 export function createApp({ dataDir, username, passwordHash, publicOrigin, runner = runTurn, browser = makeBrowser(),
-  publicDir = resolve(root, 'public'), turnTimeoutMs = 120000, foundations = true, decide } = {}) {
+  publicDir = resolve(root, 'public'), turnTimeoutMs = 120000, foundations = true, nativeWorkspace = false, decide } = {}) {
   const mode = process.env.PEROTTINO_AGENT_MODE ?? 'local';
   if (!['local', 'bedrock'].includes(mode)) throw new Error('PEROTTINO_AGENT_MODE must be local or bedrock.');
   if (mode === 'bedrock' && (foundations ? !decide : runner === runTurn)) validateWorkerConnection();
   if (!Number.isSafeInteger(turnTimeoutMs) || turnTimeoutMs <= 0) throw new Error('Invalid turn timeout.');
   const auth = createOwnerAuth({ username, passwordHash, publicOrigin });
   const store = createStore(dataDir);
-  const worker = foundations ? createLocalCompany({ dataDir, store, mode,
+  const worker = foundations ? createLocalCompany({ dataDir, store, mode, nativeWorkspace,
     decide: decide ?? (mode === 'bedrock' ? requestCompanyDecision : undefined), browse: browser, turnTimeoutMs })
     : createWorker(store, runner, browser, turnTimeoutMs, mode);
   const ownerControl = action => {
@@ -122,7 +122,6 @@ export function createApp({ dataDir, username, passwordHash, publicOrigin, runne
     return result;
   };
   const server = createServer(createConsoleHandler({ store, auth, publicDir, mode, onEnqueued: worker.wake, ownerControl, company: worker.company }));
-  server.once('listening',()=>{if(worker.start) worker.start().catch(()=>console.error('Local project hosting could not start.'));});
   server.headersTimeout = 15000;
   server.requestTimeout = 30000;
   let closing;

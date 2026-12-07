@@ -3,16 +3,13 @@ import { makeSqliteRecords } from './foundation-records.mjs';
 import { createCompanyService } from './company-service.mjs';
 import { runCompanyPulse } from './company-worker.mjs';
 
-import { reconcileInfrastructure } from './company-infrastructure.mjs';
-import { expirePreviews } from './company-deployments.mjs';
 import { localAdapters } from './company-adapters.mjs';
 
 function denied() { return Object.assign(new Error('Employee action denied.'), { status: 403 }); }
 
-export function createLocalCompany({ dataDir, store, mode = 'local', decide, browse, turnTimeoutMs }) {
+export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorkspace = false, decide, browse, turnTimeoutMs }) {
   const records = makeSqliteRecords({ filename: join(dataDir, 'company.sqlite') });
-  const resources=localAdapters({dataDir,records});
-  const {adapters}=resources;
+  const adapters=localAdapters({dataDir,nativeWorkspace});
   const active = new Map();
   const pending = new Set();
   const nextPulse = new Map();
@@ -52,7 +49,7 @@ export function createLocalCompany({ dataDir, store, mode = 'local', decide, bro
     // Recheck the binding inside each SQLite write transaction, including after asynchronous model/tool calls.
     const guarded = { get: records.get, list: records.list, transact: changes => records.transact(changes, check) };
     const service = createCompanyService({ records: guarded, store, adapters, control: controlFor(person) });
-    return runCompanyPulse({ actor: person, mode, decide, browse, signal, workerId: 'local-' + person.id,
+    return runCompanyPulse({ actor: person, mode, nativeWorkspace, decide, browse, signal, workerId: 'local-' + person.id,
       onSettings:runtime=>nextPulse.set(person.id,Date.now()+1000*(runtime?.settings?.pulseSeconds ?? 30)),
       execute(op, input) { check(); return service.execute(person.id, op, input); } });
   }
@@ -88,24 +85,15 @@ export function createLocalCompany({ dataDir, store, mode = 'local', decide, bro
     });
   }
   const timer = setInterval(()=>wake(true), 5000);
-  let maintenance;
-  const cleanup = setInterval(()=>{
-    maintenance ??= Promise.all([reconcileInfrastructure(records,adapters.infrastructure),expirePreviews(records)])
-      .catch(()=>console.error('Local project expiry check failed.')).finally(()=>{maintenance=undefined;});
-  },300000);
-  cleanup.unref();
   timer.unref();
   wake();
-  return { company, wake, suspend, start:resources.listen, close: records.close, async stop() {
+  return { company, wake, suspend, close: records.close, async stop() {
     stopping = true;
     clearInterval(timer);
-    clearInterval(cleanup);
-    await maintenance;
     clearImmediate(scheduled);
     pending.clear();
     const jobs = [...active.values()];
     for (const job of jobs) job.controller.abort();
     await Promise.allSettled(jobs.map(job => job.done));
-    await resources.close();
   } };
 }

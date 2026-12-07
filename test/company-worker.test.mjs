@@ -1,18 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { execFile } from 'node:child_process';
-import { mkdtemp,rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
+import { localBlobs } from '../src/company-files.mjs';
 import test from 'node:test';
 import { createCompanyService } from '../src/company-service.mjs';
 import { createEmployeeFactory } from '../src/factory.mjs';
 import { brokerDocumentReader } from '../src/agentcore-browser.mjs';
-import { createLocalProjectGit } from '../src/project-git-local.mjs';
-import { createDeployments } from '../src/company-deployments.mjs';
-import { handler as executeBuild } from '../src/delivery-executor.mjs';
 import { employmentWrites } from '../src/company-governance.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { companyCommand } from '../src/resident.mjs';
@@ -89,7 +85,7 @@ test('a reviewer changes document sources after a definitive broker refusal and 
     assert.equal(ctx.kind,'review');
     if (!ctx.steps.length) return choice('browse',{url:origin+'/api/pr'});
     if (ctx.steps.length===1) {
-      assert.match(ctx.steps[0].result.error,/plain-text page.*\/files.*project\.snapshot.*current SHA/);
+      assert.match(ctx.steps[0].result.error,/plain-text page.*\/files.*checkout.*exact SHA/);
       assert.doesNotMatch(ctx.steps[0].result.error,/private upstream diagnostic/);
       return choice('browse',{url:origin+'/pr/files'});
     }
@@ -101,7 +97,9 @@ test('a reviewer changes document sources after a definitive broker refusal and 
 });
 
 test('a report can ask its manager for help on a task in a private goal and receive a scoped clarification',async t=>{
-  const {exec,pulse,staff}=fixture(t);
+  const dir=await mkdtemp(join(tmpdir(),'company-guidance-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const {exec,pulse,staff}=fixture(t,{blobs:localBlobs(dir)});
   for (const [id,managerId] of [['lead','ceo'],['engineer','lead'],['peer','ceo']]) {
     staff.set(id,{id,handle:id,name:id,role:id,managerId,desiredState:'active'});
   }
@@ -115,7 +113,7 @@ test('a report can ask its manager for help on a task in a private goal and rece
     return (await exec('engineer',op,{taskId:id,claimToken,note,requestId:randomUUID()})).task;
   };
   await hold(other,'task.wait','Waiting on someone else.');
-  const blocked=await hold(taskId,'task.block','Tests import node:fs and the sandbox rejects it.');
+  const blocked=await hold(taskId,'task.block','The project has no documented build command.');
   await assert.rejects(exec('lead','goal.get',{goalId:goal.id}),{status:403});
   const queue=async actor=>(await exec(actor,'worker.poll',{workerId:actor,leaseMs:150000})).blockedTasks;
   assert.deepEqual((await queue('lead')).map(row=>row.id),[taskId]);
@@ -125,6 +123,8 @@ test('a report can ask its manager for help on a task in a private goal and rece
   staff.get('engineer').managerId='ceo';
   assert.deepEqual(await queue('lead'),[]);
   staff.get('engineer').managerId='lead';
+  const guide={path:'guidance/building.md',text:'Use the test command in the project README.'};
+  await exec('peer','files.write',{...guide,expectedVersion:0,requestId:'share-guidance'});
   const oneStep={execute:async (op,input)=>{
     if (op==='task.resume') {
       assert.equal(input.taskId,taskId);
@@ -136,16 +136,16 @@ test('a report can ask its manager for help on a task in a private goal and rece
   }};
   await pulse('lead',ctx=>{
     assert.equal(ctx.kind,'blocker');
-    assert.deepEqual(ctx.allowed.slice().sort(),['delivery.contract','pass','task.resume']);
+    assert.deepEqual(ctx.allowed.slice().sort(),['files.list','files.read','pass','task.resume']);
     assert.equal(ctx.task.progress,blocked.progress);
     assert.equal(JSON.stringify(ctx).includes(goal.outcome),false);
-    return choice('delivery.contract');
+    return choice('files.read',{path:guide.path});
   },oneStep);
   await pulse('lead',ctx=>{
-    assert.equal(ctx.steps[0].result.contract.template,'static-site-v1');
+    assert.equal(ctx.steps[0].result.file.text,guide.text);
     return choice('task.resume',{taskId:other,clarification:'Act on a different task.'});
   },oneStep);
-  const clarification='Import the pure renderer and assert the returned HTML.';
+  const clarification='Follow the shared build instructions and run the project tests.';
   await pulse('lead',ctx=>{
     assert.match(ctx.steps[1].result.error,/this notice/);
     return choice('task.resume',{taskId,clarification});
@@ -168,14 +168,14 @@ test('a report can ask its manager for help on a task in a private goal and rece
   assert.equal((await exec('owner','task.get',{taskId})).task.status,'blocked');
 });
 
-test('a manager who keeps reading a blocker spends five decisions and leaves the task blocked',async t=>{
+test('a manager who repeatedly targets the wrong task spends five decisions and leaves the task blocked',async t=>{
   const {exec,pulse,staff}=fixture(t);
   staff.set('engineer',{id:'engineer',handle:'eng',name:'Eng',role:'Engineer',managerId:'ceo',desiredState:'active'});
   const {goal}=await exec('owner','goal.create',{accountableId:'ceo',outcome:'Resolve a blocker',successCriteria:'Reviewed',requestId:'goal'});
   const {task}=await exec('ceo','task.create',{goalId:goal.id,assigneeId:'engineer',title:'Build',acceptance:'Test',requestId:'assign'});
   await pulse('engineer',()=>choice('task.block',{note:'More information needed.'}));
   let decisions=0;
-  await pulse('ceo',()=>{decisions++;return choice('delivery.contract');});
+  await pulse('ceo',()=>{decisions++;return choice('task.resume',{taskId:'unrelated',clarification:'Retry.'});});
   assert.equal(decisions,5);
   assert.equal(await pulse('ceo',()=>assert.fail('exhausted blocker must be idle')),'idle');
   assert.equal((await exec('owner','task.get',{taskId:task.id})).task.status,'blocked');
@@ -443,7 +443,7 @@ test('project review tools bind the peer assignment and the submitted work to th
   const note = {decision:'approve',note:'Verified the filter tests against the shipped module.'};
   const actions = [
     choice('project.review',{...target,...note}),
-    choice('project.merge',target),
+    choice('project.merge.confirm',target),
   ];
   for (const action of actions) {
     assert.deepEqual(checkCompanyDecision(action),action);
@@ -470,65 +470,6 @@ test('project review tools bind the peer assignment and the submitted work to th
   assert.throws(() => checkCompanyDecision(choice('project.review',{...target,...note,decision:'accept'})));
 });
 
-test('a peer resident reviews the shipped source and merges a passing project revision through its assigned task',async t=>{
-  const directory=await mkdtemp(join(tmpdir(),'resident-peer-review-'));
-  t.after(()=>rm(directory,{recursive:true,force:true}));
-  const repo=join(directory,'projects.git');
-  const {pulse,exec,staff}=fixture(t,{git:createLocalProjectGit({directory:repo}),
-    deployments:args=>createDeployments({...args,origin:'http://localhost',execute:executeBuild})});
-  for (const [id,role] of [['author','Engineer'],['peer','Reviewer']]) {
-    staff.set(id,{id,handle:id,name:id,role,managerId:'ceo',desiredState:'active'});
-  }
-  const {goal}=await exec('owner','goal.create',{accountableId:'ceo',outcome:'Greeting app',successCriteria:'Independently reviewed app on main',requestId:'goal'});
-  const assign=async (id,title)=> (await exec('ceo','task.create',{goalId:goal.id,assigneeId:id,title,acceptance:title,requestId:'assign-'+id})).task;
-  const authorTask=await assign('author','Publish the tested app');
-  const reviewTask=await assign('peer','Inspect and merge the passing revision');
-  const files=[
-    {path:'public/index.html',content:'<p>Hello</p>'},
-    {path:'public/app.mjs',content:'export const greeting="Hello";'},
-    {path:'test/app.test.mjs',content:"import test from 'node:test'; import assert from 'node:assert/strict'; import {greeting} from '../public/app.mjs'; test('greeting',()=>assert.strictEqual(greeting,'Hello'));"},
-  ];
-  let target;
-  await pulse('author',({steps})=>{
-    if (!steps.length) return choice('project.create',{name:'Greeting'});
-    const projectId=steps[0].result.project.id;
-    if (steps.length===1) return choice('project.commit',{projectId,files});
-    target={projectId,taskId:authorTask.id,commitSha:steps[1].result.handoff.sha};
-    if (steps.length===2) return choice('delivery.build',{projectId,commitSha:target.commitSha});
-    assert.equal(steps[2].result.status,'passed');
-    return choice('task.submit',{note:'One test passed',evidence:[target.commitSha]});
-  });
-  let merged;
-  await pulse('peer',({task,steps})=>{
-    assert.equal(task.id,reviewTask.id);
-    if (!steps.length) return choice('project.snapshot',{...target,path:'public/app.mjs'});
-    if (steps.length===1) {
-      assert.equal(steps[0].result.content,files[1].content);
-      return choice('delivery.status',target);
-    }
-    if (steps.length===2) {
-      assert.equal(steps[1].result.build.testsPassed,1);
-      return choice('project.review',{...target,decision:'approve',note:'Verified the implementation and passing build.'});
-    }
-    if (steps.length===3) {
-      const {review} = steps[2].result;
-      assert.equal(review.reviewerId,'peer');
-      assert.equal(review.publicationStatus,'published');
-      assert.equal(review.publication.sha,target.commitSha);
-      return choice('project.merge',target);
-    }
-    merged=steps[3].result.merge;
-    assert.equal(merged.status,'merged');
-    if (steps.length===4) return choice('project.review.status',target);
-    assert.equal(steps[4].result.merge.mergeSha,merged.mergeSha);
-    return choice('task.submit',{note:'Merged the approved revision',evidence:[merged.mergeSha]});
-  });
-  const git=(...args)=>promisify(execFile)('git',['--git-dir',repo,...args]).then(r=>r.stdout.trim());
-  assert.equal(await git('rev-parse','main'),merged.mergeSha);
-  assert.equal(await git('show','main:apps/'+target.projectId+'/public/app.mjs'),files[1].content);
-  assert.equal((await exec('owner','task.get',{taskId:reviewTask.id})).task.status,'submitted');
-});
-
 for (const legacy of [false,true]) test(`a submitted review resumes six confirmed decisions after ${legacy?'a legacy retry limit':'a normal pulse'}`,async t=>{
   const {pulse,exec,staff}=fixture(t);
   staff.set('ada',{id:'ada',name:'Ada',role:'Engineer',managerId:'ceo',desiredState:'active'});
@@ -542,11 +483,11 @@ for (const legacy of [false,true]) test(`a submitted review resumes six confirme
   const issuedMerges=new Set();
   const execute=async (op,input)=>{
     if (op==='journal.get' && !journalId) journalId=input.id;
-    if (op==='project.snapshot') {
-      ops.push(op); return {commitSha:sha,files:files.map(path=>({path,content:'source body '+path}))};
+    if (op==='files.read') {
+      ops.push(op); return {file:{path:input.path,text:'source body '+input.path,version:1}};
     }
-    if (op==='delivery.status') {ops.push(op);return {build:{...target,status:'passed',testsPassed:2}};}
-    if (op==='project.merge') {
+    if (op==='project.get') {ops.push(op);return {project:{id:target.projectId}};}
+    if (op==='project.merge.confirm') {
       ops.push(op);
       if (!issuedMerges.has(input.requestId)) {
         issuedMerges.add(input.requestId);throw new Error('Response lost after merge');
@@ -561,8 +502,8 @@ for (const legacy of [false,true]) test(`a submitted review resumes six confirme
     return exec('ceo',op,input);
   };
   const prepare=({steps})=>{
-    if(steps.length<4)return choice('project.snapshot',{...target,path:files[steps.length]});
-    if(steps.length===4)return choice('delivery.status',target);
+    if(steps.length<4)return choice('files.read',{path:files[steps.length]});
+    if(steps.length===4)return choice('project.get',{projectId:target.projectId});
     assert.equal(steps.length,5);
     return choice('project.review',{...target,decision:codeDecision,note:'Reviewed the exact head.'});
   };
@@ -573,15 +514,14 @@ for (const legacy of [false,true]) test(`a submitted review resumes six confirme
   }
   const finish=({task:submitted,steps})=>{
     assert.equal(submitted.id,task.id);
-    assert.deepEqual(steps.slice(0,6).map(s=>s.op),[...files.map(()=>'project.snapshot'),'delivery.status','project.review']);
+    assert.deepEqual(steps.slice(0,6).map(s=>s.op),[...files.map(()=>'files.read'),'project.get','project.review']);
     assert.equal(steps[0].input.path,files[0]);
     assert.equal(JSON.stringify(steps).includes('source body'),false);
-    assert.equal(steps[4].result.build.testsPassed,2);
     assert.equal(steps[5].result.review.decision,codeDecision);
     assert.equal(steps[5].result.review.commitSha,sha);
     assert.equal(steps[5].result.review.publication.state,'COMMENTED');
     if (!legacy) {
-      if(steps.length===6)return choice('project.merge',target);
+      if(steps.length===6)return choice('project.merge.confirm',target);
       assert.equal(steps[6].result.merge.sha,sha);
     }
     return choice('task.review',{decision:taskDecision,note:'Evaluated the recorded result'});
@@ -644,7 +584,9 @@ test('a native employee gets a checkout and a busy heartbeat only for assigned w
     assert.equal(ctx.task.id,task.id);
     assert.equal(ctx.nativeWorkspace,true);
     assert.ok(ctx.allowed.includes('project.handoff'));
-    assert.ok(!ctx.allowed.includes('project.commit'));
+    assert.ok(ctx.allowed.includes('project.merge.confirm'));
+    assert.ok(!ctx.allowed.some(op => op.startsWith('delivery.') || op.startsWith('infra.')));
+    for (const retired of ['project.commit','project.snapshot','project.merge']) assert.ok(!ctx.allowed.includes(retired));
     return choice('task.progress',{note:'Tested checkout'});
   },options);
   assert.deepEqual(heartbeats,['busy']);

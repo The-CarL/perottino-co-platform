@@ -1,5 +1,5 @@
 import { App, CfnOutput, CfnResource, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
-import { addProjectDelivery } from './project-delivery.mjs';
+import { projectDeploymentAccess } from './project-permissions.mjs';
 import { bucketName, infrastructureNames } from './naming.mjs';
 import { resourceTags } from './foundation.mjs';
 import { isValidEmployeeLimit, maxCompanyEmployees } from '../src/headcount.mjs';
@@ -10,19 +10,19 @@ const functions = {
   ManagerFn: ['employee-api', 'Handle authenticated employee commands and tool requests.'],
   FactoryFn: ['agent-factory', 'Manage the employee lifecycle and reconcile resident Fargate tasks.'],
   GitFn: ['github-review', 'Publish independent GitHub reviews and verify project handoffs and merges.'],
-  DeliveryExecutor: ['project-build', 'Run the approved project build and test operations.'],
-  DeliveryReader: ['project-sites', 'Serve published project previews and production sites.'],
 };
 const components = {
   Hosted: 'company-runtime', State: 'company-state', CorporateFiles: 'company-files', Logs: 'company-activity',
   WorkerSecurityGroup: 'employee-network', Cluster: 'employees', WorkerTask: 'employee-worker',
   ExecutionRole: 'employee-task-launch', WorkerRole: 'employee-runtime', WebRole: 'owner-console',
-  FactoryRole: 'company-operations', GitRole: 'github-review', DeliveryExecutorRole: 'project-build', DeliveryReaderRole: 'project-sites',
+  FactoryRole: 'company-operations', GitRole: 'github-review', ProjectRuntimeRole: 'project-runtime',
   StoppedWork: 'employee-task-stopped', RepairRule: 'employee-reconciliation', HttpApi: 'owner-portal',
-  Stage: 'owner-portal-stage', Domain: 'owner-portal-domain', DeliveryApi: 'project-sites', DeliveryStage: 'project-sites-stage',
+  Stage: 'owner-portal-stage', Domain: 'owner-portal-domain',
   ResidentFailureAlarm: 'employee-failures',
   ...Object.fromEntries(Object.entries(functions).map(([id, [purpose]]) => [id, purpose])),
 };
+// Older release inventories can carry per-resource attribution for these retired logical IDs.
+const retiredIds = new Set(['DeliveryExecutor', 'DeliveryReader', 'DeliveryExecutorRole', 'DeliveryReaderRole', 'DeliveryApi', 'DeliveryStage']);
 
 const workerSizes = { small: ['256', '1024'], medium: ['512', '1024'], large: ['1024', '2048'] };
 
@@ -86,7 +86,8 @@ function validate(c) {
 
 export function synthHosted(config, provenance, outdir) {
   const { repo, profile,models,resources } = validate(config);
-  const tags = resourceTags(provenance, Object.keys(components));
+  const overrides = Object.fromEntries(Object.entries(provenance.overrides ?? {}).filter(([id]) => !retiredIds.has(id)));
+  const tags = resourceTags({ ...provenance, overrides }, Object.keys(components));
   const scope = tags.Hosted['factory:s'];
   const names = infrastructureNames(scope, config);
   const existing = config.existingDeployment ?? false;
@@ -178,7 +179,17 @@ export function synthHosted(config, provenance, outdir) {
   } });
   // X-Ray's ingestion API authorizes only Resource '*'. No app role needs trace read or administration.
   const traceWrite = allow('xray:PutTraceSegments', '*');
-  const workerRole = role('WorkerRole', ecs, [traceWrite,
+  const projects = projectDeploymentAccess({
+    account, region, scope, resourceNamePrefix: config.resourceNamePrefix, factoryScopedNames: config.factoryScopedNames,
+  });
+  // Creation date, commit and run attribution belong to the employee's deployment, not this platform release.
+  const workloadTags = {
+    ...Object.fromEntries(['managed-by', 'project-id', 'project-name', 'environment', 'owner', 'provenance-version']
+      .map(key => ['factory:' + key, tags.Hosted['factory:' + key]])),
+    'factory:source-repo': projectsRepo, 'factory:repo-name': projectsRepo.split('/')[1], ...projects.tags,
+  };
+  const projectRuntime = role('ProjectRuntimeRole', lambda, projects.runtimeStatements);
+  const workerRole = role('WorkerRole', ecs, [traceWrite, ...projects.workerStatements(arn(projectRuntime)),
     allow('lambda:InvokeFunction', functionArn('ManagerFn')),
     allow(['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'], resources),
     { ...allow('bedrock:InvokeModel', 'arn:aws:bedrock:' + region + ':' + account + ':project/default'),
@@ -193,6 +204,9 @@ export function synthHosted(config, provenance, outdir) {
       Environment: Object.entries({ NODE_ENV: 'production', ...telemetryEnv, PEROTTINO_SERVICE: 'resident', PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1',
         PEROTTINO_FACTORY_MANAGER_ARN: functionArn('ManagerFn'), PEROTTINO_BEDROCK_MODEL: config.bedrockModel,
         PEROTTINO_WORKSPACE: '/work', PEROTTINO_PROJECTS_REPOSITORY: projectsRepo,
+        PEROTTINO_PROJECT_AWS_PREFIX: projects.prefix, PEROTTINO_PROJECT_AWS_SCOPE: scope,
+        PEROTTINO_PROJECT_BUCKET_PREFIX: projects.bucketPrefix,
+        PEROTTINO_PROJECT_RUNTIME_ROLE_ARN: arn(projectRuntime), PEROTTINO_PROJECT_AWS_TAGS: JSON.stringify(workloadTags),
         PEROTTINO_BEDROCK_MODELS:models.map(m=>m.id).join(','),PEROTTINO_BROWSER_VIA_BROKER:'1' }).map(([Name, Value]) => ({ Name, Value })),
       LogConfiguration: { LogDriver: 'awslogs', Options: { 'awslogs-region': region, 'awslogs-group': logs.ref, 'awslogs-stream-prefix': 'employee' } },
     }] }));
@@ -211,7 +225,6 @@ export function synthHosted(config, provenance, outdir) {
 
   const taskArnPattern = ecsArn + 'task/' + clusterName + '/*';
   const sameCluster = { ArnEquals: { 'ecs:cluster': arn(cluster) } };
-  const delivery = addProjectDelivery({stack,resource,role,fn,arn,allow,logWrite,state,names,account,region});
   const gitRole = role('GitRole',lambda,[logWrite,
     ...(gitSecret ? [allow('secretsmanager:GetSecretValue',gitSecret)] : []),
     ...(reviewerSecret ? [allow('secretsmanager:GetSecretValue',reviewerSecret)] : []),
@@ -224,9 +237,6 @@ export function synthHosted(config, provenance, outdir) {
   },55);
   const browserActions=['bedrock-agentcore:StartBrowserSession','bedrock-agentcore:StopBrowserSession',
     'bedrock-agentcore:GetBrowserSession','bedrock-agentcore:ConnectBrowserAutomationStream'];
-  const sandbox=config.sandboxProvisioner;
-  if(sandbox) requireField(/^[0-9]{12}$/.test(sandbox.account) && /^[a-z]{2}-[a-z]+-\d$/.test(sandbox.region) &&
-    /^[a-z0-9]{10}$/.test(sandbox.apiId),'scoped sandboxProvisioner account/region/apiId');
   const paymentSecretArn='arn:aws:secretsmanager:'+region+':'+account+':secret:/factory/'+scope+'/payment-methods/';
   const paymentSecrets=[paymentSecretArn+'company/pm-*',paymentSecretArn+'p-*/pm-*'];
   const paymentSetupTags={StringEquals:{'aws:RequestTag/factory:s':scope,'aws:RequestTag/perottino:assessment':scope,'aws:RequestTag/perottino:purpose':'employee-payment-method'},
@@ -238,10 +248,9 @@ export function synthHosted(config, provenance, outdir) {
     'arn:aws:ce:us-east-1:'+account+':/GetCostAndUsage',
   ]);
   const costTagStatus=allow('ce:ListCostAllocationTags','*');
-  const factoryRole = role('FactoryRole', lambda, [costRead,costTagStatus,logWrite, traceWrite, delivery.invokeStatement,allow('lambda:InvokeFunction',arn(gitWorker)),
+  const factoryRole = role('FactoryRole', lambda, [costRead,costTagStatus,logWrite, traceWrite, allow('lambda:InvokeFunction',arn(gitWorker)),
     {...allow(['secretsmanager:CreateSecret','secretsmanager:TagResource'],paymentSecrets),Condition:paymentSetupTags},
     allow('secretsmanager:DescribeSecret',paymentSecrets),
-    ...(sandbox?[allow('execute-api:Invoke','arn:aws:execute-api:'+sandbox.region+':'+sandbox.account+':'+sandbox.apiId+'/sandbox/POST/resources')]:[]),
     allow('s3:ListBucket',arn(files)),allow(['s3:GetObject','s3:PutObject'],[arn(files)+'/objects/*',arn(files)+'/company/*']),allow(browserActions,browser),
     ...(config.browserProfiles?.length?[allow(['bedrock-agentcore:StartBrowserSession','bedrock-agentcore:SaveBrowserSessionProfile'],
       [browser,...config.browserProfiles.map(p=>'arn:aws:bedrock-agentcore:'+region+':'+account+':browser-profile/'+p.id)])]:[]),scopedItems(write, ['DIRECTORY', 'AGENT#*', 'FACTORY#*', 'V2#*']),
@@ -257,14 +266,11 @@ export function synthHosted(config, provenance, outdir) {
   const groupId = sg.getAtt('GroupId').toString();
   const dashboardName = names.label(region + '-operations');
   const factoryConfig = { PEROTTINO_COST_ACCOUNT:account, PEROTTINO_PAYMENT_SLOT_LABEL:names.label('payment-method'), PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1', PEROTTINO_STATE_TABLE: state.ref,
-    ...(sandbox&&{PEROTTINO_SANDBOX_API_ORIGIN:'https://'+sandbox.apiId+'.execute-api.'+sandbox.region+'.amazonaws.com',PEROTTINO_SANDBOX_API_REGION:sandbox.region}),
     PEROTTINO_PROJECTS_REPOSITORY:projectsRepo, PEROTTINO_FILES_BUCKET:files.ref, PEROTTINO_PROJECTS_GIT_ARN:arn(gitWorker),
-    PEROTTINO_DELIVERY_EXECUTOR_ARN:delivery.executorArn,PEROTTINO_DELIVERY_ORIGIN:delivery.origin,
     PEROTTINO_BEDROCK_MODEL:config.bedrockModel,PEROTTINO_BEDROCK_MODELS:models.map(m=>m.id).join(','),
     ...(config.browserProfiles?.length && {PEROTTINO_BROWSER_PROFILES:JSON.stringify(config.browserProfiles)}),
     ...(config.mailDomain && {PEROTTINO_MAIL_DOMAIN:config.mailDomain}),
     ...(config.mailOutbound===true && config.mailDomain && {PEROTTINO_MAIL_OUTBOUND:'1'}),
-    ...(config.deliveryPolicy && {PEROTTINO_DELIVERY_POLICY:JSON.stringify(config.deliveryPolicy)}),
     PEROTTINO_COMPANY_LOG_GROUP: logs.ref, PEROTTINO_OPERATIONS_DASHBOARD: dashboardName,
     PEROTTINO_CLUSTER_ARN: arn(cluster), PEROTTINO_TASK_DEFINITION_ARN: workerTask.ref,
     PEROTTINO_PUBLIC_SUBNET_IDS: config.publicSubnetIds.join(','), PEROTTINO_SECURITY_GROUP_ID: groupId,
@@ -345,6 +351,9 @@ export function synthHosted(config, provenance, outdir) {
     Statistic: 'Sum', Period: 300, EvaluationPeriods: 1, Threshold: 3,
     ComparisonOperator: 'GreaterThanOrEqualToThreshold', TreatMissingData: 'notBreaching',
   });
+  new CfnOutput(stack, 'ProjectResourcePrefix', { value: projects.prefix });
+  new CfnOutput(stack, 'ProjectBucketPrefix', { value: projects.bucketPrefix });
+  new CfnOutput(stack, 'ProjectRuntimeRoleArn', { value: arn(projectRuntime) });
   new CfnOutput(stack, 'CompanyLogGroup', { value: logs.ref });
   new CfnOutput(stack, 'OperationsDashboard', { value: dashboard.ref });
   new CfnOutput(stack, 'ResidentFailureAlarmName', { value: alarm.ref });

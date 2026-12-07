@@ -40,7 +40,7 @@ test('runtime bootstrap allocates an account-local registry, owner slot and scop
     assert.equal(condition, 'KeepExistingNames');
     assert.deepEqual(omitted, {Ref:'AWS::NoValue'});
     const oldSources = legacy.Condition.ArnEquals['aws:SourceArn'].map(a => a['Fn::Sub']);
-    assert.deepEqual(oldSources.map(a => a.split('-r-').at(-1)).sort(), ['a','b','e','f','g','m','o','s','u','z']);
+    assert.deepEqual(oldSources.map(a => a.split('-r-').at(-1)).sort(), ['a','e','f','g','m','o','s']);
     assert.ok(oldSources.every(a => a.startsWith('arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-')));
     const sources = pull.Condition.ArnEquals['aws:SourceArn'].map(a => a['Fn::Sub']);
     const expectedPurposes = [...lambdaPurposes].sort();

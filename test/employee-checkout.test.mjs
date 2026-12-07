@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -24,12 +24,31 @@ function context(kind = 'task') {
 }
 
 test('only assigned work and review turns can use their bound employee checkout', async t => {
-  configure(t, { PEROTTINO_WORKSPACE:'/work', AGENT_ID:'ada', GH_TOKEN:'fixture-writer' });
+  const dir = await mkdtemp(path.join(tmpdir(),'co-shell-config-'));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  configure(t, {
+    PEROTTINO_WORKSPACE:dir, AGENT_ID:'ada', GH_TOKEN:'fixture-writer',
+    AWS_ACCESS_KEY_ID:'synthetic-operator', AWS_SECRET_ACCESS_KEY:'synthetic-key',
+    AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:'/v2/credentials/synthetic',
+    PEROTTINO_PROJECT_AWS_PREFIX:'test-app-', PEROTTINO_PROJECT_BUCKET_PREFIX:'test-bucket-', PEROTTINO_PROJECT_AWS_TAGS:'{"purpose":"test"}',
+  });
   const call = async (ctx, expected) => {
     const Stub = class {
       constructor(options) {
         assert.equal(options.config.features.shell_tool, expected);
+        assert.equal(options.config.project_doc_max_bytes, expected ? undefined : 0);
         assert.equal(options.env.GH_TOKEN, expected ? 'fixture-writer' : undefined);
+        assert.equal(options.env.AWS_ACCESS_KEY_ID, undefined);
+        assert.equal(options.env.AWS_SECRET_ACCESS_KEY, undefined);
+        if (expected) {
+          const policy = options.config.shell_environment_policy;
+          assert.ok(policy.include_only.includes('AWS_CONTAINER_CREDENTIALS_RELATIVE_URI'));
+          assert.ok(!policy.include_only.some(key => ['AWS_*','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_PROFILE'].includes(key)));
+          assert.equal(options.env.AWS_DEFAULT_REGION, options.env.AWS_REGION);
+          assert.equal(options.env.PEROTTINO_PROJECT_AWS_PREFIX, 'test-app-');
+          assert.equal(options.env.PEROTTINO_PROJECT_BUCKET_PREFIX, 'test-bucket-');
+          assert.equal(options.env.PEROTTINO_PROJECT_AWS_TAGS, '{"purpose":"test"}');
+        }
       }
       startThread(options) {
         assert.equal(options.sandboxMode === 'danger-full-access', expected);
@@ -38,6 +57,7 @@ test('only assigned work and review turns can use their bound employee checkout'
     };
     return companySdkDecision(ctx, undefined, {CodexImplementation: Stub});
   };
+  await call(context('task'), true);
   for (const kind of ['mail','message','blocker','plan']) await call(context(kind), false);
   const offline = context();
   offline.runtime.settings.networkAccess = false;
@@ -62,6 +82,8 @@ test('an employee builds and tests locally before a push, then resumes its check
     'test -n "$GH_TOKEN" && git init -q && git switch -qc task-42 && printf "module.exports = false;\\n" > app.cjs && printf "require(\x27node:assert\x27).equal(require(\x27./app.cjs\x27), true);\\n" > test.cjs && node test.cjs',
     'printf "module.exports = true;\\n" > app.cjs && node test.cjs && git add app.cjs test.cjs && git commit -qm tested && git status --porcelain',
   ];
+  const projectGuide = 'Run the module tests with node test.cjs before pushing.';
+  let sawGuide = false;
   let callCount = 0;
   let failure;
   const observed = [];
@@ -70,6 +92,7 @@ test('an employee builds and tests locally before a push, then resumes its check
       const chunks=[];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks));
+      if (JSON.stringify(body.input).includes(projectGuide)) sawGuide = true;
       assert.match(req.headers.authorization,/^AWS4-HMAC-SHA256 /);
       assert.ok(!JSON.stringify(body).includes('synthetic-writer-token'));
       const outputs = body.input?.filter?.(entry => entry.type === 'function_call_output') ?? [];
@@ -124,8 +147,10 @@ test('an employee builds and tests locally before a push, then resumes its check
   assert.equal(await readFile(path.join(checkout,'app.cjs'),'utf8'),'module.exports = true;\n');
   assert.equal(execFileSync('git',['-C',checkout,'log','-1','--format=%an']).toString().trim(),'Ada Reed');
   assert.equal(execFileSync('git',['--git-dir',remote,'branch','--list']).toString(),'');
+  await writeFile(path.join(checkout,'AGENTS.md'),projectGuide);
   steps = ['git remote add origin '+remote+' && git push -q origin task-42'];
   await run('task');
+  assert.ok(sawGuide,'The next native Codex turn receives the project’s AGENTS.md');
   assert.equal(execFileSync('git',['--git-dir',remote,'rev-parse','refs/heads/task-42']).toString(),
     execFileSync('git',['-C',checkout,'rev-parse','HEAD']).toString());
   const tested = execFileSync('git',['-C',checkout,'rev-parse','HEAD']).toString().trim();

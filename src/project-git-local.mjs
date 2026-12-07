@@ -22,7 +22,7 @@ async function git(repo, args, input = '', env = {}, strictUtf8 = false) {
   const data = Buffer.concat(out);
   if (!strictUtf8) return data.toString('utf8');
   try { return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(data); }
-  catch { throw fault(400,'The preview requires UTF-8 project files.'); }
+  catch { throw fault(400,'The source snapshot requires UTF-8 project files.'); }
 }
 function identity(at) {
   return { GIT_AUTHOR_NAME:author.name,GIT_AUTHOR_EMAIL:author.email,GIT_AUTHOR_DATE:at,
@@ -101,13 +101,13 @@ export function createLocalProjectGit({ directory }) {
       const files = [];
       let total = 0;
       const entries = rows.split('\0').filter(Boolean);
-      insist(entries.length > 0 && entries.length <= 64,400,'A preview supports 1–64 files.');
+      insist(entries.length > 0 && entries.length <= 64,400,'A source snapshot supports 1–64 files.');
       for (const entry of entries) {
         const match = /^(100644|100755) blob ([0-9a-f]{40}) +([0-9]+)\t([^\0]+)$/u.exec(entry);
-        insist(match,400,'The preview requires regular project files.');
+        insist(match,400,'The source snapshot requires regular project files.');
         const [, ,hash,size,path] = match;
         total += Number(size) + Buffer.byteLength(path);
-        insist(total <= 65_536,400,'The preview exceeds 64 KiB.');
+        insist(total <= 65_536,400,'The source snapshot exceeds 64 KiB.');
         const content = await git(repo,['cat-file','blob',hash],'',{},true);
         files.push({path,content});
       }

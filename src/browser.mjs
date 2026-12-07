@@ -230,7 +230,7 @@ export async function validatePublicPage(raw,{origins,fixtureOrigin,signal=Abort
   return {url,address};
 }
 
-export async function interactiveResource({raw,origins,method,headers={},body,fixtureOrigin,signal,site=false}) {
+export async function interactiveResource({raw,origins,method,headers={},body,fixtureOrigin,signal}) {
   const {url,address}=await validatePublicPage(raw,{origins,fixtureOrigin,signal});
   if(!['GET','HEAD','POST'].includes(method)||method==='POST'&&(!origins||url.protocol!=='https:')||body?.length>65536)
     throw new Error('Unsupported browser request.');
@@ -253,10 +253,6 @@ export async function interactiveResource({raw,origins,method,headers={},body,fi
           // Passive HTML/forms keep background scripts, WebRTC, service workers
           // and unattended network activity out of a disconnected browser.
           'content-security-policy':"default-src 'none'; img-src data: http: https:; style-src 'unsafe-inline' http: https:; script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; frame-ancestors 'none'; sandbox allow-forms allow-same-origin"};
-        if(site) {
-          filtered['content-security-policy']="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; sandbox allow-scripts";
-          filtered['access-control-allow-origin']='*';
-        }
         const cookies=origins && secure && res.headers['set-cookie']?.join('\n');
         const location=res.headers.location;
         if([301,302,303,307,308].includes(res.statusCode)&&location){

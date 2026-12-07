@@ -67,16 +67,17 @@ async function server(dataDir,offset=0) {
   return {api,email,completion,close,pid:child.pid,until};
 }
 
-test('founder email triggers delegation and a tested preview, then a fresh company maintains it a week later',
-  {skip:process.env.PEROTTINO_DELIVERY_E2E!=='1',timeout:150_000},async t=>{
+test('founder email triggers native checkout, independent review and merge; company resumes the project a week later',
+  {timeout:150_000},async t=>{
     const dataDir=await mkdtemp(join(tmpdir(),'company-delivery-acceptance-'));
     let app;
     t.after(async()=>{await app?.close();await rm(dataDir,{recursive:true,force:true});});
     app=await server(dataDir);
     const firstPid=app.pid;
     assert.equal((await app.api('directory')).agents.length,1);
+    await app.api('settings.update',{scope:'company',requestId:'test-pulse',settings:{pulseSeconds:5}});
     await app.api('policy.set',{requestId:'founder-policy',allowCeoPromotions:true,maxDirectReports:3});
-    const brief={number:1,text:'Build a small public reference app showing the ISO country codes for Canada and the United States.'};
+    const brief={number:1,text:'Build a command-line reference for the ISO country codes for Canada and the United States.'};
     await app.email(brief); await app.email(brief);
     const first=await app.completion(1);
     const {agents}=await app.api('directory');
@@ -88,17 +89,19 @@ test('founder email triggers delegation and a tested preview, then a fresh compa
     assert.equal(initialTask.status,'done');
     const {projects:[project]}=await app.api('project.list');
     const v1=project.latestHandoff;
-    const firstStatus=await app.api('delivery.status',{projectId:project.id,taskId:initialTask.id,commitSha:v1.sha});
-    const firstUrl=firstStatus.preview.url;
-    assert.ok(first.reply.text.includes(firstUrl));
+    const reviewStatus = handoff => app.api('project.review.status',{projectId:project.id,taskId:handoff.taskId,commitSha:handoff.sha});
+    const firstStatus = await reviewStatus(v1);
+    assert.equal(firstStatus.review.publication.state,'APPROVED');
+    assert.equal(firstStatus.review.reviewerId,'ceo');
+    assert.equal(firstStatus.merge.mergeSha,v1.sha);
+    assert.ok(first.reply.text.includes(v1.sha));
     assert.equal(first.messages.filter(m=>m.direction==='inbound').length,1);
-    assert.equal(firstStatus.build.testsPassed,1);
+    assert.equal(v1.native,true);
     assert.equal(v1.pr.local,true);
     assert.equal(v1.pr.url,null);
     const git=(...args)=>execFileSync('git',['--git-dir',join(dataDir,'projects.git'),...args],{encoding:'utf8'}).trim();
-    assert.equal(git('rev-parse','refs/perottino/reviews/'+v1.jobId),v1.sha);
+    assert.equal(git('rev-parse','main'),v1.sha);
     assert.equal(git('rev-parse','refs/heads/'+v1.branch),v1.sha);
-    assert.ok((await (await fetch(firstUrl)).text()).includes('CA, US'));
     const internal=(await app.api('mail.list')).threads.find(thread=>thread.subject==='Country data handoff');
     const forwarded=(await app.api('mail.get',{threadId:internal.id})).messages.find(m=>m.direction==='internal');
     assert.equal(forwarded.from,engineer.handle+'@company.invalid');
@@ -106,7 +109,6 @@ test('founder email triggers delegation and a tested preview, then a fresh compa
     await app.close();
     app=await server(dataDir,7*24*60*60*1000);
     assert.notEqual(app.pid,firstPid);
-    await app.until(async()=>{try {return (await fetch(firstUrl)).status===404;} catch {return false;}},'Week-old preview expires');
     const change={number:2,reference:'<capture-'+first.reply.id+'@email.amazonses.com>',text:'Add the region to each existing country code on the same app.'};
     await app.email(change);
     const second=await app.completion(2);
@@ -119,18 +121,18 @@ test('founder email triggers delegation and a tested preview, then a fresh compa
     assert.equal(v2.baseSha,v1.sha);
     assert.notEqual(v1.taskId,v2.taskId);assert.notEqual(v1.pr.number,v2.pr.number);
     assert.equal(git('rev-parse',v2.sha+'^'),v1.sha);
-    assert.equal(git('rev-parse','refs/perottino/reviews/'+v2.jobId),v2.sha);
+    assert.equal(git('rev-parse','main'),v2.sha);
     assert.equal(git('show',v2.sha+':'+project.path+'/README.md'),'Public reference sample from ISO 3166-1.');
-    const status=await app.api('delivery.status',{projectId:project.id,taskId:v2.taskId,commitSha:v2.sha});
-    assert.ok(second.reply.text.includes(status.preview.url));
-    assert.equal(status.build.testsPassed,1);
-    const preview=await fetch(status.preview.url);
-    assert.equal(preview.status,200);assert.match(await preview.text(),/CA \/ Americas, US \/ Americas/);
+    assert.match(git('show',v2.sha+':'+project.path+'/countries.mjs'),/CA \/ Americas, US \/ Americas/);
+    const secondStatus=await reviewStatus(v2);
+    assert.equal(secondStatus.review.publication.state,'APPROVED');
+    assert.equal(secondStatus.merge.mergeSha,v2.sha);
+    assert.ok(second.reply.text.includes(v2.sha));
     const {versions}=await app.api('files.versions',{path:'projects/country-sample/release.json'});
     assert.deepEqual(versions.map(v=>v.version).sort(),[1,2]);
     assert.equal((await app.api('knowledge.list',{projectId:project.id})).memories.length,1);
     const goals=(await app.api('goal.list')).goals;
     assert.equal(goals.length,2);assert.ok(goals.every(g=>g.status==='done'));
     t.diagnostic('Two verified deliveries and two captured founder replies. '+
-      'The first and second real local Git review refs ended at '+v1.sha.slice(0,12)+' and '+v2.sha.slice(0,12)+'.');
+      'The first and second independently reviewed local Git handoffs were '+v1.sha.slice(0,12)+' and '+v2.sha.slice(0,12)+'.');
 });

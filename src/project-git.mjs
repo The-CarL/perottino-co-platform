@@ -76,18 +76,18 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
     const projectTree = apps && await checkDirectory(api,apps,handoff.projectId);
     insist(projectTree,409,'The project directory is missing from this commit.');
     const listing = await api('/git/trees/'+projectTree+'?recursive=1');
-    insist(!listing.truncated && Array.isArray(listing.tree),409,'The project exceeds preview limits.');
+    insist(!listing.truncated && Array.isArray(listing.tree),409,'The project exceeds source snapshot limits.');
     const blobs = listing.tree.filter(entry => entry.type !== 'tree');
-    insist(blobs.length > 0 && blobs.length <= 64,400,'A preview supports 1–64 files.');
+    insist(blobs.length > 0 && blobs.length <= 64,400,'A source snapshot supports 1–64 files.');
     let total = 0;
     for (const entry of blobs) {
       insist(entry.type === 'blob' && ['100644','100755'].includes(entry.mode) &&
         typeof entry.path === 'string' && Number.isSafeInteger(entry.size) && entry.size >= 0,
-      400,'The preview requires regular project files.');
+      400,'The source snapshot requires regular project files.');
       treeSha(entry);
       total += entry.size + Buffer.byteLength(entry.path);
     }
-    insist(total <= 65_536,400,'The preview exceeds 64 KiB.');
+    insist(total <= 65_536,400,'The source snapshot exceeds 64 KiB.');
     const files = await Promise.all(blobs.map(async entry => {
       const blob = await api('/git/blobs/'+entry.sha);
       insist(treeSha(blob) === entry.sha && blob.encoding === 'base64' && typeof blob.content === 'string',
@@ -96,7 +96,7 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
       insist(bytes.length === entry.size,502,'GitHub returned an incomplete blob.');
       let content;
       try { content = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes); }
-      catch { throw fault(400,'The preview requires UTF-8 project files.'); }
+      catch { throw fault(400,'The source snapshot requires UTF-8 project files.'); }
       return {path:entry.path,content};
     }));
     return sourceFiles(files);

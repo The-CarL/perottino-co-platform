@@ -6,7 +6,7 @@ const slug = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const scopePattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-(.+)$/;
 export const lambdaPurposes = Object.freeze([
   'owner-console', 'owner-api', 'employee-api', 'agent-factory', 'github-review',
-  'project-build', 'project-sites', 'mail-inbound', 'mail-outbound', 'sandbox-queue',
+  'mail-inbound', 'mail-outbound',
 ]);
 
 export function infrastructureNames(scope, { resourceNamePrefix, factoryScopedNames = false } = {}) {

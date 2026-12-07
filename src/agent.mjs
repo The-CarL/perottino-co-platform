@@ -244,21 +244,25 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
       truncation_policy: { mode: 'tokens', limit: 10_000 },
     }] }));
     const env = { PATH: '/usr/bin:/bin', HOME: base, CODEX_HOME: codexHome, TMPDIR: base, AWS_REGION: region };
+    const projectEnv = ['PEROTTINO_PROJECT_AWS_PREFIX', 'PEROTTINO_PROJECT_BUCKET_PREFIX', 'PEROTTINO_PROJECT_AWS_SCOPE',
+      'PEROTTINO_PROJECT_AWS_TAGS', 'PEROTTINO_PROJECT_RUNTIME_ROLE_ARN'];
     // Git uses the image's github.com credential helper. Forward the writer token
     // through process environments only; never interpolate it into CLI flags or prompts.
     let shellEnvironment = { inherit: 'none' };
     if (employeeWork) {
       Object.assign(env, {
         PATH: [path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'].join(':'),
-        GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0',
+        AWS_DEFAULT_REGION: region, AWS_PAGER: '', GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0',
         GIT_AUTHOR_NAME: employeeWork.name, GIT_COMMITTER_NAME: employeeWork.name,
         GIT_AUTHOR_EMAIL: employeeWork.email, GIT_COMMITTER_EMAIL: employeeWork.email,
         ...(process.env.GH_TOKEN && { GH_TOKEN: process.env.GH_TOKEN }),
       });
-      // Codex normally drops variables containing TOKEN. Select the employee shell
-      // environment explicitly; the CLI's Bedrock credential settings stay outside it.
+      for (const key of projectEnv) if (process.env[key]) env[key] = process.env[key];
+      // Native Git and AWS clients use only the writer token and Fargate's expiring
+      // task credentials. Keep operator profiles, static keys and broker secrets out.
       shellEnvironment = { inherit: 'all', ignore_default_excludes: true,
-        include_only: ['PATH', 'HOME', 'TMPDIR', 'GH_TOKEN', 'GH_PROMPT_DISABLED', 'GIT_*'] };
+        include_only: ['PATH', 'HOME', 'TMPDIR', 'GH_TOKEN', 'GH_PROMPT_DISABLED', 'GIT_*',
+          'AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_PAGER', 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI', ...projectEnv] };
     }
     // The CLI uses the ECS task role for Bedrock. The process never inherits operator credentials.
     for (const key of ['AWS_CONTAINER_CREDENTIALS_RELATIVE_URI', 'AWS_CONTAINER_CREDENTIALS_FULL_URI',
@@ -268,9 +272,9 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
     const client = new Codex({
       env, config: {
         model_provider: 'amazon-bedrock-runtime', model, model_catalog_json: catalog,
-        // The employee receives company instructions from the broker. Inspect any
-        // repository-local contribution guidance as part of the assigned work.
-        project_doc_max_bytes: 0,
+        // Native workspaces use Codex's standard project instruction discovery.
+        // Conversation-only turns have no project or local instructions to load.
+        ...(!employeeWork && { project_doc_max_bytes: 0 }),
         tools: { experimental_request_user_input: { enabled: false } },
         model_providers: { 'amazon-bedrock-runtime': { aws: { region } } },
         ...(!employeeWork && { default_permissions: 'decision', permissions: { decision: { network: { enabled: false } } } }),

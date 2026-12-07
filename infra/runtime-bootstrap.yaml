@@ -68,19 +68,10 @@ Resources:
                     - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-github-review'
                     - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
                   - !Sub
-                    - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-project-build'
-                    - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
-                  - !Sub
-                    - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-project-sites'
-                    - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
-                  - !Sub
                     - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-mail-inbound'
                     - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
                   - !Sub
                     - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-mail-outbound'
-                    - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
-                  - !Sub
-                    - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sandbox-queue'
                     - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
           - !If
             - KeepExistingNames
@@ -101,9 +92,6 @@ Resources:
                     - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-o'
                     - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-s'
                     - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-g'
-                    - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-u'
-                    - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-b'
-                    - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-z'
             - !Ref 'AWS::NoValue'
       ImageTagMutability: IMMUTABLE
       ImageScanningConfiguration:

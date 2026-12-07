@@ -31,7 +31,7 @@ test('empty owner browser catalog and default sessions track the current executi
   assert.equal((await invoke('owner','list')).sessions[0].employeeId,chief);
   await assert.rejects(invoke('other','start',{employeeId:chief}),{status:403});
 });
-test('live Chromium takeover, passive public pages, active dedicated preview, file import and screenshot',async t=>{
+test('live Chromium takeover, passive public pages, file import and screenshot',async t=>{
   const root=await mkdtemp(join(tmpdir(),'browser-pw-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const old=process.env.PEROTTINO_BROWSER_EXTERNAL_SANDBOX;process.env.PEROTTINO_BROWSER_EXTERNAL_SANDBOX='1';
   t.after(()=>{if(old===undefined)delete process.env.PEROTTINO_BROWSER_EXTERNAL_SANDBOX;else process.env.PEROTTINO_BROWSER_EXTERNAL_SANDBOX=old;});
@@ -41,15 +41,15 @@ test('live Chromium takeover, passive public pages, active dedicated preview, fi
   });
   web.listen(0,'127.0.0.1');await once(web,'listening');t.after(()=>new Promise(r=>web.close(r)));
   const origin='http://127.0.0.1:'+web.address().port;
-  const provider=localInteractiveBrowser({dataDir:root,fixtureOrigin:origin,deliveryOrigin:origin});t.after(()=>provider.close());
+  const provider=localInteractiveBrowser({dataDir:root,fixtureOrigin:origin});t.after(()=>provider.close());
   const {invoke,files}=await fixture(t,provider,[]);
   const start={requestId:randomUUID(),url:origin+'/ordinary'}, {session}=await invoke('eng','start',start),s={sessionId:session.id};
   assert.equal((await invoke('eng','start',start)).session.id,session.id);
   assert.equal((await invoke('eng','read',s)).text,'passive');
   assert.equal((await invoke('owner','list')).sessions[0].employeeId,'eng');
   await assert.rejects(invoke('ceo','read',s),{status:404});await assert.rejects(invoke('eng','frame',s),{status:403});
-  const url=origin+'/v/p-'+'1'.repeat(32)+'/b-'+'2'.repeat(32)+'/';
-  await invoke('eng','navigate',{...s,url});assert.match((await invoke('eng','read',s)).text,/verified JS/);
+  await invoke('eng','navigate',{...s,url:origin+'/another-page'});
+  assert.equal((await invoke('eng','read',s)).text,'passive');
   await invoke('owner','takeover',s);
   await assert.rejects(invoke('eng','input',{...s,kind:'type',text:'stale'}),{status:409});
   const frame=await invoke('owner','frame',s);

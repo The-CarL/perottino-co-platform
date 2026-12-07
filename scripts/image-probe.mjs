@@ -107,6 +107,9 @@ async function setup() {
 
 async function native() {
   assert.ok(process.getuid() > 0,'Fargate employee must run as nonroot');
+  assert.match(execFileSync('aws',['--version'],{encoding:'utf8'}), /aws-cli\/2\./);
+  const stackInput = execFileSync('aws',['cloudformation','create-stack','--generate-cli-skeleton','input'],{encoding:'utf8'});
+  assert.ok(Object.hasOwn(JSON.parse(stackInput),'TemplateBody'));
   const systemBundle = '/etc/ssl/certs/ca-certificates.crt';
   assert.equal(statSync(systemBundle).mode & 0o777, 0o644);
   assert.equal(readFileSync(systemBundle, 'utf8'), rootCertificates.join('\n') + '\n');
@@ -262,15 +265,6 @@ async function mailSender() {
 async function projectGit() {
   assert.deepEqual(await eventually(()=>invoke({operation:'unsupported'})),{ok:false,status:400});
 }
-async function deliveryExecutor() {
-  const page={path:'public/index.html',content:'<!doctype html><title>Release image</title>'};
-  const fixture={template:'static-site-v1',files:[page,{path:'test/total.test.mjs',
-    content:"import test from 'node:test'; import assert from 'node:assert/strict'; test('sum',()=>assert.equal(12+19,31));"}]};
-  const report=await eventually(()=>invoke(fixture));
-  assert.equal(report.status,'passed');
-  assert.equal(report.testsPassed,1);
-  assert.deepEqual(report.files,[page]);
-}
-const phases = {fixtures, setup, native, checkout, secondMessage, verify, pause, goals, factory, owner, manager, mail, mailSender, projectGit, deliveryExecutor};
+const phases = {fixtures, setup, native, checkout, secondMessage, verify, pause, goals, factory, owner, manager, mail, mailSender, projectGit};
 if (!Object.hasOwn(phases, phase)) throw new Error('Unknown image smoke phase');
 await phases[phase]();

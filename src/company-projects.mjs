@@ -26,7 +26,7 @@ function ident(value) {
 const mutation=(pk,sk,expect,value)=>({pk,sk,expect,value});
 const next=page=>page.next?{next:page.next}:{};
 
-export function createProjects({records,store,git,getBuild,nativeAuthoring=false,ceoId=()=>store.ceoId ? store.ceoId() : 'ceo',
+export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()=>store.ceoId ? store.ceoId() : 'ceo',
   work=createWork({records,employee:id=>store.employee(id),ceoId}),now=Date.now}) {
   async function leadsCompany(actor) {
     return actor==='owner' || actor===await ceoId();
@@ -229,9 +229,9 @@ export function createProjects({records,store,git,getBuild,nativeAuthoring=false
       files=sourceFiles(await git.readSnapshot(row.handoff));
       await records.transact([mutation(snapshots(p.id),row.handoff.sha,row.version,{handoff:row.handoff,files})]);
     }
-    return {...reference,files,testCommand:['node','--test']};
+    return {...reference,files};
   }
-  const peers=createProjectReviews({records,work,git,getBuild,project,claimed,request,now});
+  const peers=createProjectReviews({records,work,git,project,claimed,request,now});
   async function execute(actor,op,input={}) {
     await active(actor);
     switch (op) {

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createProjects } from '../src/company-projects.mjs';
-import { createLocalProjectGit } from '../src/project-git-local.mjs';
+import { createLocalProjectGit, localPullNumber } from '../src/project-git-local.mjs';
 
 const projectName = 'Service bulletin',
   file = 'projects/bulletins/notes.md';
@@ -138,30 +140,6 @@ export async function checkProjectCreation({ page, nav, send, api, engineer, goa
   await page.getByLabel('Goal', { exact: true }).selectOption({ label: goalOutcome });
   await dialog(page).getByRole('button', { name: 'Create project' }).click();
   await heading(page, projectName);
-  if (process.env.PEROTTINO_UI_DELIVERY === '1') {
-    await button(page, 'Sandbox resources').click();
-    await button(page, 'Provision temporary queue').click();
-    await page.getByLabel('Lifetime (hours)').fill('1');
-    await button(page, 'Create queue').click();
-    await heading(page, 'Private queue');
-    await dialog(page).getByText('Active', { exact: true }).waitFor();
-    const id = await dialog(page)
-      .locator('dt')
-      .filter({ hasText: 'Resource ID' })
-      .locator('xpath=following-sibling::dd[1]')
-      .innerText();
-    await close(page);
-    await page.getByRole('button', { name: new RegExp(projectName) }).click();
-    await button(page, 'Sandbox resources').click();
-    await dialog(page)
-      .getByRole('button', { name: new RegExp(id) })
-      .click();
-    await button(page, 'Remove queue').click();
-    await button(page, 'Confirm queue removal').click();
-    await heading(page, 'Sandbox resources');
-    await close(page);
-    await page.getByRole('button', { name: new RegExp(projectName) }).click();
-  }
   await button(page, 'Project conversation').click();
   assert.equal(await page.getByLabel('Group name').inputValue(), projectName);
   await dialog(page)
@@ -194,36 +172,41 @@ export async function prepareProjectHandoff({ records, store, work, dataDir, pro
   // with the scheduler stopped, so it cannot compete with the test employee's lease.
   assert.ok(changeState('resume').ok);
   try {
-    const projectService = createProjects({
-      records,
-      store,
-      work,
-      git: createLocalProjectGit({ directory: join(dataDir, 'projects.git') }),
-    });
+    const repository = join(dataDir, 'projects.git');
+    const git = createLocalProjectGit({ directory: repository });
+    await git.head();
+    const projectService = createProjects({records, store, work, git, nativeAuthoring: true});
     const { task } = await work.execute('owner', 'task.create', {
       requestId: randomUUID(),
       goalId: project.goalId,
       assigneeId: employeeId,
       title: 'Prepare service bulletin',
-      acceptance: 'A tested source handoff.',
+      acceptance: 'The source handoff includes the bulletin.',
     });
     const { claimToken } = await work.execute(employeeId, 'task.claim', {
       taskId: task.id,
       requestId: randomUUID(),
     });
-    const files = [
-      { path: 'public/index.html', content: '<main>Verified service bulletin</main>' },
-      { path: 'public/app.mjs', content: 'export const total=a=>a.length;' },
-      {
-        path: 'test/app.test.mjs',
-        content:
-          "import test from 'node:test'; import assert from 'node:assert/strict'; import {total} from '../public/app.mjs'; test('counts bulletins',()=>assert.strictEqual(total(['one']),1));",
-      },
-    ];
-    const { handoff } = await projectService.execute(employeeId, 'project.commit', {
+    const checkout = join(dataDir, 'bulletin-checkout');
+    await mkdir(checkout);
+    const gitCommand = (...args) => execFileSync('git', [
+      '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Bulletin editor',
+      '-c', 'user.email=editor@example.invalid', ...args,
+    ], {cwd: checkout, env: {PATH:process.env.PATH, GIT_CONFIG_GLOBAL:'/dev/null', GIT_CONFIG_NOSYSTEM:'1'},
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
+    const branch = `jobs/${project.id}/${task.id}`;
+    gitCommand('clone', '--quiet', repository, '.');
+    gitCommand('switch', '-c', branch);
+    await mkdir(join(checkout, project.path), {recursive: true});
+    await writeFile(join(checkout, project.path, 'bulletin.md'), 'Service bulletin for the assessment.');
+    gitCommand('add', project.path);
+    gitCommand('commit', '-m', 'Prepare service bulletin');
+    gitCommand('push', 'origin', branch);
+    const { handoff } = await projectService.execute(employeeId, 'project.handoff', {
       projectId: project.id,
       taskId: task.id,
-      files,
+      prNumber: localPullNumber({projectId: project.id, taskId: task.id}),
+      commitSha: gitCommand('rev-parse', 'HEAD'),
       requestId: randomUUID(),
     });
     assert.equal(handoff.pr.local, true);
@@ -258,29 +241,11 @@ export async function checkHandoffAndPromotion({ page, nav, project, employeeId 
   await dialog(page)
     .getByText(/^Local PR /)
     .waitFor();
-  await dialog(page).getByRole('button', { name: 'public/index.html' }).click();
-  await dialog(page).getByText('<main>Verified service bulletin</main>', { exact: true }).waitFor();
+  await dialog(page).getByRole('button', { name: 'bulletin.md' }).click();
+  await dialog(page).getByText('Service bulletin for the assessment.', { exact: true }).waitFor();
   await button(page, 'Back to handoff').click();
   await heading(page, 'Source handoff');
-  if (process.env.PEROTTINO_UI_DELIVERY === '1') {
-    await button(page, 'Build and test').click();
-    await button(page, 'Run build').click();
-    await button(page, 'Create preview').click();
-    await page.getByLabel('Lifetime (hours)').fill('1');
-    await dialog(page).getByRole('button', { name: 'Create preview', exact: true }).click();
-    const preview = await dialog(page).getByRole('link', { name: 'Open preview' }).getAttribute('href');
-    assert.match(await (await fetch(preview)).text(), /Verified service bulletin/);
-    await button(page, 'Release build').click();
-    await button(page, 'Publish release').click();
-    const production = await dialog(page).getByRole('link', { name: 'Open release' }).getAttribute('href');
-    assert.match(await (await fetch(production)).text(), /Verified service bulletin/);
-    await button(page, 'Remove preview').click();
-    await button(page, 'Confirm removal').click();
-    await button(page, 'Withdraw production release').click();
-    await button(page, 'Confirm withdrawal').click();
-    await dialog(page).getByRole('link', { name: 'Open release' }).waitFor({ state: 'hidden' });
-    assert.equal((await fetch(production)).status, 404);
-  }
+  await dialog(page).getByRole('heading', {name:'Pull request review'}).waitFor();
   await close(page);
   await nav(page, 'settings');
   await button(page, 'Promotions').click();

@@ -1,6 +1,10 @@
 // Synthetic founder and deterministic employees for the local acceptance test.
-// The resident scheduler, mail ingress, Git, sandbox, public listener and persistence are the application.
+// The real company scheduler and mail pipeline operate on a disposable company and local Git repository.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdir, mkdtemp, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {createLocalProjectGit, localPullNumber} from '../../src/project-git-local.mjs';
 import {createApp} from '../../src/server.mjs';
 import {createStore} from '../../src/store.mjs';
 import {makeSqliteRecords} from '../../src/foundation-records.mjs';
@@ -21,9 +25,36 @@ const topicArn = 'local:synthetic-mail', token = 'a'.repeat(52), founder = 'foun
 const handoffPath = 'projects/country-sample/registry.json', sourcePath = 'projects/country-sample/release.json';
 const action = (op,input={}) => ({op,input});
 const taskTitle = change => change ? 'Add the American region to the app.' : 'Publish the country code app.';
-const criteria = 'Provide a passing build and a reachable temporary preview of the country codes.';
+const criteria = 'Implement the CLI, run its project tests, and return the reviewed commit.';
+const remote = join(dataDir, 'projects.git');
+const guidance = 'Test each project with node --test verify.mjs from its project directory.';
+const commandEnv = { PATH:process.env.PATH, GIT_CONFIG_GLOBAL:'/dev/null', GIT_CONFIG_NOSYSTEM:'1', GIT_TERMINAL_PROMPT:'0',
+  GIT_AUTHOR_NAME:'Local test employee', GIT_AUTHOR_EMAIL:'employee@example.invalid',
+  GIT_COMMITTER_NAME:'Local test employee', GIT_COMMITTER_EMAIL:'employee@example.invalid' };
+function git(cwd,...args) {
+  return execFileSync('git',['-c','core.hooksPath=/dev/null',...args],{cwd,env:commandEnv,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+}
+async function checkout(owner) {
+  const cwd = await mkdtemp(join(dataDir, owner+'-'));
+  git(cwd,'clone','--quiet',remote,'.');
+  return cwd;
+}
+async function testProject(cwd, projectId) {
+  assert.equal(await readFile(join(cwd,'AGENTS.md'),'utf8'),guidance);
+  const output = execFileSync(process.execPath,['--test','verify.mjs'],{cwd:join(cwd,'apps',projectId),env:commandEnv,encoding:'utf8'});
+  assert.match(output,/pass 1/);
+}
+await createLocalProjectGit({directory:remote}).head();
+if (!offset) {
+  const guidanceCheckout = await checkout('lead');
+  await writeFile(join(guidanceCheckout,'AGENTS.md'),guidance);
+  git(guidanceCheckout,'add','AGENTS.md');
+  git(guidanceCheckout,'commit','-m','Publish team testing guidance');
+  git(guidanceCheckout,'push','origin','main');
+}
+
 const note = 'Keep stable ISO alpha-2 identifiers when adding a display region.';
-function decide(ctx) {
+async function decide(ctx) {
   const steps = ctx.steps;
   for (const s of steps) if (s.result?.error) throw Error(s.op+' rejected: '+s.result.error);
   if (ctx.kind === 'mail') {
@@ -41,11 +72,24 @@ function decide(ctx) {
     return action('pass');
   }
   if (ctx.kind === 'review') {
-    const [url,sha,projectId] = ctx.task.evidence;
-    if (!steps.length) return action('delivery.status',{projectId,taskId:ctx.task.id,commitSha:sha});
-    const {build,preview} = steps[0].result;
-    if (build.status !== 'passed' || build.testsPassed < 1 || preview.url !== url || preview.commitSha !== sha) throw Error('Unverifiable delivery');
-    return action('task.review',{decision:'accept',note:'Verified the passing build, exact source commit and published preview.'});
+    const [sha,projectId] = ctx.task.evidence;
+    const target = {projectId,taskId:ctx.task.id,commitSha:sha};
+    if (!steps.length) {
+      const cwd = await checkout('reviewer');
+      git(cwd,'checkout','--detach',sha);
+      assert.equal(git(cwd,'rev-parse','HEAD'),sha);
+      await testProject(cwd,projectId);
+      return action('project.review',{...target,decision:'approve',note:'Inspected the submitted revision and ran its test command.'});
+    }
+    if (steps.length === 1) {
+      assert.equal(steps[0].result.review.publication.state,'APPROVED');
+      const cwd = await checkout('integrator');
+      git(cwd,'merge','--ff-only',sha);
+      git(cwd,'push','origin','main');
+      return action('project.merge.confirm',target);
+    }
+    assert.equal(steps[1].result.merge.mergeSha,sha);
+    return action('task.review',{decision:'accept',note:'Verified the tested commit and its merge.'});
   }
   if (ctx.kind === 'close') return action('goal.close',{requesterReply:'The app is ready. '+ctx.results[0].evidence[0]});
   if (ctx.kind === 'plan') throw Error('The brief must carry the initial task.');
@@ -66,35 +110,41 @@ function decide(ctx) {
     if (!steps[1].result.memories.some(m=>m.text===note)) throw Error('Durable source decision missing');
     if (steps.length === 2) return action('project.history',{projectId});
     const prior = steps[2].result.handoffs[0];
-    if (steps.length === 3) return action('project.snapshot',{projectId,taskId:prior.taskId,commitSha:prior.sha,path:'public/index.html'});
-    if (!steps[3].result.content.includes('Country codes')) throw Error('Previous source revision unavailable');
     return action('task.progress',{note:JSON.stringify({projectId,baseSha:prior.sha})});
   }
   const {projectId,baseSha} = JSON.parse(ctx.task.progress);
   if (!steps.length) {
-    const countries = change ? [['CA','Americas'],['US','Americas']] : [['CA'],['US']];
-    const files = [
-      {path:'public/index.html',content:'<!doctype html><title>Country codes</title><h1>Country codes</h1><p>'+countries.map(c=>c.join(' / ')).join(', ')+'</p>'},
-      {path:'codes.mjs',content:'export default '+JSON.stringify(countries)+';'},
-      {path:'test/codes.test.mjs',content:"import test from 'node:test'; import assert from 'node:assert/strict'; import rows from '../codes.mjs'; test('official codes',()=>assert.deepEqual(rows,"+JSON.stringify(countries)+'));'},
-    ];
-    if (!change) files.push({path:'README.md',content:'Public reference sample from ISO 3166-1.'});
-    return action('project.commit',{projectId,...(baseSha && {baseSha}),files});
+    const cwd = await checkout('engineer');
+    const taskId = ctx.task.id;
+    const branch = 'jobs/'+projectId+'/'+taskId;
+    git(cwd,'switch','-c',branch);
+    if (baseSha) assert.equal(git(cwd,'rev-parse','HEAD'),baseSha);
+    const project = join(cwd,'apps',projectId);
+    await mkdir(project,{recursive:true});
+    if (!change) await writeFile(join(project,'README.md'),'Public reference sample from ISO 3166-1.');
+    const codes = change ? ['CA / Americas','US / Americas'] : ['CA','US'];
+    await writeFile(join(project,'countries.mjs'),'console.log('+JSON.stringify(codes.join(', '))+');\n');
+    await writeFile(join(project,'verify.mjs'),[
+      "import test from 'node:test';", "import assert from 'node:assert/strict';",
+      "import {execFileSync} from 'node:child_process';",
+      "test('CLI lists the country codes',()=>assert.equal(execFileSync(process.execPath,['countries.mjs'],{encoding:'utf8'}).trim(),"+JSON.stringify(codes.join(', '))+"));",
+    ].join('\n'));
+    await testProject(cwd,projectId);
+    git(cwd,'add','apps/'+projectId);
+    git(cwd,'commit','-m',ctx.task.title);
+    git(cwd,'push','origin',branch);
+    return action('project.handoff',{projectId,commitSha:git(cwd,'rev-parse','HEAD'),
+      prNumber:localPullNumber({projectId,taskId}),...(baseSha && {previousSha:baseSha})});
   }
   const handoff = steps[0].result.handoff;
-  if (steps.length === 1) return action('delivery.build',{projectId,commitSha:handoff.sha});
-  const build = steps[1].result;
-  if (build.status !== 'passed') throw Error('Build did not pass, reason '+build.reason);
-  if (steps.length === 2) return action('delivery.preview',{projectId,buildId:build.buildId,ttlHours:12});
-  const url = steps[2].result.url;
-  if (steps.length === 3) return action('files.write',{path:sourcePath,expectedVersion:change?1:0,
-    text:JSON.stringify({projectId,taskId:ctx.task.id,sha:handoff.sha,preview:url,pr:handoff.pr.number})});
-  return action('task.submit',{note:'Verified the ISO sample in an isolated build.',evidence:[url,handoff.sha,projectId]});
+  if (steps.length === 1) return action('files.write',{path:sourcePath,expectedVersion:change?1:0,
+    text:JSON.stringify({projectId,taskId:ctx.task.id,sha:handoff.sha,pr:handoff.pr.number})});
+  return action('task.submit',{note:'Ran the company project test command before pushing.',evidence:[handoff.sha,projectId]});
 }
 
-const app = createApp({dataDir,username:'owner',passwordHash:await hashPassword('acceptance-owner'),decide:ctx=>{
+const app = createApp({dataDir,username:'owner',passwordHash:await hashPassword('acceptance-owner'),nativeWorkspace:true,decide:async ctx=>{
   try {
-    const chosen = decide(ctx);
+    const chosen = await decide(ctx);
     process.send({step:[ctx.kind,ctx.task?.workStep,chosen.op]});
     return chosen;
   } catch (e) {process.send({failure:e.message}); throw e;}
