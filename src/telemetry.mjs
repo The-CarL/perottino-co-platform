@@ -18,7 +18,7 @@ const knownValues = new Set([
   'invalid_request','invalid_source','invalid_public_files','invalid_module','build_failed','missing_tests','test_failed','time_limit','invalid_result',
   'mail_filtered','invalid_sender','unknown_recipient','setup_notice','company_inactive','stale_receipt',
   'review_required','reviewer_unconfigured','branch_blocked','sender_unready','sender_unavailable','provider_rejected','stale_attempt',
-  'message', 'goal', 'task', 'review', 'blocker', 'owner', 'employee', 'system', 'ceo', 'factory', 'chat', 'inbox',
+  'pulse', 'message', 'goal', 'task', 'review', 'blocker', 'owner', 'employee', 'system', 'ceo', 'factory', 'chat', 'inbox',
   'hire', 'fire', 'pause', 'resume', 'plan', 'create_goal', 'create_task', 'submit', 'progress', 'browse',
   'remember', 'recall', 'reply', 'wait', 'finish', 'work', 'blocked', 'create', 'send', 'assign', 'retry',
   'success', 'error', 'ok', 'accepted', 'denied', 'ready', 'working', 'done', 'failed', 'completed', 'open',
@@ -50,6 +50,7 @@ const commandNames = new Set([
   'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup',
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',
   'deliveries.claim','deliveries.ack','deliveries.stage','deliveries.release','activity.list','admin.activity',
+  'worker.pulse','agenda.get','agenda.save','agenda.history','agenda.entry','agenda.summaries',
   'worker.poll', 'telemetry.links', 'cost.report', 'cost.access', 'cost.access.set', 'memory.list', 'memory.remember', 'memory.update', 'memory.forget', 'worker.heartbeat',
 ]);
 const idKeys = new Set(['work_id', 'agent_id', 'agentId', 'goalId', 'taskId', 'conversationId', 'messageId', 'commandId', 'workId']);

@@ -208,8 +208,7 @@ export async function runTurn(job, { mode = process.env.PEROTTINO_AGENT_MODE || 
   }
 }
 
-// Codex runs inside the resident task or the separate model worker. Only an assigned
-// project turn in its own employee container receives a persistent working directory.
+// A resident employee has one working directory throughout its container lifetime.
 export async function sdkDecision(context, signal, CodexImplementation, protocol = {
   instructions, schema: decisionSchema, validate: checkDecision,
 }) {
@@ -244,7 +243,7 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
       truncation_policy: { mode: 'tokens', limit: 10_000 },
     }] }));
     const env = { PATH: '/usr/bin:/bin', HOME: base, CODEX_HOME: codexHome, TMPDIR: base, AWS_REGION: region };
-    const projectEnv = ['PEROTTINO_PROJECT_AWS_PREFIX', 'PEROTTINO_PROJECT_BUCKET_PREFIX', 'PEROTTINO_PROJECT_AWS_SCOPE',
+    const projectEnv = ['PEROTTINO_PROJECTS_REPOSITORY', 'PEROTTINO_PROJECT_AWS_PREFIX', 'PEROTTINO_PROJECT_BUCKET_PREFIX', 'PEROTTINO_PROJECT_AWS_SCOPE',
       'PEROTTINO_PROJECT_AWS_TAGS', 'PEROTTINO_PROJECT_RUNTIME_ROLE_ARN'];
     // Git uses the image's github.com credential helper. Forward the writer token
     // through process environments only; never interpolate it into CLI flags or prompts.
@@ -333,10 +332,13 @@ export function createDecisionServer(decide = sdkDecision, decideCompany) {
     res.once('close', () => disconnect.abort());
     try {
       const chunks = [];
+      // A company pulse includes the employee agenda, recent decisions, directory
+      // and up to six bounded tool receipts. Keep the simpler chat endpoint smaller.
+      const inputLimit = company ? 1024 * 1024 : 256 * 1024;
       let bytes = 0;
       for await (const chunk of req) {
         bytes += chunk.length;
-        if (bytes > 256 * 1024) { res.writeHead(413).end(); return; }
+        if (bytes > inputLimit) { res.writeHead(413).end(); return; }
         chunks.push(chunk);
       }
       let context;
@@ -345,7 +347,7 @@ export function createDecisionServer(decide = sdkDecision, decideCompany) {
       const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(60_000)]);
       let decision;
       if (company) {
-        if (!['message','mail','plan','task','review','blocker','close'].includes(context?.kind) || !context.agent?.id ||
+        if (!['message','mail','pulse'].includes(context?.kind) || !context.agent?.id ||
             !Array.isArray(context.allowed)) { res.writeHead(400).end(); return; }
         const { companySdkDecision, checkCompanyDecision } = await import('./company-decisions.mjs');
         const settings=context.transportSettings;

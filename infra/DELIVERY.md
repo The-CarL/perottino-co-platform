@@ -4,9 +4,9 @@ Every resident employee can build from its own Fargate workspace. The assignment
 
 ## From an assignment to a running application
 
-1. Read the project’s README, applicable `AGENTS.md` files, task criteria and linked company guidance. Recover an existing checkout from the recorded repository, branch and SHA when continuing work. Keep build and deployment instructions alongside the application so another employee can reproduce them.
+1. Read the project’s README, applicable `AGENTS.md` files, the requested outcome, its own agenda and linked company guidance. Recover an existing checkout from the recorded repository, branch and SHA when continuing work. Keep build and deployment instructions alongside the application so another employee can reproduce them.
 2. Make and test the change in the employee checkout. When the assignment includes infrastructure, put the IaC in the same project and inspect the changes against the intended AWS account, region and existing stack. Use the AWS CLI or SDK with the ECS task credentials. A project that uses CDK can synthesize locally and submit its template to CloudFormation with the CLI under the task role.
-3. Push with Git, open the PR with `gh`, then record the PR and exact head with `project.handoff`. A second employee checks out that head and runs the relevant checks. The GitHub review Lambda publishes the peer’s verdict through the independent GitHub App. The authorized employee merges with `gh` and confirms the result through `project.merge.confirm`.
+3. Push with Git and open the PR with `gh`. For projects using the company catalog, record the PR, branch and exact head with `project.handoff`. A second employee checks out that head and runs the relevant checks. The GitHub review Lambda publishes the peer’s verdict through the independent GitHub App. The authorized employee merges with `gh` and confirms the result through `project.merge.confirm`.
 4. Deploy when the project’s instructions call for it. Check the workload through its actual entry point. Include the released SHA, test commands and results, stack and endpoint if applicable, and any expiry or cleanup instructions in the task handoff. A replacement employee can find the project from the goal, recover the source, and inspect the deployment before changing it.
 
 ## AWS resources and credentials

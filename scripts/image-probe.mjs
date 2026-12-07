@@ -107,6 +107,13 @@ async function setup() {
 
 async function native() {
   assert.ok(process.getuid() > 0,'Fargate employee must run as nonroot');
+  assert.equal(readFileSync('/proc/1/comm','utf8').trim(),'tini');
+  try {
+    const environ=readFileSync('/proc/1/environ');
+    assert.ok(!environ.includes('PEROTTINO_EMPLOYEE_CAPABILITY='),'Broker credential exposed in init environment');
+  } catch (error) {
+    if (!['EACCES','EPERM'].includes(error.code)) throw error;
+  }
   assert.match(execFileSync('aws',['--version'],{encoding:'utf8'}), /aws-cli\/2\./);
   const stackInput = execFileSync('aws',['cloudformation','create-stack','--generate-cli-skeleton','input'],{encoding:'utf8'});
   assert.ok(Object.hasOwn(JSON.parse(stackInput),'TemplateBody'));

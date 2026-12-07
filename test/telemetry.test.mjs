@@ -165,3 +165,17 @@ test('a resident emits bounded lifecycle records and correlates nested model and
   assert.ok(!JSON.stringify(logs).includes(secret));
   await telemetry.shutdown();
 });
+
+test('personal agenda spans identify the pulse and operation without disclosing the employee’s plans',async()=>{
+  const exporter=new InMemorySpanExporter(),logs=[];
+  const telemetry=createTelemetry({mode:'test',exporter,write:line=>logs.push(line)});
+  const commands=['worker.pulse','agenda.save','agenda.get','agenda.history','agenda.entry','agenda.summaries'];
+  for (const command of commands) {
+    await telemetry.withSpan('company.command',{command,agent_id:'ceo',work_kind:'pulse',
+      focus:secret,goals:[secret],tasks:[secret],decision:secret,reason:secret,evidence:[secret]},async()=>{});
+  }
+  await telemetry.flushTelemetry();
+  assert.deepEqual(exporter.getFinishedSpans().map(span=>span.attributes),commands.map(command=>({command,agent_id:'ceo',work_kind:'pulse'})));
+  assert.ok(!JSON.stringify(logs).includes(secret));
+  await telemetry.shutdown();
+});

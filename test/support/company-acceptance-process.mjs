@@ -1,5 +1,5 @@
 // Synthetic founder and deterministic employees for the local acceptance test.
-// The real company scheduler and mail pipeline operate on a disposable company and local Git repository.
+// The employee pulse loop and mail pipeline operate on a disposable company and local Git repository.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdir, mkdtemp, readFile, writeFile} from 'node:fs/promises';
@@ -54,69 +54,66 @@ if (!offset) {
 }
 
 const note = 'Keep stable ISO alpha-2 identifiers when adding a display region.';
+function checkpoint(focus, tasks = [], options = {}) {
+  return action('agenda.save',{focus,goals:tasks.length ? ['Deliver the country code app.'] : [],tasks,
+    decision:focus,reason:'Recorded after checking the current request and available results.',...options});
+}
 async function decide(ctx) {
-  const steps = ctx.steps;
+  const {steps}=ctx;
   for (const s of steps) if (s.result?.error) throw Error(s.op+' rejected: '+s.result.error);
-  if (ctx.kind === 'mail') {
+  const resultOf=op=>steps.find(step=>step.op===op)?.result;
+  if (ctx.kind==='mail') {
     if (!ctx.trustedOwner) return action('pass');
-    const change = ctx.message.text.includes('region');
-    const engineer = ctx.directory.find(e=>e.role === 'Engineer');
-    if (!steps.length) return action('goal.create',{outcome:taskTitle(change),successCriteria:criteria});
-    const goalId = steps[0].result.goal.id;
-    if (change) {
-      if (steps.length === 1) return action('files.read',{path:handoffPath});
-      if (steps.length === 2) return action('project.attach',{goalId,projectId:JSON.parse(steps[1].result.file.text).projectId});
-      if (steps.length === 3) return action('task.create',{goalId,assigneeId:engineer.id,title:taskTitle(true),acceptance:criteria});
-    } else if (steps.length === 1) return action('employee.hire',{role:'Engineer',goalId,
-      title:taskTitle(false),acceptance:criteria});
-    return action('pass');
+    const engineer=ctx.directory.find(e=>e.role==='Engineer') ?? resultOf('employee.hire')?.employee;
+    if (!engineer) return action('employee.hire',{role:'Engineer'});
+    if (!resultOf('dm.send')) return action('dm.send',{peerId:engineer.id,requestReply:true,text:JSON.stringify({
+      change:ctx.message.text.includes('region'),threadId:ctx.message.threadId,messageId:ctx.message.messageId})});
+    return checkpoint('Waiting for the engineer’s reviewed delivery.');
   }
-  if (ctx.kind === 'review') {
-    const [sha,projectId] = ctx.task.evidence;
-    const target = {projectId,taskId:ctx.task.id,commitSha:sha};
-    if (!steps.length) {
-      const cwd = await checkout('reviewer');
-      git(cwd,'checkout','--detach',sha);
-      assert.equal(git(cwd,'rev-parse','HEAD'),sha);
-      await testProject(cwd,projectId);
-      return action('project.review',{...target,decision:'approve',note:'Inspected the submitted revision and ran its test command.'});
+  if (ctx.kind==='message' && ctx.agent.role==='Engineer') {
+    const job=JSON.parse(ctx.message.text);
+    if (job.change) {
+      if (!resultOf('files.read')) return action('files.read',{path:handoffPath});
+      const {projectId}=JSON.parse(resultOf('files.read').file.text);
+      if (!resultOf('knowledge.list')) return action('knowledge.list',{projectId});
+      assert.ok(resultOf('knowledge.list').memories.some(m=>m.text===note));
+      if (!resultOf('project.history')) return action('project.history',{projectId});
+      Object.assign(job,{projectId,baseSha:resultOf('project.history').handoffs[0].sha});
+    } else {
+      if (!resultOf('project.create')) return action('project.create',{name:'Country codes'});
+      const projectId=resultOf('project.create').project.id;
+      if (!resultOf('files.write')) return action('files.write',{path:handoffPath,expectedVersion:0,text:JSON.stringify({projectId,source:'ISO 3166-1: CA, US'})});
+      if (!resultOf('knowledge.save')) return action('knowledge.save',{projectId,text:note});
+      if (!resultOf('mail.send')) return action('mail.send',{to:'ceo@'+domain,subject:'Country data handoff',text:'Source registry and ISO code decision recorded.'});
+      Object.assign(job,{projectId,baseSha:null});
     }
-    if (steps.length === 1) {
-      assert.equal(steps[0].result.review.publication.state,'APPROVED');
-      const cwd = await checkout('integrator');
+    return checkpoint('Build and test the requested release.',[JSON.stringify(job)],{nextWakeAt:Date.now()+1000});
+  }
+  if (ctx.kind==='message' && ctx.agent.isCeo) {
+    const {sha,projectId,threadId,messageId}=JSON.parse(ctx.message.text);
+    const target={projectId,commitSha:sha};
+    if (!resultOf('project.review')) {
+      const cwd=await checkout('reviewer');
+      git(cwd,'checkout','--detach',sha);
+      await testProject(cwd,projectId);
+      return action('project.review',{...target,decision:'approve',note:'Inspected this exact commit and ran the project test.'});
+    }
+    if (!resultOf('project.merge.confirm')) {
+      assert.equal(resultOf('project.review').review.publication.state,'APPROVED');
+      const cwd=await checkout('integrator');
       git(cwd,'merge','--ff-only',sha);
       git(cwd,'push','origin','main');
       return action('project.merge.confirm',target);
     }
-    assert.equal(steps[1].result.merge.mergeSha,sha);
-    return action('task.review',{decision:'accept',note:'Verified the tested commit and its merge.'});
+    assert.equal(resultOf('project.merge.confirm').merge.mergeSha,sha);
+    if (!resultOf('mail.reply')) return action('mail.reply',{threadId,messageId,text:'The app is ready. '+sha});
+    return checkpoint('Delivered the tested release to the founder.',[],{evidence:[sha]});
   }
-  if (ctx.kind === 'close') return action('goal.close',{requesterReply:'The app is ready. '+ctx.results[0].evidence[0]});
-  if (ctx.kind === 'plan') throw Error('The brief must carry the initial task.');
-  if (ctx.kind !== 'task') return action('pass');
-  const change = ctx.task.title === taskTitle(true);
-  if (ctx.task.workStep === 0) {
-    if (!change) {
-      if (!steps.length) return action('project.create',{name:'Country codes'});
-      const projectId = steps[0].result.project.id;
-      if (steps.length === 1) return action('files.write',{path:handoffPath,text:JSON.stringify({projectId,source:'ISO 3166-1: CA, US'}),expectedVersion:0});
-      if (steps.length === 2) return action('knowledge.save',{projectId,text:note});
-      if (steps.length === 3) return action('mail.send',{to:'ceo@'+domain,subject:'Country data handoff',text:'The source registry and ISO code decision are recorded.'});
-      return action('task.progress',{note:JSON.stringify({projectId,baseSha:null})});
-    }
-    if (!steps.length) return action('files.read',{path:handoffPath});
-    const projectId = JSON.parse(steps[0].result.file.text).projectId;
-    if (steps.length === 1) return action('knowledge.list',{projectId});
-    if (!steps[1].result.memories.some(m=>m.text===note)) throw Error('Durable source decision missing');
-    if (steps.length === 2) return action('project.history',{projectId});
-    const prior = steps[2].result.handoffs[0];
-    return action('task.progress',{note:JSON.stringify({projectId,baseSha:prior.sha})});
-  }
-  const {projectId,baseSha} = JSON.parse(ctx.task.progress);
-  if (!steps.length) {
-    const cwd = await checkout('engineer');
-    const taskId = ctx.task.id;
-    const branch = 'jobs/'+projectId+'/'+taskId;
+  if (ctx.kind!=='pulse' || ctx.agent.role!=='Engineer' || !ctx.agenda.tasks.length) return action('pass');
+  const {projectId,baseSha,change,threadId,messageId}=JSON.parse(ctx.agenda.tasks[0]);
+  if (!resultOf('project.handoff')) {
+    const cwd=await checkout('engineer');
+    const branch='country-codes/'+(change?'add-region':'first+release');
     git(cwd,'switch','-c',branch);
     if (baseSha) assert.equal(git(cwd,'rev-parse','HEAD'),baseSha);
     const project = join(cwd,'apps',projectId);
@@ -131,21 +128,23 @@ async function decide(ctx) {
     ].join('\n'));
     await testProject(cwd,projectId);
     git(cwd,'add','apps/'+projectId);
-    git(cwd,'commit','-m',ctx.task.title);
+    git(cwd,'commit','-m',taskTitle(change));
     git(cwd,'push','origin',branch);
-    return action('project.handoff',{projectId,commitSha:git(cwd,'rev-parse','HEAD'),
-      prNumber:localPullNumber({projectId,taskId}),...(baseSha && {previousSha:baseSha})});
+    return action('project.handoff',{projectId,branch,commitSha:git(cwd,'rev-parse','HEAD'),
+      prNumber:localPullNumber({branch}),...(baseSha && {previousSha:baseSha})});
   }
-  const handoff = steps[0].result.handoff;
-  if (steps.length === 1) return action('files.write',{path:sourcePath,expectedVersion:change?1:0,
-    text:JSON.stringify({projectId,taskId:ctx.task.id,sha:handoff.sha,pr:handoff.pr.number})});
-  return action('task.submit',{note:'Ran the company project test command before pushing.',evidence:[handoff.sha,projectId]});
+  const {handoff}=resultOf('project.handoff');
+  if (!resultOf('files.write')) return action('files.write',{path:sourcePath,expectedVersion:change?1:0,
+    text:JSON.stringify({projectId,sha:handoff.sha,pr:handoff.pr.number})});
+  if (!resultOf('dm.send')) return action('dm.send',{peerId:ctx.agent.managerId,requestReply:true,
+    text:JSON.stringify({projectId,sha:handoff.sha,threadId,messageId})});
+  return checkpoint('Sent the tested head to my manager for review.',[],{evidence:[handoff.sha]});
 }
 
 const app = createApp({dataDir,username:'owner',passwordHash:await hashPassword('acceptance-owner'),nativeWorkspace:true,decide:async ctx=>{
   try {
     const chosen = await decide(ctx);
-    process.send({step:[ctx.kind,ctx.task?.workStep,chosen.op]});
+    process.send({step:[ctx.kind,ctx.agent.role,chosen.op]});
     return chosen;
   } catch (e) {process.send({failure:e.message}); throw e;}
 }});

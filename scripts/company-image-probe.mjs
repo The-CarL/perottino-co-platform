@@ -10,6 +10,7 @@ const taskArn = 'arn:aws:ecs:us-east-1:111111111111:task/resident/' + 'a'.repeat
 const capability = 'b'.repeat(64);
 const password = 'synthetic-company-image-verifier';
 const answer = 'Packaged broker verified this employee reply.';
+const focus = 'Verify my next independent pulse.';
 
 async function eventually(check, timeoutMs = 65_000) {
   const end = Date.now() + timeoutMs;
@@ -40,18 +41,30 @@ async function broker() {
   const { generation } = await store.employee('ceo');
   await store.bindEmployeeTask({agentId:'ceo',taskArn,generation});
   const lock = await state.lock('ceo',Date.now());
-  assert.ok(await state.reserve('ceo',lock.lease,{ arn:taskArn,generation,capability,stage:'started',
-    revision:'image',epoch:company.epoch },company,false));
+  assert.ok(await state.recordLaunch('ceo',lock.lease,{ arn:taskArn,generation,capability,stage:'started',
+    revision:'image',epoch:company.epoch },company));
   await state.unlock('ceo',lock.lease,false);
+  // Resume an existing employee. Their saved reminder is in the future, so the
+  // normal production entrypoint can poll and heartbeat offline without a model.
+  const { makeDynamoRecords } = await import('./src/foundation-records.mjs');
+  const { createAgenda } = await import('./src/company-agenda.mjs');
+  const records = makeDynamoRecords({tableName});
+  try {
+    const agenda = createAgenda({records,employee:id=>store.employee(id)});
+    await agenda.execute('ceo','agenda.save',{requestId:'image-existing-agenda',expectedRevision:0,
+      focus,goals:[focus],tasks:['Check the package callback.'],nextWakeAt:Date.now()+600_000,
+      decision:'Scheduled my next check.',reason:'My previous turn is complete.'});
+  } finally { records.close(); }
   const verifier = {username:'owner',passwordHash:await hashPassword(password)};
   const segments = [];
   function traceResult() {
-    const work = segments.find(s => s.annotations.operation === 'work.process');
+    const work = segments.find(s => s.annotations.operation === 'work.process' && s.annotations.work_kind === 'message');
     const [link] = work?.metadata.perottino.links ?? [];
     return { count:segments.length,
       producer: Boolean(link && segments.some(s => s.name === 'factory' && s.id === link.span_id && s.trace_id === link.trace_id)),
       consumer: Boolean(work && segments.some(s => s.name === 'factory' && s.trace_id === work.trace_id && s.parent_id)),
-      privateText: [answer,'Reply to the packaged smoke.',capability,password].some(value => JSON.stringify(segments).includes(value)) };
+      timer: segments.some(s => s.annotations.operation === 'work.process' && s.annotations.work_kind === 'pulse'),
+      privateText: [answer,focus,'Reply to the packaged smoke.',capability,password].some(value => JSON.stringify(segments).includes(value)) };
   }
   createServer(async (req,res) => {
     let data, status = 200;
@@ -97,7 +110,7 @@ async function api(op,input) {
   return JSON.parse(body.body);
 }
 
-async function apply() {
+async function apply(phase) {
   assert.equal(process.env.PEROTTINO_STATE_TABLE,undefined);
   const { runCompanyPulse } = await import('./src/company-worker.mjs');
   const { companyCommand, readBinding } = await import('./src/resident.mjs');
@@ -106,8 +119,26 @@ async function apply() {
   const client = new LambdaClient({});
   try {
     const execute = companyCommand(binding, { client, InvokeCommand, functionName:managerArn, capability });
+    // Each phase runs in a fresh employee process. Only the storage broker can
+    // carry the agenda, completed source delivery and last decision between them.
+    const {agenda} = await execute('agenda.get',{});
+    const independent = phase === 'reminder';
+    assert.equal(agenda.revision,independent ? 2 : 1);
     const state = await runCompanyPulse({actor:{id:'ceo'},workerId:taskArn,execute,mode:'local',
-      decide:async() => ({op:'reply',input:{text:answer}})});
+      now:independent ? ()=>agenda.nextWakeAt+1 : Date.now,
+      decide:async ctx => {
+        assert.equal(ctx.agenda.focus,focus);
+        if (independent) {
+          assert.equal(ctx.kind,'pulse');
+          assert.equal(ctx.message,undefined);
+          assert.ok(ctx.recentDecisions.some(entry=>entry.revision===2));
+          return {op:'agenda.save',input:{focus:'',goals:[],tasks:[],decision:'Verified my independent pulse.',
+            reason:'The agenda reminder came due.',evidence:['packaged-check']}};
+        }
+        assert.equal(ctx.kind,'message');
+        assert.equal(ctx.message.text,'Reply to the packaged smoke.');
+        return {op:'reply',input:{text:answer}};
+      }});
     assert.equal(state,'worked');
     const { flushTelemetry } = await import('./src/telemetry.mjs');
     await flushTelemetry();
@@ -122,7 +153,7 @@ else if (phase === 'heartbeat') await eventually(async () => {
   const counts = await (await fetch('http://127.0.0.1:8098/test-telemetry')).json();
   assert.equal(counts.count,0,'An idle employee emitted traces while polling or heartbeating');
 });
-else if (phase === 'apply') await apply();
+else if (phase === 'apply' || phase === 'reminder') await apply(phase);
 else {
   assert.equal(process.env.PEROTTINO_STATE_TABLE,undefined);
   const {conversation} = await eventually(() => api('conversations.dm',{peerId:'ceo'}));
@@ -130,9 +161,16 @@ else {
   else if (phase === 'verify') {
     const {messages} = await api('messages.list',{conversationId:conversation.id});
     assert.ok(messages.some(m=>m.senderId==='ceo' && m.text===answer));
+    const {agenda} = await api('agenda.get',{employeeId:'ceo'});
+    assert.equal(agenda.revision,3);
+    assert.deepEqual(agenda.tasks,[]);
+    const {entries} = await api('agenda.history',{employeeId:'ceo'});
+    assert.equal(entries[0].decision,'Verified my independent pulse.');
+    assert.deepEqual(entries[0].evidence,['packaged-check']);
     const stats = await (await fetch('http://127.0.0.1:8098/test-telemetry')).json();
     assert.equal(stats.privateText,false,'Private input escaped into a trace');
     assert.ok(stats.producer,'Worker span must link to the broker that persisted its message');
     assert.ok(stats.consumer,'Worker actions must propagate their active trace back to the broker');
+    assert.ok(stats.timer,'A self-initiated turn must appear in the trace');
   } else throw new Error('Unknown company image probe');
 }

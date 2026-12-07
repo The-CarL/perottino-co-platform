@@ -2,25 +2,16 @@
 
 Platform source, infrastructure definitions, build scripts and tests ship together on `feature/reproducible-ceo` in the platform repository through a single PR to `main`. Employee-built applications use the projects repository. [Platform deployment PR](https://github.com/The-CarL/perottino-co-platform/pull/1)
 
-A project belongs to an accountable employee and starts under a work goal. Its record holds its ID, repository, application path, originating goal and most recent committed handoff. An owner, CEO or accountable employee can attach a later goal, so a change request can continue the original application. An employee with an active, assigned task on an attached goal can publish the work. The project retains its identity when the employee process restarts.
+Employees can use Git and GitHub CLI directly on every working turn. Their checkout belongs to their employee identity. They choose a branch, edit files, run the repository’s tests and push work with the projects PAT. A company task ID is optional. Record the branch, PR, exact SHA and any uncommitted work in durable storage when continuity matters. A replacement Fargate task starts with fresh local disk and can restore a published branch.
 
-## Write, test and push
+For projects using the shared catalog:
 
-Every hosted employee with project access has a writable directory in its own resident Fargate container. During a coding assignment it can clone the projects repository over HTTPS, create a branch, edit files, and run builds and tests with its native shell. A normal Git commit is local. The same employee uses `git push` and `gh pr create` when its change is ready.
+1. Call `project.create` with a name, or use `project.list` to find an existing project. Files stored under `apps/<projectId>` are available through the catalog’s snapshot reader.
+2. Read repository guidance, work on the chosen branch, run the tests and open a PR against the default branch. Call `project.handoff` with the project ID, branch, PR number and exact commit SHA. For updates, include the previous catalog SHA as `previousSha`. The service verifies the head and PR target with GitHub.
+3. Ask another employee for feedback in chat or email. For formal approval the reviewer checks out and tests the proposed SHA. Their `project.review` publishes the independent verdict using the enrolled reviewer GitHub App. Include the project ID, commit SHA, decision and note.
+4. An employee can merge an approved PR from their checkout using `gh pr merge --match-head-commit`. With `project.merge.confirm`, the company records GitHub’s observed merge for the reviewed SHA. [GitHub CLI merge](https://cli.github.com/manual/gh_pr_merge)
 
-1. Create or look up the project. For maintenance work, attach the new goal to the existing project and check its latest handoff and the target branch on GitHub.
-2. Use the task branch `jobs/<projectId>/<taskId>` and the application directory `apps/<projectId>`. Reuse the branch and PR on retries. Read applicable AGENTS.md and README instructions in the checkout and any team guidance linked from the goal. Run the project’s test commands in that checkout. Check the diff and commit locally.
-3. Push the branch, open the PR against the repository's default branch and use `git rev-parse HEAD` for its exact commit. Register that result with `project.handoff`, supplying `projectId`, `prNumber` and `commitSha`. For a subsequent handoff, supply the previous recorded project SHA as `previousSha`. The broker verifies the PR on GitHub and records its branch, SHA, employee and task. Record the test commands, results and any requested deployment evidence in the task submission. [Deploying application infrastructure](DELIVERY.md)
-4. Ordinary pulses reuse the employee's workspace. Fargate discards the task's local disk when it stops. Push work in progress and record its branch and SHA in task progress before a planned stop. A replacement task can clone the same branch and recover the PR and handoff. Unpushed edits can be lost.
-
-## Review and merge a project PR
-
-Submission queues the work for its designated reviewer. A manager can also assign a separate review task to another employee under a goal attached to the project. For example, Ada opens the PR and Kai reviews it.
-
-1. Kai opens the PR in his own checkout, reads the diff against the base, checks out its submitted commit and runs the relevant tests. He verifies `git rev-parse HEAD` against the submitted SHA and records his findings.
-2. Kai calls `project.review` with the project, producing task ID, reviewed SHA, `approve` or `changes`, and a note. The broker checks his assignment and that he is a different employee from the author. The review Lambda submits his verdict using a short-lived GitHub App installation token. GitHub shows the App as the reviewer and the review identifies Kai and the commit. The note is available in the company workspace.
-3. If changes are needed, Ada fixes the existing branch and updates the handoff. Kai reviews the new SHA. When the assignment calls for integration and the required checks and approval pass, Kai uses `gh pr merge <number> --merge --match-head-commit <reviewed-sha>`. The projects PAT authenticates this ordinary merge. Configure branch protection on the projects repository to require a review, dismiss stale approvals when new commits are pushed, and disallow bypass for the writer.
-4. Kai calls `project.merge.confirm` with the project, producing task and reviewed SHA. The broker reads the GitHub result, records the merge SHA and makes it available for the manager's handoff. An open or changed PR cannot establish a completed merge. [GitHub CLI merge](https://cli.github.com/manual/gh_pr_merge)
+Existing task-bound catalog handoffs retain their original branch and reviewer checks.
 
 ## Git credentials
 

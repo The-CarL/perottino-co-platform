@@ -1,9 +1,10 @@
 import {interactiveResource} from './browser.mjs';
 import {isChiefExecutive} from './executive.mjs';
-// Trusted runtime supplies actor, work IDs, lease and idempotency keys. Decisions
+// The runtime supplies the actor, lease and idempotency keys. Decisions
 // describe business inputs only; no decision can call a generic broker command.
 export const capabilityFields = {
   'directory.team':{employeeId:'?string',after:'?string'},
+  'agenda.history':{after:'?string'}, 'agenda.entry':{revision:'integer'}, 'journal.inspect':{turnId:'string'},
   'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
   'cost.report':{start:'?string',end:'?string'},
   'task.resume':{taskId:'string',clarification:'?string'},
@@ -19,32 +20,35 @@ export const capabilityFields = {
   'browser.stop':{sessionId:'string',saveProfile:'?boolean'},
   'mail.send':{to:'string',subject:'string',text:'string'},
   'mail.reply':{threadId:'string',messageId:'string',text:'string'}, 'mail.list':{}, 'mail.get':{threadId:'string'},
-  'promotion.list':{after:'?string'}, 'governance.get':{employeeId:'?string'}, 'promotion.propose':{employeeId:'string',evidenceTaskIds:'array',
+  'promotion.list':{after:'?string'}, 'governance.get':{employeeId:'?string'}, 'promotion.propose':{employeeId:'string',evidenceTaskIds:'?array',evidenceAgendaRevisions:'?integerArray',
     firstHireCase:'string',projectId:'string',roles:'array',maxDirectReports:'integer'},
   'promotion.approve':{proposalId:'string'}, 'grant.revoke':{employeeId:'string'},
   'project.create':{name:'string'}, 'project.list':{goalId:'?string'}, 'project.get':{projectId:'string'},
   'project.history':{projectId:'string',after:'?string'}, 'project.attach':{projectId:'string',goalId:'string'},
-  'project.review.status':{projectId:'string',taskId:'string',commitSha:'string'},
-  'project.review':{projectId:'string',taskId:'string',commitSha:'string',decision:'codeReview',note:'string'},
-  'project.merge.confirm':{projectId:'string',taskId:'string',commitSha:'string'},
-  'project.handoff':{projectId:'string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
+  'project.review.status':{projectId:'string',taskId:'?string',commitSha:'string'},
+  'project.review':{projectId:'string',taskId:'?string',commitSha:'string',decision:'codeReview',note:'string'},
+  'project.merge.confirm':{projectId:'string',taskId:'?string',commitSha:'string'},
+  'project.handoff':{projectId:'string',branch:'?string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
 };
-const read = ['directory.team','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','knowledge.list','search',
+const read = ['directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','knowledge.list','search',
   'governance.get','promotion.list','project.list','project.get','project.history','project.review.status'];
 const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.stop','browser.download','browser.screenshot'];
 const write = ['payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
 
+// The mail broker identifies the enrolled owner and verified company senders.
+// Unverified external mail can receive a reply but cannot confer employee tool access.
+export function isExternalMail(ctx) {
+  return ctx.kind === 'mail' && ctx.trustedOwner !== true && ctx.externalMail !== false;
+}
+
 export function capabilitiesFor(ctx) {
+  if (isExternalMail(ctx)) return [];
   if (ctx.kind === 'blocker') return ['files.list','files.read','task.resume'];
-  if (ctx.kind === 'mail' && !ctx.trustedOwner || ctx.kind === 'message' && ctx.message.senderId !== 'owner' &&
-      (!ctx.agent.managerId || ctx.message.senderId !== ctx.agent.managerId)) return [];
-  const ops = [...read];
-  if (ctx.canReadAwsCosts===true) ops.push('cost.report');
-  if (ctx.kind === 'task' || ctx.kind === 'review') ops.push('messages.receipts','project.review','project.merge.confirm');
-  if (!['review','close'].includes(ctx.kind)) ops.push(...write);
-  if (ctx.kind === 'task') ops.push('project.create','project.handoff');
-  if (['message','plan','mail','task'].includes(ctx.kind)) ops.push('project.attach','task.resume');
-  if (isChiefExecutive(ctx.agent) && ['message','plan','mail','task'].includes(ctx.kind)) ops.push('promotion.approve','grant.revoke');
+  const ops = [...read,...write,'messages.receipts','project.create','project.handoff','project.review','project.merge.confirm'];
+  if (ctx.canReadAwsCosts === true) ops.push('cost.report');
+  if (isChiefExecutive(ctx.agent)) ops.push('promotion.approve','grant.revoke');
+  // Historical work records can still be resumed by their original callers.
+  if (ctx.goal || ctx.task) ops.push('project.attach','task.resume');
   return ops;
 }
 
@@ -52,14 +56,25 @@ export function capabilitiesFor(ctx) {
 function small(value,budget=10000) {
   let left=budget;
   function visit(v) {
-    if (typeof v==='string') { const result=v.slice(0,Math.min(6000,left)); left-=result.length; return result; }
+    if (typeof v==='string') {
+      let end=0;
+      for (const char of v) {
+        const bytes=Buffer.byteLength(JSON.stringify(char))-2;
+        if (bytes>left || end+char.length>6000) break;
+        left-=bytes;
+        end+=char.length;
+      }
+      return v.slice(0,end);
+    }
     if (v===null || typeof v!=='object') return v;
     const result=Array.isArray(v)?[]:{};
     for(const [key,child] of Object.entries(v).slice(0,28)) {
       if(left<120) break;
       if(child===undefined)continue;
       if(['contentBase64','dataUrl','token','capability','providerId','claimToken','traceContext','pk','sk'].includes(key)) continue;
-      left-=key.length+16;
+      const overhead=Buffer.byteLength(JSON.stringify(key))+16;
+      if (overhead>left) break;
+      left-=overhead;
       result[key]=visit(child);
     }
     return result;
@@ -67,8 +82,38 @@ function small(value,budget=10000) {
   return visit(value);
 }
 
+// Previous turns may contain private message bodies, artifact contents and
+// provider metadata. Only return the references needed to reconcile an action.
+function journalReferences(value = {}) {
+  const keys=['id','turnId','revision','version','status','role','peerId','employeeId','agentId','projectId','branch','prNumber',
+    'commitSha','sha','previousSha','messageId','conversationId','threadId','to','path','paymentId','proposalId','sessionId'];
+  return Object.fromEntries(keys.filter(key=>['number','string'].includes(typeof value[key])).map(key=>[key,value[key]]));
+}
+
 export async function useCapability(op,input,{ctx,unit,execute,call,browse,signal}) {
   if (!Object.hasOwn(capabilityFields,op)) throw new Error('Unknown employee capability.');
+  if (op === 'journal.inspect') {
+    const {entry}=await execute('journal.get',{id:input.turnId});
+    return small({turnId:input.turnId,steps:entry.steps.map(({decision,result},index)=>{
+      const step={index,op:decision.op,input:journalReferences(decision.input),status:result ? 'confirmed' : 'unknown'};
+      if (result) {
+        step.result={...journalReferences(result),...(result.error && {returnedError:true})};
+        for (const kind of ['employee','project','handoff','review','merge','file','payment','proposal','session','thread','message'])
+          if (result[kind]) step.result[kind]=journalReferences(result[kind]);
+      }
+      return step;
+    })});
+  }
+  if (op === 'agenda.history') {
+    const {entries,next}=await execute(op,{...input,limit:10});
+    return {entries:entries.map(({revision,at,decision,evidence})=>({
+      revision,at,decision:decision.slice(0,240),evidenceCount:evidence.length,
+    })),...(next && {next})};
+  }
+  if (op === 'agenda.entry') {
+    const {entry}=await execute(op,input);
+    return small({entry:{revision:entry.revision,at:entry.at,evidence:entry.evidence,decision:entry.decision,reason:entry.reason}},20_000);
+  }
   if (op === 'directory.team') {
     const {agents} = await execute('directory.list',{});
     const people = agents.filter(person => person.desiredState !== 'fired');
@@ -108,9 +153,10 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     return {provider:'Wikipedia',url:page.url,title:page.title,text:String(page.text).slice(0,4000)};
   }
   if (op === 'project.list') return small(await execute(op,{...input,goalId:input.goalId??ctx.goal?.id,limit:12}));
-  if (op === 'project.create') return small(await call(op,{name:input.name,goalId:ctx.goal.id,taskId:unit.task.id}));
-  if (op === 'project.handoff') return small(await call(op,{...input,taskId:unit.task.id}));
-  if (['project.review','project.merge.confirm'].includes(op)) {
+  if (op === 'project.create' && ctx.goal?.id && unit?.task?.id)
+    return small(await call(op,{...input,goalId:ctx.goal.id,taskId:unit.task.id}));
+  if (op === 'project.handoff' && unit?.task?.id) return small(await call(op,{...input,taskId:unit.task.id}));
+  if (['project.review','project.merge.confirm'].includes(op) && unit?.task?.id) {
     if (ctx.kind === 'review') {
       if (input.taskId !== unit.task.id) return {error:'Use the producing task currently under review.'};
       return small(await call(op,input));

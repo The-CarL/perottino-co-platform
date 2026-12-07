@@ -4,6 +4,7 @@ import { chromium } from 'playwright-core';
 import { hashPassword } from '../src/auth.mjs';
 import { createCloudHandler } from '../src/cloud-api.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
+import { createWork } from '../src/company-work.mjs';
 import { createCompanyService } from '../src/company-service.mjs';
 import { eventRows } from '../src/company-events.mjs';
 
@@ -25,12 +26,17 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   const message = (await command('ceo','messages.post',{conversationId:kai.id,text:'Private team discussion',requestId:'private'})).message;
   await command('kai','memory.save',{conversationId:kai.id,sourceMessageId:message.id,text:'Team context',requestId:'remember'});
   await assert.rejects(command('owner','memory.list',{conversationId:kai.id,employeeId:'kai'}),{status:404});
-  const { goal } = await command('owner', 'goal.create', {
+  // Simulate records retained from an installation that used platform-managed work.
+  const archive = createWork({records, employee: id => people.find(person => person.id === id)});
+  const { goal } = await archive.execute('owner', 'goal.create', {
     outcome:'Audit the reporting change', successCriteria:'Reviewed deliverable', accountableId:'ceo',requestId:'ui-goal',
   });
-  const { task } = await command('owner', 'task.create', {
+  const { task } = await archive.execute('owner', 'task.create', {
     goalId:goal.id, title:'Reconcile the ledger', acceptance:'Evidence recorded', assigneeId:'kai',requestId:'ui-task',
   });
+  await command('kai','agenda.save',{expectedRevision:0,requestId:'first-agenda',focus:'Verify the release',
+    goals:['Publish service bulletin'],tasks:['Review the staging page'],nextWakeAt:null,
+    decision:'Test the published page',reason:'Readers need the latest timetable.',evidence:['https://example.org/timetable']});
   const auditEvents = [
     ['budget.settle', {employeeId:'kai', policyVersion:3, projectId:'p-9', fundingGrantId:'g-2',
       amountKind:'spend', amountCents:125, purpose:'model', taskId:task.id}],
@@ -108,5 +114,63 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   const reads = (await records.list('company-events')).items.filter(event => event.kind === 'admin.communications.read');
   assert.ok(reads.some(event => event.actor === 'owner'));
   assert.doesNotMatch(JSON.stringify(reads),/Private team discussion|Owner conversation/);
+  // The current dashboard reads employee agendas. Legacy work records remain accessible from audit history.
+  await page.clock.install();
+  const visited = [];
+  page.on('request', request => visited.push(new URL(request.url()).pathname));
+  for (let i = 0; i < 12; i++) people.push({id:'qa'+i,name:'Tester '+i,role:'QA',managerId:'ceo',desiredState:'active'});
+  await page.locator('#nav-dashboard').click();
+  const agendas = page.getByRole('list', {name:'Employee agendas'});
+  await agendas.getByText('No agenda recorded yet.',{exact:true}).first().waitFor();
+  assert.equal(await agendas.getByRole('link').count(), 12);
+  await page.getByRole('button', {name:'More employees'}).click();
+  await page.waitForFunction(() => document.querySelectorAll('.agenda-summary').length === 14);
+  await agendas.getByText('Verify the release',{exact:true}).waitFor();
+  async function recordUpdate(expectedRevision,focus) {
+    return command('kai','agenda.save',{expectedRevision,requestId:'agenda-'+expectedRevision,focus,
+      goals:['Publish service bulletin'],tasks:['Review the staging page'],nextWakeAt:null,
+      decision:focus,reason:'The timetable was updated.',evidence:['https://example.org/verification']});
+  }
+  await recordUpdate(1,'Verify the updated timetable');
+  const agendaLink = agendas.getByRole('link',{name:'Kai Costa'});
+  await agendaLink.focus();
+  await page.evaluate(() => {
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const beforeHidden = visited.length;
+  await page.clock.fastForward(120000);
+  assert.equal(visited.length,beforeHidden,'a hidden dashboard should stay idle');
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await agendas.getByText('Verify the updated timetable',{exact:true}).waitFor();
+  assert.equal(await agendas.getByRole('link').count(),14,'the loaded second page survives a refresh');
+  assert.equal(await agendaLink.evaluate(link=>link===document.activeElement),true);
+  assert.ok(visited.slice(beforeHidden).every(path=>['directory','agenda.summaries','activity.list']
+    .map(op=>'/api/company/'+op).includes(path)));
+  await agendaLink.click();
+  await page.getByText('Publish service bulletin',{exact:true}).waitFor();
+  await page.getByText('Review the staging page',{exact:true}).waitFor();
+  await page.getByText('Readers need the latest timetable.',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('link',{name:'https://example.org/timetable'}).getAttribute('href'), 'https://example.org/timetable');
+  await recordUpdate(2,'Publish the verified timetable');
+  const evidenceLink = page.getByRole('link',{name:'https://example.org/timetable'});
+  await evidenceLink.focus();
+  await page.clock.fastForward(60000);
+  await page.getByRole('heading',{name:'Publish the verified timetable',exact:true}).waitFor();
+  assert.equal(await evidenceLink.evaluate(link=>link===document.activeElement),true);
+  await page.getByRole('button',{name:'Message Kai Costa'}).click();
+  await page.getByRole('heading',{name:'Kai Costa',exact:true}).waitFor();
+  await page.locator('#composer').waitFor();
+  await page.locator('#composer textarea').fill('Draft for the engineer');
+  const afterLeavingAgenda = visited.length;
+  await page.clock.fastForward(120000);
+  await page.waitForLoadState('networkidle');
+  assert.equal(await page.locator('#composer textarea').inputValue(),'Draft for the engineer');
+  assert.ok(!visited.slice(afterLeavingAgenda).some(path=>path.includes('/agenda.')));
+  assert.ok(!visited.some(path => /\/(company.overview|task.list|goal.list|goal.create|task.create)$/.test(path)));
+  assert.equal(await page.getByText('Private team discussion',{exact:true}).count(),0);
   assert.deepEqual(errors,[]);
 });

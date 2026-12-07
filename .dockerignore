@@ -6,6 +6,7 @@
 !src/
 src/**
 !src/*.mjs
+!src/employee-entrypoint.sh
 !public/
 public/**
 !public/index.html

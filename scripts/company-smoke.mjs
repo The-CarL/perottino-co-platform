@@ -5,9 +5,9 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createCompanyService } from '../src/company-service.mjs';
 import { createConversations } from '../src/conversations.mjs';
 import { createPayments } from '../src/company-payments.mjs';
-import { createWork } from '../src/company-work.mjs';
 import { createStore } from '../src/store.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { randomBytes } from 'node:crypto';
@@ -131,6 +131,7 @@ export async function runCompanySmoke() {
     'Include the verification result, the release reference, and a handoff for the next reviewer.',
   ].join(' ');
   const title = 'Review the release notes';
+  const releaseUrl = 'https://example.org/releases/test';
   const group = 'Release planning';
   const privateText = 'Employee-only conversation fixture.';
   try {
@@ -159,7 +160,8 @@ export async function runCompanySmoke() {
 
     const chief = (await authenticatedApi('directory')).agents.find(employee => employee.isCeo || employee.id === 'ceo');
     await page.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor();
-    await page.getByText('No tasks need review or intervention.').waitFor();
+    await page.getByRole('list', { name: 'Employee agendas' }).getByRole('link', { name: chief.name, exact: true }).waitFor();
+    assert.equal(await page.locator('#nav-goals, #nav-tasks').count(), 0);
     await nav(page, 'settings');
     await page.getByRole('button', { name: 'Payment methods', exact: true }).click();
     await page.getByText('No employees have requested a payment method.', { exact: true }).waitFor();
@@ -279,27 +281,12 @@ export async function runCompanySmoke() {
     await page.getByRole('button', { name: 'Pause employee', exact: true }).click();
     await page.locator('#dialog').waitFor({ state: 'hidden' });
 
-    await nav(page, 'goals');
-    await page.getByRole('button', { name: 'Create goal', exact: true }).click();
-    await page.getByLabel('Outcome', { exact: true }).fill(goal);
-    await page.getByLabel('Success criteria').fill('Reviewed notes and evidence.');
-    await page.getByLabel('Accountable employee').selectOption(engineer.id);
-    await page.locator('#dialog').getByRole('button', { name: 'Create goal', exact: true }).click();
-    await page.getByRole('button', { name: 'Goal ' + goal, exact: true }).click();
-    await page.locator('#dialog').getByRole('button', { name: 'Create task', exact: true }).click();
-    await page.getByLabel('Title', { exact: true }).fill(title);
-    await page.getByLabel('Acceptance criteria').fill('Owner can inspect supporting evidence.');
-    await page.getByLabel('Assignee').selectOption(engineer.id);
-    await page.locator('#dialog').getByRole('button', { name: 'Create task', exact: true }).click();
-    await page.locator('#dialog').waitFor({ state: 'hidden' });
     await nav(page, 'dashboard');
-    const goalSummary = page.getByRole('button', { name: 'Goal ' + goal, exact: true });
-    await goalSummary.waitFor();
-    assert(await goalSummary.locator('strong').evaluate((title) => title.clientHeight < title.scrollHeight),
-      'the dashboard should summarize long outcomes');
-    await goalSummary.click();
-    await page.getByRole('heading', { name: goal, exact: true }).waitFor();
-    await page.locator('#dialog-close').click();
+    await page.getByRole('list', { name: 'Employee agendas' }).getByRole('link', { name: engineer.name, exact: true }).click();
+    await page.getByRole('heading', { name: engineer.name, exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Message ' + engineer.name }).waitFor();
+    await page.getByRole('heading', { name: 'Decision journal' }).waitFor();
+    await nav(page, 'dashboard');
     await snapshot(page, 'desktop-dashboard');
     const sourceProject = await checkProjectCreation({
       page,
@@ -307,7 +294,6 @@ export async function runCompanySmoke() {
       send,
       api: authenticatedApi,
       engineer,
-      goalOutcome: goal,
     });
     await nav(page, 'messages');
     assert.equal(await page.locator('[data-conversation-id="' + hidden.id + '"]').count(), 0);
@@ -340,50 +326,29 @@ export async function runCompanySmoke() {
     await first.context.close();
     await stopServer();
 
-    // An employee submits a reviewable deliverable while the local scheduler is offline.
-    // The browser then exercises the owner's review against the same durable record.
-    const reviewTitle = 'Verify the public release record';
-    const reviewEvidence = 'https://example.org/releases/test';
-    const blockedTitle = 'Resolve the missing release field';
-    const clarification = 'Use the release date from the published notes.';
+    // Seed the employee's own checkpoint and a native handoff before restarting the local app.
     const storedEmployees = createStore(dataDir);
     const workRecords = makeSqliteRecords({ filename: join(dataDir, 'company.sqlite') });
+    const employeeState = (operation) => storedEmployees.setEmployeeState({ operation, agentId: engineer.id, requestId: crypto.randomUUID() });
     try {
-      const work = createWork({ records: workRecords, employee: storedEmployees.employee });
+      assert.ok(employeeState('resume').ok);
       await prepareProjectHandoff({
         records: workRecords,
         store: storedEmployees,
-        work,
         dataDir,
         project: sourceProject,
         employeeId: engineer.id,
       });
-      const command = (actor, op, input) =>
-        work.execute(actor, op, { ...input, requestId: crypto.randomUUID() });
-      const { goal: evidenceGoal } = await command('owner', 'goal.create', {
-        outcome: 'Verify release evidence',
-        successCriteria: 'A reviewed public record.',
-        accountableId: 'ceo',
+      const agendas = createCompanyService({ records: workRecords, store: storedEmployees });
+      const { agenda } = await agendas.execute(engineer.id, 'agenda.get', {});
+      await agendas.execute(engineer.id, 'agenda.save', {
+        expectedRevision: agenda.revision, requestId: crypto.randomUUID(),
+        focus: goal, goals: ['Verify the published release'], tasks: [title],
+        nextWakeAt: Date.now() + 60 * 60 * 1000,
+        decision: 'Inspect the published release record', reason: 'The reviewer needs a reproducible handoff.',
+        evidence: [releaseUrl, 's3://evidence-records/release%20report.txt', 'javascript:alert(1)'],
       });
-      const { task } = await command('owner', 'task.create', {
-        goalId: evidenceGoal.id,
-        title: reviewTitle,
-        acceptance: 'Provide the release record link.',
-        assigneeId: 'ceo',
-      });
-      const { claimToken } = await command('ceo', 'task.claim', { taskId: task.id });
-      await command('ceo', 'task.submit', {
-        taskId: task.id,
-        claimToken,
-        note: 'Release record checked.',
-        evidence: ['Published at ' + reviewEvidence + '. Files: s3://evidence-records/release%20report.txt', 'javascript:alert(1)'],
-      });
-      const { task: blocked } = await command('owner', 'task.create', {
-        goalId: evidenceGoal.id, title: blockedTitle, assigneeId: 'ceo',
-        acceptance: 'Identify the release date.',
-      });
-      const claim = await command('ceo', 'task.claim', { taskId: blocked.id });
-      await command('ceo', 'task.block', { taskId: blocked.id, claimToken: claim.claimToken, note: 'Which date should I use?' });
+      assert.ok(employeeState('pause').ok);
     } finally {
       workRecords.close();
       storedEmployees.close();
@@ -409,50 +374,25 @@ export async function runCompanySmoke() {
       'mobile transcript overflows',
     );
     await snapshot(mobile, 'mobile-chat');
-    await nav(mobile, 'tasks');
-    const blockedRow = mobile.getByRole('button', { name: 'Task ' + blockedTitle, exact: true });
-    await blockedRow.click();
-    await mobile.getByText('Which date should I use?', { exact: true }).waitFor();
-    const acceptance = mobile.locator('#dialog dt').filter({hasText: /^Acceptance criteria$/}).locator('+ dd');
-    assert((await acceptance.boundingBox()).width > 250, 'mobile criteria need a full-width reading column');
-    await mobile.getByLabel('Clarification for the assignee (optional)').fill(clarification);
-    await mobile.getByRole('button', { name: 'Resume task', exact: true }).click();
-    await mobile.locator('#dialog').waitFor({ state: 'hidden' });
-    await blockedRow.click();
-    await mobile.locator('#dialog').getByText(clarification, { exact: true }).waitFor();
-    const clarificationAuthor = mobile.locator('#dialog dt').filter({ hasText: /^Clarified by$/ }).locator('+ dd');
-    assert.match(await clarificationAuthor.innerText(), /^Owner · /);
-    await mobile.locator('#dialog-close').click();
-    await mobile.getByRole('button', { name: 'Task ' + reviewTitle, exact: true }).click();
-    assert.equal(
-      await mobile.locator('#dialog').getByRole('link', { name: reviewEvidence }).getAttribute('href'),
-      reviewEvidence,
-    );
-    const artifactLink = mobile.locator('#dialog').getByRole('link', { name: 's3://evidence-records/release%20report.txt' });
+    await nav(mobile, 'dashboard');
+    const agendaSummary = mobile.locator('.agenda-summary').filter({ has: mobile.getByRole('link', { name: engineer.name, exact: true }) });
+    await agendaSummary.getByText(goal, { exact: true }).waitFor();
+    assert(await agendaSummary.locator('.agenda-focus').evaluate((node) => node.clientHeight < node.scrollHeight));
+    await agendaSummary.getByRole('link', { name: engineer.name, exact: true }).click();
+    await mobile.getByRole('heading', { name: engineer.name, exact: true }).waitFor();
+    for (const text of [goal, title, 'Verify the published release', 'Inspect the published release record',
+      'The reviewer needs a reproducible handoff.', 'Next initiative'])
+      await mobile.getByText(text, { exact: true }).waitFor();
+    assert.equal(await mobile.getByRole('link', { name: releaseUrl }).getAttribute('href'), releaseUrl);
+    const artifactLink = mobile.getByRole('link', { name: 's3://evidence-records/release%20report.txt' });
     const artifactUrl = new URL(await artifactLink.getAttribute('href'));
     assert.equal(artifactUrl.hostname, 's3.console.aws.amazon.com');
     assert.equal(artifactUrl.searchParams.get('prefix'), 'release report.txt');
-    assert.equal(
-      await mobile.locator('#dialog').getByRole('link', { name: 'javascript:alert(1)' }).count(),
-      0,
-    );
-    await mobile.getByRole('button', { name: 'Review submission' }).click();
-    await mobile.getByLabel('Decision').selectOption('accept');
-    await mobile.getByLabel('Review note').fill('The submitted record satisfies the acceptance criteria.');
-    await mobile.getByRole('button', { name: 'Save review' }).click();
-    await mobile.locator('#dialog').waitFor({ state: 'hidden' });
-    await mobile
-      .getByRole('button', { name: 'Task ' + reviewTitle, exact: true })
-      .getByText('Done', { exact: true })
-      .waitFor();
-    await mobile.getByRole('button', { name: 'Task ' + title, exact: true }).click();
-    await mobile
-      .locator('#dialog')
-      .getByText('Owner can inspect supporting evidence.', { exact: true })
-      .waitFor();
-    await mobile.getByRole('button', { name: 'Task history', exact: true }).click();
-    await mobile.getByRole('heading', { name: 'Task history', exact: true }).waitFor();
-    await mobile.locator('#dialog-close').click();
+    assert.equal(await mobile.getByRole('link', { name: 'javascript:alert(1)' }).count(), 0);
+    assert(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'mobile agenda overflows');
+    await mobile.getByRole('button', { name: 'Message ' + engineer.name }).click();
+    await mobile.locator('#composer').waitFor();
+    await mobile.getByRole('heading', { name: engineer.name, exact: true }).waitFor();
     await nav(mobile, 'directory');
     await mobile.locator('#directory-search').fill(engineer.name);
     await mobile.getByRole('button', { name: 'Profile', exact: true }).click();
@@ -475,7 +415,7 @@ export async function runCompanySmoke() {
     assert.deepEqual(second.errors, []);
     await second.context.close();
     console.log(
-      'Company portal smoke passed for desktop, mobile, restart recovery, reviewed work, private chat and mail, protected file versions, model configuration, hiring policy and promotion, payment-method enrollment and revocation, Git handoffs and browser takeover.',
+      'Company portal smoke passed for desktop, mobile, restart recovery, employee-owned agendas and evidence, private chat and mail, protected file versions, model configuration, hiring policy and promotion, payment-method enrollment and revocation, Git handoffs and browser takeover.',
     );
   } finally {
     await browser?.close();

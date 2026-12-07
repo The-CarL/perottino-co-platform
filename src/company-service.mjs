@@ -1,10 +1,10 @@
 import { companyCommunications } from './company-communications.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createConversations } from './conversations.mjs';
+import { createAgenda } from './company-agenda.mjs';
 import { createWork } from './company-work.mjs';
 import { currentCompanyRun, inCompanyRun } from './company-run.mjs';
 import { makeCompanyJournal } from './company-journal.mjs';
-import { deliverNextGoalNotice } from './company-notifications.mjs';
 import { eventRows } from './company-events.mjs';
 
 import { createCompanyCosts } from './company-costs.mjs';
@@ -34,7 +34,7 @@ function value({ pk, sk, version, ...rest }) { return rest; }
 function profile(row) {
   if (!row) throw problem(404, 'Employee not found.');
   const { id, name, handle, role, managerId, desiredState = 'active', canHire } = row;
-  const activeStatus = row.taskArn ? 'Task registered' : row.taskArn === null ? 'Waiting for a Fargate task' : 'Active';
+  const activeStatus = row.taskArn ? 'Task registered' : row.taskArn === null ? 'Starting employee task' : 'Active';
   return { id, name, handle, role, managerId: managerId ?? null, isCeo:isChiefExecutive(row), canHire: Boolean(canHire), desiredState,
     runtimeStatus: row.runtimeStatus ?? (desiredState === 'active' ? activeStatus : desiredState) };
 }
@@ -52,6 +52,12 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
   const files = adapters.blobs && createCompanyFiles({records,blobs:adapters.blobs,employee});
   const settings = createSettings({records,employee,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
   const mail = createCompanyMail({records,store,getRun,...adapters.mail,transport:adapters.mailTransport?.(records)});
+  const agenda = createAgenda({records,employee,checkLease(actor,source,token) {
+    return (source.channel === 'chat' ? conversations : mail).checkLease(actor,source,token);
+  },finishDelivery(actor,delivery,changes) {
+    if (delivery.channel === 'chat') return conversations.finishWithAgenda(actor,delivery,changes);
+    return mail.finishWithAgenda(actor,{deliveryId:delivery.deliveryId,token:delivery.token,replyText:delivery.reply},changes);
+  }});
   const work = createWork({ records, employee, ceoId, getRun,
     listEmployees:() => store.listEmployees ? store.listEmployees() : store.directory(), canReadSource, canUseMailSource:mail.canUseSource });
   const projects = createProjects({records,store,work,getRun,git:adapters.git,nativeAuthoring:adapters.nativeAuthoring});
@@ -143,6 +149,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
     if(op.startsWith('payment.')) return payments.execute(actor,op,input);
     if(op.startsWith('settings.')) return settings.execute(actor,op,input);
     if(op.startsWith('knowledge.')) return knowledge.execute(actor,op,input);
+    if(op.startsWith('agenda.')) return agenda.execute(actor,op,input);
     if(op.startsWith('mail.')) return mail.execute(actor,op,input);
     if(op.startsWith('project.')) return projects.execute(actor,op,input);
     if(op.startsWith('browser.') && browser) {
@@ -182,6 +189,10 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
     if (op.startsWith('memory.')) return memory(actor,op,input);
     if (op.startsWith('journal.')) {
       requireAgent(actor);
+      if (op === 'journal.get' && input.source !== undefined) {
+        if (!/^[a-f0-9]{64}$/.test(input.id ?? '')) throw problem(400,'Invalid journal ID.');
+        await agenda.begin(actor,input);
+      }
       if (op === 'journal.fail' && ['plan','close','task','review','blocker'].includes(input.kind)) {
         const type = ['plan','close'].includes(input.kind) ? 'goal' : 'task';
         const resource = (await work.execute(actor,type+'.get',{[type+'Id']:input.workId}))[type];
@@ -189,34 +200,28 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
       }
       return journal.execute(actor,op,input);
     }
-    if (op === 'worker.poll') {
+    if (op === 'worker.pulse') {
       requireAgent(actor);
-      const cursors = input.after ?? {};
-      if (typeof cursors !== 'object' || Array.isArray(cursors) || Object.keys(cursors).some(k=>!['review','blocker','plan','task','close'].includes(k)))
-        throw problem(400,'Invalid queue cursors.');
-      const runtimeSettings=await settings.effective(actor,{});
-      if (input.continuation !== true) {
-        await deliverNextGoalNotice({actor,records,conversations,mail});
-        const inbox = await conversations.execute(actor,'deliveries.claim',input);
-        if (inbox.delivery) return { inbox,runtimeSettings };
-        const incoming=await mail.execute(actor,'mail.claim',input);
-        if(incoming.delivery) return {mail:incoming,runtimeSettings};
+      const {workerId,leaseMs=150000} = input;
+      if (typeof workerId !== 'string' || !workerId.trim() || workerId.length > 512 ||
+          !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 300000) throw problem(400,'Invalid worker pulse.');
+      const [{agenda:snapshot,activeTurn},runtimeSettings] = await Promise.all([agenda.state(actor),settings.effective(actor,{})]);
+      const options = {workerId,leaseMs};
+      if (activeTurn) {
+        if (activeTurn.channel === 'timer') return {agenda:snapshot,runtimeSettings,resume:true};
+        const channel = activeTurn.channel === 'chat' ? 'inbox' : 'mail';
+        const delivery = await (channel === 'inbox' ? conversations : mail).claimForPulse(actor,options,activeTurn);
+        return {agenda:snapshot,runtimeSettings,...(delivery.delivery ? {[channel]:delivery} : {waitingForDelivery:true})};
       }
-      function queue(key,op,args) {
-        if (input.continuation === true && !cursors[key]) return {};
-        return work.execute(actor,op,{...args,limit:8,...(cursors[key] && {after:cursors[key]})});
+      // An employee's explicit reminder gets one turn even under sustained inbound traffic.
+      if (snapshot.nextWakeAt !== null && snapshot.nextWakeAt <= Date.now()) return {agenda:snapshot,runtimeSettings};
+      // Alternate the preferred channel as the employee commits turns, to avoid
+      // starving either mailbox. Claim at most one input per pulse.
+      for (const channel of snapshot.revision % 2 ? ['mail','inbox'] : ['inbox','mail']) {
+        const incoming = channel === 'inbox' ? await conversations.claimForPulse(actor,options) : await mail.claimForPulse(actor,options);
+        if (incoming.delivery) return {agenda:snapshot,runtimeSettings,[channel]:incoming};
       }
-      const [ready,reviews,blocked,unplanned,closable] = await Promise.all([
-        queue('task','task.list',{assigneeId:actor,available:true}),
-        queue('review','task.list',{reviewerId:actor,status:'submitted'}),
-        queue('blocker','task.list',{blockedFor:actor}),
-        queue('plan','goal.list',{accountableId:actor,unplanned:true}),
-        queue('close','goal.list',{accountableId:actor,closable:true}),
-      ]);
-      const next = Object.fromEntries([['task',ready],['review',reviews],['blocker',blocked],['plan',unplanned],['close',closable]]
-        .filter(([,page])=>page.next).map(([key,page])=>[key,page.next]));
-      return { runtimeSettings,readyTasks:ready.tasks ?? [],reviews:reviews.tasks ?? [],blockedTasks:blocked.tasks ?? [],unplanned:unplanned.goals ?? [],
-        closable:closable.goals ?? [],...(Object.keys(next).length && {next}) };
+      return {agenda:snapshot,runtimeSettings};
     }
     if (op === 'worker.heartbeat') {
       requireAgent(actor);
@@ -226,7 +231,10 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
     }
     if (op.startsWith('deliveries.') && op !== 'deliveries.status') requireAgent(actor);
     if (/^(?:conversations|messages|admin|deliveries)\./.test(op)) return conversations.execute(actor,op,input);
-    if (/^(?:goal|task)\./.test(op)) return work.execute(actor,op,input);
+    if (/^(?:goal|task)\./.test(op)) {
+      if (['goal.get','goal.list','task.get','task.history','task.list'].includes(op)) return work.execute(actor,op,input);
+      throw problem(410,'These work records are historical. Send direction to the employee through chat or email.');
+    }
     throw problem(404,'Unknown company operation.');
   }
   return { execute };

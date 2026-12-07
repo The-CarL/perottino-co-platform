@@ -87,7 +87,7 @@ async function readPage(store, agentId, section, query) {
 function employeeProfile(row) {
   const { id, name, handle, role, managerId, canHire, desiredState, generation } = row;
   const runtimeStatus = row.runtimeStatus ?? (desiredState === 'active'
-    ? (row.taskArn && row.taskGeneration === generation ? 'Task registered' : 'Awaiting task') : 'Stopped or stopping');
+    ? (row.taskArn && row.taskGeneration === generation ? 'Task registered' : 'Starting employee task') : 'Stopped or stopping');
   return { id, name, handle, role, managerId: managerId ?? null, canHire: Boolean(canHire), desiredState, generation, runtimeStatus };
 }
 
@@ -116,7 +116,7 @@ export function createConsoleHandler({ store, auth, publicDir, mode, onEnqueued,
         if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
         const input = await readJson(req);
         const result = await company.execute('owner',route[1],input);
-        if (onEnqueued && /^(?:messages.post|employee\.(?:hire|resume)|task\.(?:create|resume|review)|goal.create)$/.test(route[1])) setImmediate(onEnqueued);
+        if (onEnqueued && /^(?:messages\.post|mail\.(?:send|reply)|employee\.(?:hire|resume)|settings\.(?:update|restore))$/.test(route[1])) setImmediate(onEnqueued);
         return json(res,200,result);
       }
       if (pathname === '/api/directory') {
@@ -134,6 +134,7 @@ export function createConsoleHandler({ store, auth, publicDir, mode, onEnqueued,
           return json(res, 200, { employee: employeeProfile(employee), goals: goals.map(goalSummary) });
         }
         if (section !== 'goals' || req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
+        if (company) throw new HttpError(410,'Send the employee a message to direct their work.');
         const { text, requestId } = await readAction(req, true);
         const result = await store.assignGoal(agentId, text, requestId);
         if (result.conflict) throw new HttpError(409, 'That requestId belongs to another goal.');

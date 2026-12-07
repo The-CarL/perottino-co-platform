@@ -50,6 +50,10 @@ test('Bedrock transport authenticates and handles only validated scoped tool req
     if (!ctx.observations.length) return { action: 'remember', value: 'The draft is ready.' };
     assert.equal(ctx.observations[0].result, 'Remembered: The draft is ready.');
     return { action: 'reply', value: 'I saved the draft status.' };
+  }, async ctx => {
+    assert.equal(ctx.kind,'pulse');
+    assert.equal(ctx.agent.id,'ada');
+    return {op:'pass',input:{}};
   });
   backend.listen(0, '127.0.0.1');
   await once(backend, 'listening');
@@ -62,6 +66,17 @@ test('Bedrock transport authenticates and handles only validated scoped tool req
   assert.deepEqual(worker.memories, [{ text: 'The draft is ready.' }]);
   assert.equal(calls, 2);
   await assert.rejects(message(worker, 'invalid'), /Bedrock worker/);
+  const pulse={kind:'pulse',agent:{id:'ada'},allowed:['pass'],
+    // Maximal journal pages, directory and private agenda can exceed a small chat input.
+    steps:Array.from({length:6},()=>({input:'a'.repeat(17_000),result:'b'.repeat(23_000)})),
+    agenda:{tasks:Array(40).fill('t'.repeat(400))},recentDecisions:Array(6).fill('d'.repeat(1700))};
+  const decision=await fetch(origin+'/company-decision',{
+    method:'POST',headers:{Authorization:'Bearer '+process.env.PEROTTINO_BEDROCK_WORKER_TOKEN,'Content-Type':'application/json'},
+    body:JSON.stringify(pulse),
+  });
+  assert.equal(decision.status,200);
+  assert.deepEqual(await decision.json(),{op:'pass',input:{}});
+
 });
 
 test('SDK worker restricts tool access to this run and excludes other job and application credentials', async () => {

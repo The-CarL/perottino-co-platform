@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -399,6 +400,18 @@ export function companyCommand(binding, { client, InvokeCommand, functionName, c
   };
 }
 
+// The image entrypoint passes a private descriptor. Close it before spawning any
+// native tools. Local non-container launches can still inject the environment.
+export function readEmployeeCapability() {
+  if (process.argv.includes('--employee-capability-fd=3')) {
+    try { return readFileSync(3,'utf8').trimEnd(); }
+    finally { closeSync(3); }
+  }
+  const capability = process.env.PEROTTINO_EMPLOYEE_CAPABILITY;
+  delete process.env.PEROTTINO_EMPLOYEE_CAPABILITY;
+  return capability;
+}
+
 async function main() {
   const stop = new AbortController();
   const abort = () => stop.abort();
@@ -408,13 +421,14 @@ async function main() {
   let identity = { agent_id:process.env.AGENT_ID };
   let outcome = 'error';
   try {
+    const capability = readEmployeeCapability();
     const binding = await readBinding();
     identity = {agent_id:binding.agentId,generation:binding.generation,ecsTaskId:binding.taskArn.split('/').at(-1)};
     operationEvent('resident.start',identity);
     const { LambdaClient, InvokeCommand } = await import('@aws-sdk/client-lambda');
     client = new LambdaClient({});
     const broker = { client, InvokeCommand, functionName:process.env.PEROTTINO_FACTORY_MANAGER_ARN,
-      capability:process.env.PEROTTINO_EMPLOYEE_CAPABILITY };
+      capability };
     const execute=companyCommand(binding,broker);
     const browse=(url,{signal,requestId=randomUUID()}={})=>execute('browser.document',{url,requestId},signal);
     if (process.env.PEROTTINO_FOUNDATIONS === '1') {

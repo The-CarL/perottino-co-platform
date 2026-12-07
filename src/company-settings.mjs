@@ -6,8 +6,9 @@ const plain=v=>v && typeof v==='object' && !Array.isArray(v) && Object.getProtot
 const fingerprint=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 export function createSettings({records,employee,modelIds}) {
   if(!modelIds?.length) throw new Error('Missing Bedrock model configuration');
-  const defaults={modelId:modelIds[0],reasoningEffort:'medium',pulseSeconds:30,maxSteps:6,networkAccess:true,mandate:'Await the owner’s instructions.'};
+  const defaults={modelId:modelIds[0],reasoningEffort:'medium',pulseSeconds:30,initiativeSeconds:900,maxSteps:6,networkAccess:true,mandate:'Await the owner’s instructions.'};
   const valid={networkAccess:v=>typeof v==='boolean',modelId:v=>modelIds.includes(v),reasoningEffort:v=>['low','medium','high'].includes(v),
+    initiativeSeconds:v=>Number.isInteger(v)&&v>=30&&v<=86400,
     pulseSeconds:v=>Number.isInteger(v)&&v>=5&&v<=3600,maxSteps:v=>Number.isInteger(v)&&v>=1&&v<=6,
     mandate:v=>typeof v==='string' && v.trim().length>0 && v.length<=4000};
   async function key(scope,target) {

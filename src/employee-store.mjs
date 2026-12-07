@@ -185,7 +185,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
       const changed = target.desiredState !== desiredState;
       const next = target.generation + Number(changed);
       const actions = [insert({ ...receipt, signature, employeeId: agentId }),
-        update(profile(agentId), { UpdateExpression: 'SET desiredState=:d, generation=:n, updatedAt=:at',
+        update(profile(agentId), { UpdateExpression: 'SET desiredState=:d, generation=:n, updatedAt=:at' + (changed ? ' REMOVE runtimeStatus' : ''),
           ConditionExpression: 'generation=:g AND desiredState=:s', ExpressionAttributeValues: { ':d': desiredState, ':n': next,
             ':g': target.generation, ':s': target.desiredState, ':at': iso(now()) } })];
       if (callerId !== 'owner') actions.push(...gateChecks(companyGate,companyVersion),bindingCheck(binding, governancePermit ? '' : ' AND canHire=:yes'));
@@ -201,9 +201,14 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
 
   async function bindEmployeeTask({ agentId, generation, taskArn }) {
     if (!Number.isSafeInteger(generation) || generation < 1 || !taskArn) throw problem(400, 'Invalid task binding.');
-    return write([update(profile(agentId), { UpdateExpression: 'SET taskArn=:t, taskGeneration=:g',
+    return write([update(profile(agentId), { UpdateExpression: 'SET taskArn=:t, taskGeneration=:g REMOVE runtimeStatus',
       ConditionExpression: 'desiredState=:a AND generation=:g AND (attribute_not_exists(taskArn) OR (taskArn=:t AND taskGeneration=:g))',
       ExpressionAttributeValues: { ':t': taskArn, ':g': generation, ':a': 'active' } })]);
+  }
+  async function recordPlacementStatus(agentId, generation, status) {
+    return write([update(profile(agentId), { UpdateExpression: 'SET runtimeStatus=:status',
+      ConditionExpression: 'desiredState=:active AND generation=:g AND attribute_not_exists(taskArn)',
+      ExpressionAttributeValues: { ':active': 'active', ':g': generation, ':status': status } })]);
   }
   async function clearEmployeeTask({ agentId, generation, taskArn }) {
     return write([update(profile(agentId), { UpdateExpression: 'REMOVE taskArn, taskGeneration',
@@ -282,7 +287,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
   }
 
   return { accepting, bindingCheck, gateChecks, lockWork, unlockWork, goalItems, claimGoal, checkpointGoal,
-    employee, ceoId, ensureCEO, hireEmployee, setEmployeeState, bindEmployeeTask, clearEmployeeTask, assignGoal,
+    employee, ceoId, ensureCEO, hireEmployee, setEmployeeState, bindEmployeeTask, recordPlacementStatus, clearEmployeeTask, assignGoal,
     async getGoal(id,gid) { return goalView(await get(goalKey(id,gid))); },
     async listGoals(id) {
       const markers = (await query(pkFor(id), 'RECENT_GOAL#', { recent:20 })).reverse();

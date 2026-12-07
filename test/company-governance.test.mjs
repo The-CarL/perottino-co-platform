@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { createAgenda } from '../src/company-agenda.mjs';
 import { createGovernance, employmentWrites } from '../src/company-governance.mjs';
 import { createStore } from '../src/store.mjs';
 import { createCloudStore } from '../src/cloud-store.mjs';
@@ -52,6 +53,13 @@ async function verify({records,store,hireNative,fireNative,bind}) {
   const proposal = {requestId:'qa-case',employeeId:eng.id,evidenceTaskIds:['tested'],firstHireCase:'Verify weekly weather deployments against the published acceptance criteria.',
     projectId:'weather',roles:['QA'],maxDirectReports:1};
   await assert.rejects(command(eng.id,'promotion.propose',proposal),{status:409});
+  const agenda=createAgenda({records,employee:id=>store.employee(id)});
+  const revisionProposal={...proposal,evidenceTaskIds:[],evidenceAgendaRevisions:[1],requestId:'personal-work'};
+  await assert.rejects(command(eng.id,'promotion.propose',revisionProposal),{status:409});
+  const update={requestId:'evidence',expectedRevision:0,focus:'Finished delivery.',goals:[],tasks:[],nextWakeAt:null,
+    decision:'Delivered the requested change.',reason:'The tests passed.',evidence:['projects/weather/report.md']};
+  await agenda.execute(eng.id,'agenda.save',update);
+  assert.deepEqual((await command(eng.id,'promotion.propose',revisionProposal)).proposal.evidenceAgendaRevisions,[1]);
   await records.transact([{pk:'work:tasks',sk:'tested',expect:null,value:{id:'tested',assigneeId:eng.id,goalId:'weather-goal',status:'done',review:{decision:'accept'},evidence:['recorded test results']}}]);
   const proposed = await command(eng.id,'promotion.propose',proposal);
   await assert.rejects(command(eng.id,'promotion.approve',{requestId:'self',proposalId:proposed.proposal.id}),{status:403});

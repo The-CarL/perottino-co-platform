@@ -27,9 +27,9 @@ def digest(value):
 
 def target(pk, sk):
     if pk == CONTROL:
-        if sk in {"COMPANY", "SEATS", MARKER, RESET} or sk.startswith(("CF#", "OWNER#")):
+        if sk in {"COMPANY", MARKER, RESET} or sk.startswith(("CF#", "OWNER#")):
             return False
-        if sk == "CHIEF_EXECUTIVE" or sk.startswith(("RUN#", "WAIT#", "RETIREMENT#")):
+        if sk in {"CHIEF_EXECUTIVE", "SEATS"} or sk.startswith(("RUN#", "WAIT#", "RETIREMENT#")):
             return True
     elif pk == "COMPANY#GATE" and sk == "STATE":
         return False

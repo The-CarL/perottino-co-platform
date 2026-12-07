@@ -18,7 +18,7 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
     running: company.enabled && !company.suspended, epoch: company.epoch, version: company.version } } });
   return {
     company: () => get('COMPANY'),
-    async configure({ stackId, requestId, enabled, deployment, employeeLimit, residentLimit, create, bootstrapCeo }) {
+    async configure({ stackId, requestId, enabled, deployment, employeeLimit, create, bootstrapCeo }) {
       for (let i = 0; i < 4; i++) {
         if (await get('CF#' + requestId)) return get('COMPANY');
         const old = await get('COMPANY');
@@ -35,10 +35,6 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
         if (!old && create && bootstrapCeo && !await get('WORKFORCE_RETIRED')) company.bootstrapRequestId = requestId;
         if (deployment ?? old?.deployment) company.deployment = deployment ?? old.deployment;
         if (employeeLimit ?? old?.employeeLimit) company.employeeLimit = employeeLimit ?? old.employeeLimit;
-        const previousLimit = old?.residentLimit ?? old?.employeeLimit;
-        const nextLimit = residentLimit ?? employeeLimit ?? previousLimit;
-        if (nextLimit !== undefined) company.residentLimit = nextLimit;
-        const reducingSeats = enabled && nextLimit < previousLimit;
         if (old?.cursor) company.cursor = old.cursor;
         try {
           await db.send(new TransactWriteCommand({ TransactItems: [
@@ -47,15 +43,10 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
             { Put: { TableName: tableName, Item: { ...key('CF#' + requestId), stackId },
               ConditionExpression: 'attribute_not_exists(pk)' } },
             gate(company),
-            ...(reducingSeats ? [{ ConditionCheck:{ TableName:tableName,Key:key('SEATS'),
-              ConditionExpression:'attribute_not_exists(#n) OR #n<=:cap',ExpressionAttributeNames:{'#n':'occupied'},
-              ExpressionAttributeValues:{':cap':nextLimit} } }] : []),
           ] }));
           return company;
         } catch (error) {
           if (error.name !== 'TransactionCanceledException') throw error;
-          if (reducingSeats && error.CancellationReasons?.[3]?.Code === 'ConditionalCheckFailed')
-            throw new Error('Release occupied Fargate slots before lowering the resident limit.');
         }
       }
       throw new Error('Concurrent company configuration change');
@@ -73,15 +64,15 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
               retirement.commissionedEmployeeId!==receipt.employeeId) conflict('COMMISSION_RETIRED');
           return receipt.employeeId;
         }
-        const [company,retired,chief,directory,seats]=await Promise.all([
+        const [company,retired,chief,directory,workers]=await Promise.all([
           this.company(),get(retirementKey.sk),get(chiefKey.sk),
           db.send(new QueryCommand({TableName:tableName,ConsistentRead:true,Limit:1,Select:'COUNT',
             KeyConditionExpression:'pk=:p AND begins_with(sk,:prefix)',ExpressionAttributeValues:{':p':'DIRECTORY',':prefix':'AGENT#'}})),
-          get('SEATS'),
+          this.runPage(),
         ]);
         if(!company?.enabled || !company.suspended || !retired || retired.stackId!==company.stackId ||
             !/^[a-f0-9]{64}$/.test(retired.planDigest) || retired.commissionedEmployeeId ||
-            directory.Count!==0 || (seats?.occupied??0)!==0) {
+            directory.Count!==0 || workers.ids.length!==0) {
           if(await get(receiptKey.sk)) continue;
           conflict('SUCCESSION_REQUIRES_EMPTY_RETIREMENT');
         }
@@ -99,7 +90,6 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
             {Update:{TableName:tableName,Key:retirementKey,ConditionExpression:'stackId=:stack AND planDigest=:digest AND attribute_not_exists(commissionedEmployeeId)',
               UpdateExpression:'SET commissionedEmployeeId=:id, commissionedRequestId=:req',
               ExpressionAttributeValues:{':stack':company.stackId,':digest':retired.planDigest,':id':id,':req':requestId}}},
-            {ConditionCheck:{TableName:tableName,Key:key('SEATS'),ConditionExpression:'attribute_not_exists(occupied) OR occupied=:zero',ExpressionAttributeValues:{':zero':0}}},
             {Put:{TableName:tableName,Item:{...chiefKey,...lineage},ConditionExpression:chief?'employeeId=:old':'attribute_not_exists(pk)',
               ...(chief && {ExpressionAttributeValues:{':old':chief.employeeId}})}},
             {Put:{TableName:tableName,Item:{...receiptKey,...lineage,operation:'commission-ceo',at},ConditionExpression:'attribute_not_exists(pk)'}},
@@ -152,17 +142,6 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
         ...(cursor && { ExclusiveStartKey:key(cursor) }) }));
       return { ids: (rows.Items ?? []).map(row => row.sk.slice(4)), cursor: rows.LastEvaluatedKey?.sk };
     },
-    async waiters(limit) {
-      const response = await db.send(new QueryCommand({TableName:tableName, ConsistentRead:true, Limit:limit,
-        KeyConditionExpression:'pk=:pk AND begins_with(sk,:prefix)', ExpressionAttributeValues:{':pk':'FACTORY#CONTROL',':prefix':'WAIT#'}}));
-      return (response.Items ?? []).map(row => ({id:row.sk.slice(5), generation:row.generation}));
-    },
-    async removeWaiter(id, generation) {
-      try {
-        await db.send(new DeleteCommand({TableName:tableName, Key:key('WAIT#'+id), ConditionExpression:'#g=:g',
-          ExpressionAttributeNames:{'#g':'generation'}, ExpressionAttributeValues:{':g':generation}}));
-      } catch (error) { if (!contended(error)) throw error; }
-    },
     async lock(id, time) {
       const lease = randomUUID();
       try {
@@ -170,73 +149,45 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
           ConditionExpression: 'attribute_not_exists(lockUntil) OR lockUntil <= :now',
           UpdateExpression: 'SET lockUntil=:end, lockOwner=:owner',
           ExpressionAttributeValues: { ':now': time, ':end': time + 90_000, ':owner': lease }, ReturnValues: 'ALL_NEW' }));
-        return { lease, run: Attributes.run, seat: Attributes.seat === true };
+        return { lease, run: Attributes.run };
       } catch (error) { if (contended(error)) return null; throw error; }
     },
-    async save(id, lease, run, releaseSeat = false) {
-      if (releaseSeat) {
-        await db.send(new TransactWriteCommand({ TransactItems: [
-          { Update:{ TableName:tableName, Key:key('RUN#'+id), ConditionExpression:'lockOwner=:owner AND seat=:yes',
-            UpdateExpression:'SET #r=:r REMOVE seat', ExpressionAttributeNames:{'#r':'run'},
-            ExpressionAttributeValues:{ ':owner':lease, ':r':run, ':yes':true } } },
-          { Update:{ TableName:tableName, Key:key('SEATS'), ConditionExpression:'#n>:zero',
-            UpdateExpression:'ADD #n :minus', ExpressionAttributeNames:{'#n':'occupied'},
-            ExpressionAttributeValues:{ ':zero':0, ':minus':-1 } } },
-        ] }));
-        return;
-      }
+    async save(id, lease, run) {
       await db.send(new UpdateCommand({ TableName: tableName, Key: key('RUN#' + id), ConditionExpression: 'lockOwner=:owner',
         UpdateExpression: 'SET #r=:r', ExpressionAttributeNames: { '#r': 'run' },
         ExpressionAttributeValues: { ':owner': lease, ':r': run } }));
     },
-    async reserve(id, lease, run, company, seat, enqueue = true) {
-      const seatCondition = seat ? 'seat=:yes' : 'attribute_not_exists(seat)';
-      const limit = company.residentLimit ?? company.employeeLimit;
+    async recordLaunch(id, lease, run, company) {
       try {
         await db.send(new TransactWriteCommand({ TransactItems: [
           { ConditionCheck: { TableName:tableName, Key:key('COMPANY'), ConditionExpression:'#v=:v AND #e=:yes AND #s=:no',
             ExpressionAttributeNames:{ '#v':'version', '#e':'enabled', '#s':'suspended' },
             ExpressionAttributeValues:{ ':v':company.version, ':yes':true, ':no':false } } },
-          { Update: { TableName:tableName, Key:key('RUN#'+id), ConditionExpression:'lockOwner=:owner AND ' + seatCondition, UpdateExpression:'SET #r=:r, seat=:yes',
-            ExpressionAttributeNames:{ '#r':'run' }, ExpressionAttributeValues:{ ':owner':lease, ':r':run, ':yes':true } } },
-          ...(seat ? [] : [{ Update:{ TableName:tableName, Key:key('SEATS'), ConditionExpression:'attribute_not_exists(#n) OR #n<:limit',
-            UpdateExpression:'ADD #n :one', ExpressionAttributeNames:{ '#n':'occupied' },
-            ExpressionAttributeValues:{ ':limit':limit, ':one':1 } } }]),
-          { Delete:{TableName:tableName,Key:key('WAIT#'+id)} },
+          { ConditionCheck: { TableName:tableName, Key:{pk:'DIRECTORY',sk:'AGENT#'+id},
+            ConditionExpression:'desiredState=:active AND generation=:g',
+            ExpressionAttributeValues:{ ':active':'active', ':g':run.generation } } },
+          { Update: { TableName:tableName, Key:key('RUN#'+id), ConditionExpression:'lockOwner=:owner',
+            UpdateExpression:'SET #r=:r', ExpressionAttributeNames:{ '#r':'run' },
+            ExpressionAttributeValues:{ ':owner':lease, ':r':run } } },
         ] }));
         return true;
       } catch (error) {
         if (error.name !== 'TransactionCanceledException') throw error;
-        const reasons = error.CancellationReasons ?? [];
-        if (reasons.some(reason => !['None','ConditionalCheckFailed','TransactionConflict'].includes(reason.Code))) throw error;
-        if (reasons.slice(0,2).some(reason => reason.Code === 'ConditionalCheckFailed')) return false;
-        let full = !seat && reasons[2]?.Code === 'ConditionalCheckFailed';
-        if (!reasons.length) {
-          const [current,locked,seats] = await Promise.all([get('COMPANY'),get('RUN#'+id),get('SEATS')]);
-          if (current?.version !== company.version || !current.enabled || current.suspended ||
-              locked?.lockOwner !== lease || (locked.seat === true) !== seat) return false;
-          full = !seat && seats?.occupied >= limit;
-          if (!full) {
-            if (enqueue) return this.reserve(id,lease,run,company,seat,false);
-            throw error;
-          }
-        }
-        if (!full || !enqueue) return false;
-        try {
-          await db.send(new UpdateCommand({TableName:tableName,Key:key('WAIT#'+id),
-            UpdateExpression:'SET #g=:g',ConditionExpression:'attribute_not_exists(#g) OR #g<:g',
-            ExpressionAttributeNames:{'#g':'generation'},ExpressionAttributeValues:{':g':run.generation}}));
-        } catch (waitError) { if (contended(waitError)) return false; throw waitError; }
-        // Close the interval between the first failed reservation and becoming
-        // visible to the refill handler. Only a newly queued generation retries.
-        return this.reserve(id,lease,run,company,seat,false);
+        if (error.CancellationReasons?.some(reason => reason.Code === 'ConditionalCheckFailed')) return false;
+        // Some DynamoDB clients omit cancellation reasons. Only treat a confirmed
+        // lifecycle or lease change as a fence. Retry genuine storage errors.
+        const [current, locked, profile] = await Promise.all([get('COMPANY'), get('RUN#'+id),
+          db.send(new GetCommand({TableName:tableName,Key:{pk:'DIRECTORY',sk:'AGENT#'+id},ConsistentRead:true}))]);
+        if (current?.version !== company.version || !current?.enabled || current.suspended || locked?.lockOwner !== lease ||
+            profile.Item?.desiredState !== 'active' || profile.Item.generation !== run.generation) return false;
+        throw error;
       }
     },
     async unlock(id, lease, empty) {
       try {
         if (empty) {
-          await db.send(new DeleteCommand({ TableName:tableName, Key:key('RUN#' + id), ConditionExpression:'lockOwner=:owner AND attribute_not_exists(seat)',
-            ExpressionAttributeValues:{ ':owner':lease } }));
+          await db.send(new DeleteCommand({ TableName:tableName, Key:key('RUN#' + id), ConditionExpression:'lockOwner=:owner AND (attribute_not_exists(#r) OR attribute_type(#r,:nullType))',
+            ExpressionAttributeNames:{'#r':'run'}, ExpressionAttributeValues:{ ':owner':lease, ':nullType':'NULL' } }));
           return;
         }
         await db.send(new UpdateCommand({ TableName: tableName, Key: key('RUN#' + id), ConditionExpression: 'lockOwner=:owner',

@@ -8,7 +8,7 @@ const reviewKey = id => 'projects:reviews:'+id;
 const write = (pk,sk,old,value) => ({pk,sk,expect:old?.version??null,value});
 const fields = ({pk,sk,version,...value}) => value;
 const busy = () => fault(409,'Project review changed. Refresh and retry.');
-const audit = (actor,h,status) => ({actor,projectId:h.projectId,taskId:h.taskId,goalId:h.goalId,
+const audit = (actor,h,status) => ({actor,projectId:h.projectId,...(h.taskId && {taskId:h.taskId,goalId:h.goalId}),
   jobId:h.jobId,commitSha:h.sha,prNumber:h.pr.number,status});
 
 export function createProjectReviews({records,work,git,project,claimed,request,now}) {
@@ -22,6 +22,7 @@ export function createProjectReviews({records,work,git,project,claimed,request,n
   }
   async function authorize(actor,h,p,reviewTaskId) {
     insist(actor!=='owner' && actor!==h.agentId,403,'A different employee must review or merge this change.');
+    if (p.employeeOwned && !h.taskId) return;
     if (reviewTaskId) {
       const task=await claimed(actor,reviewTaskId);
       insist(p.goalIds.includes(task.goalId),403,'Review task does not belong to this project.');
@@ -31,7 +32,7 @@ export function createProjectReviews({records,work,git,project,claimed,request,n
     }
   }
   function current(p,h) {
-    insist(p.latestSha===h.sha && p.latestTaskId===h.taskId && h.status==='current',409,'Only the latest current handoff can be reviewed or merged.');
+    insist(p.latestSha===h.sha && (p.latestTaskId??null)===(h.taskId??null) && h.status==='current',409,'Only the latest current handoff can be reviewed or merged.');
   }
   async function status(actor,input) {
     const {state}=await target(actor,input);
@@ -96,7 +97,7 @@ export function createProjectReviews({records,work,git,project,claimed,request,n
       insist(!state?.merge && !p.pendingMerge,409,'This merge has already started.');
       insist(!(state?.reviewLeaseUntil>now()),409,'A review is being published. Retry to reconcile it.');
       const pending=state?.review?.publicationStatus==='pending' || prior?.review.publicationStatus==='refused';
-      const result=pending?state.review:{projectId:p.id,taskId:h.taskId,commitSha:h.sha,prNumber:h.pr.number,
+      const result=pending?state.review:{projectId:p.id,...(h.taskId && {taskId:h.taskId}),commitSha:h.sha,prNumber:h.pr.number,
         reviewerId:actor,decision,note,at:new Date(now()).toISOString(),reviewId:key,publicationStatus:'pending',publication:null,
         ...(input.reviewTaskId && {reviewTaskId:input.reviewTaskId})};
       const dispatchId=randomUUID();
@@ -155,7 +156,7 @@ export function createProjectReviews({records,work,git,project,claimed,request,n
       insist(!(state.leaseUntil>now()),409,'This merge is in progress. Retry to reconcile it.');
       insist(typeof git?.merge==='function',503,'Project merge services are unavailable.');
       const pending=state.merge ?? {
-        projectId:p.id,taskId:h.taskId,sha:h.sha,prNumber:h.pr.number,status:'pending',
+        projectId:p.id,...(h.taskId && {taskId:h.taskId}),sha:h.sha,prNumber:h.pr.number,status:'pending',
         reviewerId:state.review.reviewerId,mergedBy:actor,requestedAt:new Date(now()).toISOString(),
       };
       // Write the merge intent before contacting Git. Its fence survives process loss.
@@ -195,7 +196,7 @@ export function createProjectReviews({records,work,git,project,claimed,request,n
     const proof=await git.confirmMerge(h);
     insist(proof?.sha===h.sha && proof.prNumber===h.pr.number && typeof proof.mergeSha==='string' && shaFormat.test(proof.mergeSha),
       502,'Invalid Git merge receipt.');
-    const result={projectId:p.id,taskId:h.taskId,sha:h.sha,prNumber:h.pr.number,status:'merged',
+    const result={projectId:p.id,...(h.taskId && {taskId:h.taskId}),sha:h.sha,prNumber:h.pr.number,status:'merged',
       mergeSha:proof.mergeSha,reviewerId:state.review.reviewerId,confirmedBy:actor,confirmedAt:new Date(now()).toISOString(),
       ...(proof.mergedAt && {mergedAt:proof.mergedAt})};
     const changes=[write(reviewKey(p.id),h.sha,state,{review:state.review,merge:result}),

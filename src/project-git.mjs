@@ -48,7 +48,7 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
     async function readPull() {
       const pr = await api(path,{allow:[404]});
       insist(pr?.number === handoff.pr.number && pr.base?.ref === info.default_branch &&
-        pr.head?.ref === handoff.branch && pr.head.sha === handoff.sha &&
+        pr.base?.ref !== handoff.branch && pr.head?.ref === handoff.branch && pr.head.sha === handoff.sha &&
         pr.head.repo?.full_name?.toLowerCase() === repository.toLowerCase() &&
         pr.base.repo?.full_name?.toLowerCase() === repository.toLowerCase(),
       409,'The pull request target or head has changed.');
@@ -59,7 +59,7 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
   async function inspectPull(input) {
     const binding = inspectSpec(input);
     const {projectId,prNumber,sha} = binding;
-    const branch = taskBranch(binding);
+    const branch = binding.branch ?? taskBranch(binding);
     const pr = {number:prNumber,url:'https://github.com/'+repository+'/pull/'+prNumber};
     const {readPull} = await pullSession({pr,branch,sha});
     const pull = await readPull();

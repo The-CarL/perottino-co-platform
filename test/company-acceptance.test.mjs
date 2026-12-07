@@ -84,12 +84,9 @@ test('founder email triggers native checkout, independent review and merge; comp
     assert.equal(agents.length,2);
     const engineer=agents.find(p=>p.role==='Engineer');
     assert.equal(engineer.managerId,'ceo');
-    const initial=await app.api('company.overview');
-    const initialTask=initial.tasks.find(t=>t.assigneeId===engineer.id);
-    assert.equal(initialTask.status,'done');
     const {projects:[project]}=await app.api('project.list');
     const v1=project.latestHandoff;
-    const reviewStatus = handoff => app.api('project.review.status',{projectId:project.id,taskId:handoff.taskId,commitSha:handoff.sha});
+    const reviewStatus = handoff => app.api('project.review.status',{projectId:project.id,commitSha:handoff.sha});
     const firstStatus = await reviewStatus(v1);
     assert.equal(firstStatus.review.publication.state,'APPROVED');
     assert.equal(firstStatus.review.reviewerId,'ceo');
@@ -119,7 +116,7 @@ test('founder email triggers native checkout, independent review and merge; comp
     const v2=current.latestHandoff;
     assert.deepEqual([v1.agentId,v2.agentId],[engineer.id,engineer.id]);
     assert.equal(v2.baseSha,v1.sha);
-    assert.notEqual(v1.taskId,v2.taskId);assert.notEqual(v1.pr.number,v2.pr.number);
+    assert.notEqual(v1.branch,v2.branch);assert.notEqual(v1.pr.number,v2.pr.number);
     assert.equal(git('rev-parse',v2.sha+'^'),v1.sha);
     assert.equal(git('rev-parse','main'),v2.sha);
     assert.equal(git('show',v2.sha+':'+project.path+'/README.md'),'Public reference sample from ISO 3166-1.');
@@ -132,7 +129,10 @@ test('founder email triggers native checkout, independent review and merge; comp
     assert.deepEqual(versions.map(v=>v.version).sort(),[1,2]);
     assert.equal((await app.api('knowledge.list',{projectId:project.id})).memories.length,1);
     const goals=(await app.api('goal.list')).goals;
-    assert.equal(goals.length,2);assert.ok(goals.every(g=>g.status==='done'));
+    assert.equal(goals.length,0);
+    const {entries}=await app.api('agenda.history',{employeeId:engineer.id});
+    assert.ok(entries.some(entry=>entry.evidence.includes(v1.sha)));
+    assert.ok(entries.some(entry=>entry.evidence.includes(v2.sha)));
     t.diagnostic('Two verified deliveries and two captured founder replies. '+
       'The first and second independently reviewed local Git handoffs were '+v1.sha.slice(0,12)+' and '+v2.sha.slice(0,12)+'.');
 });

@@ -45,6 +45,7 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
     insist(typeof id==='string' && projectFormat.test(id),400,'Invalid project ID.');
     const row=await records.get(projects,id);
     insist(row,404,'Project not found.');
+    if (row.employeeOwned && inCompanyRun(await getRun(),row.createdAt,row.runId)) return row;
     if (await leadsCompany(actor)) return row;
     for (const goalId of row.goalIds) {
       try { await goal(actor,goalId); return row; }
@@ -60,14 +61,16 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
     return task;
   }
   async function create(actor,input) {
-    const g=await goal(actor,input.goalId);
+    const g=input.goalId===undefined ? null : await goal(actor,input.goalId);
+    const runId=g ? g.runId : (await getRun())?.id;
+    insist(g || runId,409,'An active company is required.');
     const req=request(input);
     const name=typeof input.name==='string'?input.name.trim():'';
     insist(typeof name==='string' && name.length>0 && name.length<=100,400,'Supply a project name.');
     const legacyId=stableId('p',actor,req);
-    const id=g.runId && g.runId!=='ceo' ? stableId('p',g.runId,actor,req) : legacyId;
+    const id=runId && runId!=='ceo' ? stableId('p',runId,actor,req) : legacyId;
     // A pre-upgrade retry resolves to the original project in this same goal.
-    if (id!==legacyId) {
+    if (g && id!==legacyId) {
       const prior=await records.get(projects,legacyId);
       if(prior?.goalId===g.id) {
         insist(prior.name===name,409,'Project request already used.');
@@ -76,25 +79,25 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
     }
     const existing=await records.get(projects,id);
     if (existing) {
-      insist(existing.goalId===g.id && existing.name===name,409,'Project request already used.');
+      insist(existing.goalId===g?.id && existing.name===name,409,'Project request already used.');
       return {project:fieldValues(existing)};
     }
-    insist(g.status==='active',409,'Project goal must be active.');
-    if (actor!==g.accountableId && !await leadsCompany(actor)) {
+    if (g) insist(g.status==='active',409,'Project goal must be active.');
+    if (g && actor!==g.accountableId && !await leadsCompany(actor)) {
       const task=await claimed(actor,input.taskId);
       insist(task.goalId===g.id,403,'Project is outside this task.');
     }
     insist(git?.repo,503,'Projects Git worker is not configured.');
-    const value={id,name,...(g.runId && {runId:g.runId}),goalId:g.id,goalIds:[g.id],ownerId:g.accountableId,createdBy:actor,createdAt:new Date(now()).toISOString(),
+    const value={id,name,...(runId && {runId}),...(g ? {goalId:g.id,goalIds:[g.id]} : {employeeOwned:true,goalIds:[]}),ownerId:g?.accountableId??actor,createdBy:actor,createdAt:new Date(now()).toISOString(),
       repo:git.repo,path:pathFor(id),latestSha:null,latestTaskId:null,latestHandoff:null};
     const done=await records.transact([
-      mutation(projects,id,null,value),mutation(byGoal(g.id),id,null,{id}),
-      ...(g.runId ? [mutation(byRun(g.runId),id,null,{id})] : []),
-      ...eventRows('project.created',{actor,projectId:id,goalId:g.id},id),
+      mutation(projects,id,null,value),...(g ? [mutation(byGoal(g.id),id,null,{id})] : []),
+      ...(runId ? [mutation(byRun(runId),id,null,{id})] : []),
+      ...eventRows('project.created',{actor,projectId:id,...(g && {goalId:g.id})},id),
     ]);
     if (!done) {
       const winner=await records.get(projects,id);
-      insist(winner && winner.name===name && winner.goalId===g.id,409,'Project request conflict.');
+      insist(winner && winner.name===name && winner.goalId===g?.id,409,'Project request conflict.');
       return {project:fieldValues(winner)};
     }
     return {project:value};
@@ -124,12 +127,15 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
       const loaded=await Promise.all(page.items.map(row=>records.get(projects,row.id)));
       return {projects:loaded.filter(Boolean).map(fieldValues),...next(page)};
     }
-    insist(await leadsCompany(actor),403,'Select a goal to list its projects.');
+    const lead=await leadsCompany(actor);
     const run=await getRun();
-    if (!run) return {projects:[]};
+    if (!run) {
+      insist(lead,403,'An active company is required.');
+      return {projects:[]};
+    }
     const page=await records.list(run.indexedWork ? byRun(run.id) : projects,paging(input));
     const rows=run.indexedWork ? await Promise.all(page.items.map(row=>records.get(projects,row.id))) : page.items;
-    return {projects:rows.filter(row=>inCompanyRun(run,row.createdAt,row.runId)).map(fieldValues),...next(page)};
+    return {projects:rows.filter(row=>row && (lead || row.employeeOwned) && inCompanyRun(run,row.createdAt,row.runId)).map(fieldValues),...next(page)};
   }
   function receipt(job,result) {
     insist(result && result.repo===git.repo && result.path===pathFor(job.projectId) && result.branch===branchFor(job) &&
@@ -190,11 +196,13 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
   }
   async function adoptPull(actor,input) {
     insist(typeof git?.inspectPull==='function',503,'Pull request lookup is unavailable.');
-    const taskId=ident(input.taskId), {prNumber,commitSha,previousSha=null}=input;
+    const taskId=input.taskId===undefined ? null : ident(input.taskId);
+    const {branch,prNumber,commitSha,previousSha=null}=input;
+    insist(actor!=='owner',403,'Only the publishing employee can record a handoff.');
     insist(Number.isSafeInteger(prNumber) && prNumber>0 && typeof commitSha==='string' && shaFormat.test(commitSha)
       && (previousSha===null || typeof previousSha==='string' && shaFormat.test(previousSha)),400,'Supply the PR number and exact commit SHA.');
     const projectId=input.projectId, jobId=stableId('j','native',actor,projectId,request(input));
-    const signature=stableId('s',taskId,prNumber,commitSha,previousSha);
+    const signature=stableId('s',taskId??branch,prNumber,commitSha,previousSha);
     for (let attempt=0;attempt<5;attempt++) {
       const p=await project(actor,projectId);
       const [prior,snapshot]=await Promise.all([records.get(jobs,jobId),records.get(snapshots(p.id),commitSha)]);
@@ -202,31 +210,37 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
         insist(prior.signature===signature,409,'Handoff request already used.');
         return {project:fieldValues(p),handoff:prior.handoff};
       }
-      const task=await claimed(actor,taskId);
-      insist(p.goalIds.includes(task.goalId),403,'Task does not belong to this project.');
+      const task=taskId ? await claimed(actor,taskId) : null;
+      insist(task ? p.goalIds.includes(task.goalId) : p.employeeOwned,403,'Handoff is outside this project.');
+      const binding=task ? {taskId} : {branch};
+      const expectedBranch=task ? taskBranch({projectId,taskId}) : branch;
       if (snapshot) {
         const h=snapshot.handoff;
-        insist(h.native && h.agentId===actor && h.taskId===taskId && h.pr.number===prNumber,
+        insist(h.native && h.agentId===actor && (h.taskId??null)===taskId && h.branch===expectedBranch && h.pr.number===prNumber,
           409,'This commit already belongs to another handoff.');
         if (await records.transact([mutation(jobs,jobId,null,{signature,handoff:h})])) return {project:fieldValues(p),handoff:h};
         continue;
       }
       insist(!p.pendingMerge && p.latestSha===previousSha,409,'Project changed. Read its current handoff before publishing.');
-      const result=await git.inspectPull({projectId:p.id,taskId,prNumber,sha:commitSha});
+      const result=await git.inspectPull({projectId:p.id,...binding,prNumber,sha:commitSha});
       const local=git.repo==='local:projects' && result?.pr?.local===true;
       const url=local ? null : 'https://github.com/'+p.repo+'/pull/'+prNumber;
-      insist(result?.repo===p.repo && result.path===p.path && result.branch===taskBranch({projectId:p.id,taskId})
+      insist(result?.repo===p.repo && result.path===p.path && result.branch===expectedBranch
         && result.sha===commitSha && typeof result.baseSha==='string' && shaFormat.test(result.baseSha)
-        && result.pr?.number===prNumber && result.pr.url===url,409,'Pull request does not match this project, task branch and commit.');
-      await claimed(actor,taskId);
-      const handoff={native:true,status:'current',projectId:p.id,taskId,agentId:actor,goalId:task.goalId,jobId,
+        && result.pr?.number===prNumber && result.pr.url===url,409,'Pull request does not match the project, branch and commit.');
+      if (task) await claimed(actor,taskId);
+      const pullOwner=await records.get('projects:pull-owners',p.repo+'#'+prNumber);
+      insist(!pullOwner || (pullOwner.agentId===actor && pullOwner.projectId===p.id),409,'This pull request belongs to another handoff.');
+      const workRef=task ? {taskId,goalId:task.goalId} : {};
+      const handoff={native:true,status:'current',projectId:p.id,...workRef,agentId:actor,jobId,
         repo:p.repo,path:p.path,branch:result.branch,baseSha:result.baseSha,sha:commitSha,
         pr:{number:prNumber,url,...(local && {local:true})},createdAt:new Date(now()).toISOString()};
       const summary={...fieldValues(p),latestSha:commitSha,latestTaskId:taskId,latestHandoff:handoff};
       if(await records.transact([
         mutation(projects,p.id,p.version,summary),mutation(snapshots(p.id),commitSha,null,{handoff}),
+        ...(!pullOwner ? [mutation('projects:pull-owners',p.repo+'#'+prNumber,null,{agentId:actor,projectId:p.id})] : []),
         mutation(jobs,jobId,null,{signature,handoff}),mutation(handoffs(p.id),handoff.createdAt+'#'+jobId,null,handoff),
-        ...eventRows('project.handoff_recorded',{actor,projectId:p.id,goalId:task.goalId,taskId,jobId,prNumber,commitSha},jobId),
+        ...eventRows('project.handoff_recorded',{actor,projectId:p.id,...workRef,jobId,prNumber,commitSha},jobId),
       ])) return {project:summary,handoff};
     }
     throw fault(409,'Project changed while recording the pull request. Retry the handoff.');
@@ -235,9 +249,9 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
     await active(actor);
     const p=await project(actor,input.projectId);
     insist(typeof input.commitSha==='string' && shaFormat.test(input.commitSha),400,'Invalid commit SHA.');
-    const taskId=ident(input.taskId),row=await records.get(snapshots(p.id),input.commitSha);
+    const taskId=input.taskId===undefined ? undefined : ident(input.taskId),row=await records.get(snapshots(p.id),input.commitSha);
     insist(row && row.handoff.taskId===taskId,404,'Committed project snapshot not found.');
-    const reference={projectId:p.id,taskId,commitSha:row.handoff.sha,ownerId:p.ownerId};
+    const reference={projectId:p.id,...(taskId && {taskId}),commitSha:row.handoff.sha,ownerId:p.ownerId};
     if (!source) return reference;
     let files=row.files;
     if (!files && row.handoff.native) {

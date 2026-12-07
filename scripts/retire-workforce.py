@@ -98,8 +98,11 @@ class Retirement:
                 and gate.get("running") == {"BOOL": False} and c["version"] == gate.get("version"),
                 "Pause this company through OwnerFactoryArn before retiring it.")
         self.version = c["version"]
-        seats = self.item(CONTROL, "SEATS", "occupied")
-        require(int(seats.get("occupied", {}).get("N", "0")) == 0, "Workers still occupy seats.")
+        workers = self.aws("dynamodb", "query", "--consistent-read", "--table-name", self.table,
+                           "--key-condition-expression", "pk=:p AND begins_with(sk,:run)",
+                           "--expression-attribute-values", json.dumps({":p": {"S": CONTROL}, ":run": {"S": "RUN#"}}),
+                           "--projection-expression", "sk").get("Items", [])
+        require(not workers, "Wait for the factory to clear employee task bindings after the company pauses.")
         for desired in ("RUNNING", "PENDING", "STOPPED"):
             arns = self.aws("ecs", "list-tasks", "--cluster", self.cluster,
                             "--desired-status", desired).get("taskArns", [])

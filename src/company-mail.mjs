@@ -97,6 +97,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       const old=await records.get('mail-messages',id);
       if(old) {
         if(old.requestHash!==requestHash) throw failMail(409,'Mail request ID belongs to another message.');
+        if(completion?.agenda) throw failMail(409,'Mail reply has already been recorded.');
         return receipt(old.threadId,old.id,old.status);
       }
       const when=now(),at=new Date(when).toISOString();
@@ -195,30 +196,33 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     const result=await append({id,actor,requestHash:mailHash(op,input.to??null,input.threadId??null,input.messageId??null,subject,text),
       threadId:thread?.id,from,to:target,subject,text,members:peer?[employeeId,peer.id].sort():[employeeId],
       sender:employeeId,recipient:peer?.id,direction:peer?'internal':'outbound',contact:peer?null:target,references:refs,inReplyTo:refs.at(-1),
-      notify:!completion,ownerReplyRoute:!peer && isChiefExecutive(user) && (anchor?.trustedOwner || anchor?.ownerReplyRoute),rfcMessageId:peer?'<'+id+'@'+domain+'>':null},completion);
+      notify:!completion || completion.agenda,ownerReplyRoute:!peer && isChiefExecutive(user) && (anchor?.trustedOwner || anchor?.ownerReplyRoute),rfcMessageId:peer?'<'+id+'@'+domain+'>':null},completion);
     if(!peer && transport?.localCapture) {
       const {dispatchCompanyMail}=await import('./company-mail-outbox.mjs');
       await dispatchCompanyMail({records,store,domain,transport,now});
     }
     return result;
   }
-  async function work(actor,op,input) {
+  function activeLease(row,token) {
+    if(!row || typeof token!=='string' || token!==row.token || row.until<=now()) throw failMail(409,'Mail delivery lease is no longer current.');
+  }
+  async function work(actor,op,input,{checkpoint=[],durable=false,source}={}) {
     if(actor==='owner') throw failMail(403,'Employee mail delivery requires a worker.');
     const pk='mail-inbox#'+actor;
     if(op==='mail.claim') {
       const lease=input.leaseMs??150000;
       if(!Number.isInteger(lease)||lease<1000||lease>300000) throw failMail(400,'Invalid mail lease.');
       return mailRetry(async()=>{
-        const {items:[d]}=await records.list(pk,{limit:1});
+        const d=source ? await records.get(pk,source.deliveryId) : (await records.list(pk,{limit:1})).items[0];
         if(!d || d.until>now()) return {delivery:null};
         const msg=await records.get('mail-messages',d.messageId);
         if(!msg||msg.recipient!==actor) throw failMail(409,'Inconsistent mail delivery.');
-        if(d.attempts>=3) {
+        if(!durable && !d.durable && d.attempts>=3) {
           if(await records.transact([writeMail(pk,d.sk,null,d.version),writeMail('mail-failed#'+actor,d.sk,{messageId:msg.id})])) return {delivery:null};
           return;
         }
         const token=randomUUID(),expires=now()+lease;
-        if(await records.transact([writeMail(pk,d.sk,{...mailValue(d),until:expires,token,attempts:d.attempts+1},d.version)]))
+        if(await records.transact([writeMail(pk,d.sk,{...mailValue(d),until:expires,token,attempts:d.attempts+1,...(durable && {durable:true})},d.version)]))
           return {delivery:{id:d.sk,token,threadId:msg.threadId,messageId:msg.id,from:msg.from,to:msg.to,subject:msg.subject,text:msg.text,
             senderId:msg.sender,external:msg.direction==='inbound',trustedOwner:msg.trustedOwner,canReply:msg.canReply && (msg.direction!=='inbound'||outbound!=='disabled')}};
       });
@@ -226,19 +230,19 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     const d=await records.get(pk,input.deliveryId);
     if(!d) {
       const prior=await records.get('mail-finished#'+actor,input.deliveryId);
-      if(prior?.token===input.token) return {ok:true};
+      if(!checkpoint.length && prior?.token===input.token) return {ok:true};
       throw failMail(409,'Mail delivery lease is no longer current.');
     }
-    if(typeof input.token!=='string'||input.token!==d.token||d.until<=now()) throw failMail(409,'Mail delivery lease is no longer current.');
+    activeLease(d,input.token);
     if(op==='mail.release') {
-      const ok=await records.transact([writeMail(pk,d.sk,{id:d.id,messageId:d.messageId,attempts:d.attempts},d.version)]);
+      const ok=await records.transact([writeMail(pk,d.sk,{id:d.id,messageId:d.messageId,attempts:d.attempts,...(d.durable && {durable:true})},d.version)]);
       if(!ok) throw failMail(409,'Mail delivery lease changed.');
       return {ok:true};
     }
-    const done=[writeMail(pk,d.sk,null,d.version),writeMail('mail-finished#'+actor,d.sk,{token:d.token})];
+    const done=[writeMail(pk,d.sk,null,d.version),writeMail('mail-finished#'+actor,d.sk,{token:d.token}),...checkpoint];
     if(input.replyText!==undefined) {
       const msg=await records.get('mail-messages',d.messageId);
-      const result=await send(actor,'mail.reply',{threadId:msg.threadId,messageId:msg.id,text:input.replyText,requestId:'inbox-'+msg.id},{changes:done,expiresAt:d.until});
+      const result=await send(actor,'mail.reply',{threadId:msg.threadId,messageId:msg.id,text:input.replyText,requestId:'inbox-'+msg.id},{changes:done,expiresAt:d.until,agenda:checkpoint.length>0});
       return {ok:true,...result};
     }
     if(!await records.transact(done)) throw failMail(409,'Mail delivery lease changed.');
@@ -272,7 +276,11 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     return {channel:'email',id:msg.id,at:event.at,text:msg.text,senderId:msg.sender,members:thread.members,
       threadId:thread.id,subject:msg.subject,from:msg.from,to:msg.to,direction:msg.direction,status:msg.status};
   }
-  return {receive,routesForReceipt,canUseSource,inspectMessage,async execute(actor,op,input={}) {
+  return {receive,routesForReceipt,canUseSource,inspectMessage,
+    claimForPulse:(actor,input,source)=>work(actor,'mail.claim',input,{durable:true,source}),
+    async checkLease(actor,source,token) { activeLease(await records.get('mail-inbox#'+actor,source.deliveryId),token); },
+    finishWithAgenda:(actor,input,changes)=>work(actor,'mail.finish',input,{checkpoint:changes}),
+    async execute(actor,op,input={}) {
     if(op==='mail.list') {
       const employeeId=actor==='owner'?(input.employeeId??'owner'):actor;
       if(actor!=='owner'&&input.employeeId!==undefined&&input.employeeId!==actor) throw failMail(403,'Private employee mailbox.');

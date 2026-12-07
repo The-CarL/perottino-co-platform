@@ -32,44 +32,21 @@ async function projectsPage(token) {
         'div',
         {},
         rows,
-        rows.children.length ? null : empty('Projects link company goals to source code and reviewed handoffs.'),
+        rows.children.length ? null : empty('No company projects yet.'),
         el('div', { class: 'page-more' }, more),
       ),
     ),
   );
 }
-async function projectForm(project) {
-  const goals = (await collect('goal.list', 'goals', { status: 'active' })).filter(
-    (g) => !project?.goalIds?.includes(g.id),
-  );
-  if (!goals.length) {
-    showDialog(
-      'Project goals',
-      empty('Create an active goal before linking it to a project.'),
-      btn('Create goal', goalForm),
-    );
-    return;
-  }
+function projectForm() {
   form(
-    project ? 'Link another goal' : 'Create project',
-    [
-      ...(project ? [] : [field('Project name', textControl('name', '', { max: 160 }))]),
-      field(
-        'Goal',
-        optionSelect(
-          'goalId',
-          goals.map((g) => [g.id, g.outcome]),
-        ),
-      ),
-    ],
-    project ? 'Link goal' : 'Create project',
+    'Create project',
+    [field('Project name', textControl('name', '', { max: 160 }))],
+    'Create project',
     async (data) => {
-      const result = await change(project ? 'project.attach' : 'project.create', {
-        ...Object.fromEntries(data),
-        ...(project && { projectId: project.id }),
-      });
+      const { project } = await change('project.create', { name: data.get('name') });
       await render();
-      await projectDialog(result.project.id);
+      await projectDialog(project.id);
     },
   );
 }
@@ -77,6 +54,7 @@ async function projectDialog(projectId) {
   const { project: p } = await api('project.get', { projectId });
   const handoffs = await collect('project.history', 'handoffs', { projectId });
   const body = el('div', { class: 'stack' });
+  const legacyGoals = p.goalIds || (p.goalId ? [p.goalId] : []);
   showDialog(
     p.name,
     facts([
@@ -90,14 +68,13 @@ async function projectDialog(projectId) {
       { class: 'actions' },
       btn('Project conversation', () => projectConversations(p)),
       btn('Project decisions', () => knowledgeDialog(null, p.id)),
-      btn('Link goal', () => projectForm(p)),
     ),
-    el('h3', {}, 'Linked goals'),
-    el(
+    legacyGoals.length ? el('h3', {}, 'Recorded goals') : null,
+    legacyGoals.length ? el(
       'div',
       { class: 'actions' },
-      (p.goalIds || [p.goalId]).map((id, i) => btn('Open goal ' + (i + 1), () => showWork('goals', id))),
-    ),
+      legacyGoals.map((id, i) => btn('Open goal ' + (i + 1), () => showWork('goals', id))),
+    ) : null,
     el('h3', {}, 'Source handoffs'),
     resourceList(
       handoffs,
@@ -112,7 +89,7 @@ async function projectDialog(projectId) {
     ),
     body,
   );
-  if (p.latestSha && p.latestTaskId) await reviewPanel(p, p.latestTaskId, p.latestSha, body);
+  if (p.latestSha) await reviewPanel(p, p.latestTaskId, p.latestSha, body);
 }
 async function projectConversations(project) {
   const conversations = await collect('conversations.list', 'conversations');
@@ -140,7 +117,7 @@ async function handoffDialog(p, h) {
   let snapshotError;
   if (!sourceUrl) {
     try {
-      snapshot = await api('project.snapshot', { projectId: p.id, taskId: h.taskId, commitSha: h.sha });
+      snapshot = await api('project.snapshot', { projectId: p.id, ...(h.taskId && { taskId: h.taskId }), commitSha: h.sha });
     } catch (error) {
       snapshotError = error.message;
     }
@@ -177,7 +154,7 @@ async function handoffDialog(p, h) {
   await reviewPanel(p, h.taskId, h.sha, body);
 }
 async function reviewPanel(p, taskId, commitSha, body) {
-  const args = { projectId: p.id, taskId, commitSha };
+  const args = { projectId: p.id, ...(taskId && { taskId }), commitSha };
   const { review, merge } = await api('project.review.status', args);
   const reviewDetails = [
     ['Decision', review ? (review.decision === 'approve' ? 'Approved' : 'Changes requested') : 'Awaiting review'],

@@ -52,26 +52,26 @@ test('one explicitly bootstrapped CEO uses standalone employee tasks with durabl
   assert.equal(bootstrap.Properties.EmployeeLimit, '100');
   assert.equal(bootstrap.Properties.BootstrapCEO,'true');
   assert.equal(render(t,{...sample(),bootstrapCeo:false}).template.Resources.ResidentCompany.Properties.BootstrapCEO,'false');
-  assert.equal(bootstrap.Properties.ResidentLimit, '100');
+  assert.equal(bootstrap.Properties.ResidentLimit, undefined);
   const { employeeLimit, ...configWithDefault } = sample();
   assert.equal(employeeLimit, 100);
   const defaults = render(t, configWithDefault).template.Resources;
   assert.equal(defaults.ResidentCompany.Properties.EmployeeLimit, '100');
-  assert.equal(defaults.ResidentCompany.Properties.ResidentLimit, '100');
+  assert.equal(defaults.ResidentCompany.Properties.ResidentLimit, undefined);
   assert.equal(defaults.FactoryFn.Properties.Environment.Variables.PEROTTINO_EMPLOYEE_LIMIT, '100');
   assert.ok(bootstrap.Properties.ServiceTimeout > props(r, 'FactoryFn').Timeout);
   assert.deepEqual(bootstrap.DependsOn.sort(), ['ManagerFn', 'OwnerFn', 'RepairInvoke', 'StoppedInvoke']);
   const change = render(t, { ...sample(), employeeLimit: 6 }).template.Resources;
   assert.equal(change.ResidentCompany.Properties.EmployeeLimit, '6');
-  assert.equal(change.ResidentCompany.Properties.ResidentLimit, '6');
+  assert.equal(change.ResidentCompany.Properties.ResidentLimit, undefined);
   const assessment = render(t, { ...sample(), residentLimit: 3 }).template.Resources;
   assert.equal(assessment.ResidentCompany.Properties.EmployeeLimit, '100');
-  assert.equal(assessment.ResidentCompany.Properties.ResidentLimit, '3');
+  assert.equal(assessment.ResidentCompany.Properties.ResidentLimit, undefined);
   for (const handler of ['FactoryFn', 'ManagerFn', 'OwnerFn']) {
     assert.equal(change[handler].Properties.Environment.Variables.PEROTTINO_EMPLOYEE_LIMIT, '6');
-    assert.equal(change[handler].Properties.Environment.Variables.PEROTTINO_RESIDENT_LIMIT, '6');
+    assert.equal(change[handler].Properties.Environment.Variables.PEROTTINO_RESIDENT_LIMIT, undefined);
     assert.equal(assessment[handler].Properties.Environment.Variables.PEROTTINO_EMPLOYEE_LIMIT, '100');
-    assert.equal(assessment[handler].Properties.Environment.Variables.PEROTTINO_RESIDENT_LIMIT, '3');
+    assert.equal(assessment[handler].Properties.Environment.Variables.PEROTTINO_RESIDENT_LIMIT, undefined);
   }
   assert.deepEqual(assessment.WorkerTask, r.WorkerTask);
   assert.deepEqual(change.WorkerTask, r.WorkerTask);
@@ -176,11 +176,7 @@ test('invalid AWS bindings, PAT reuse, mutable image tags and a namespace too lo
     c => { c.employeeLimit = 0; },
     c => { c.employeeLimit = 101; },
     c => { c.employeeLimit = '2'; },
-    c => { c.residentLimit = 0; },
     c => { c.bootstrapCeo = 'false'; },
-    c => { c.residentLimit = '3'; },
-    c => { c.residentLimit = 1.5; },
-    c => { c.employeeLimit = 2; c.residentLimit = 3; },
     c => { c.ownerSecretArn = c.ownerSecretArn.replace('example/owner', '/perottino-co/github/pat'); },
     c => { c.projectsGitSecretArn = c.projectsGitSecretArn.replace(/-[A-Za-z0-9]{6}$/, ''); },
     c => { c.bedrockResourceArns.push('*'); },
@@ -225,6 +221,7 @@ test('the resident task runs at the configured size with no incoming network con
   assert.equal(task.ContainerDefinitions.length, 1);
   const [worker] = task.ContainerDefinitions;
   assert.equal(worker.PortMappings, undefined);
+  assert.equal(worker.LinuxParameters.InitProcessEnabled, false, 'Image starts init after removing the broker credential');
   assert.deepEqual(worker.Secrets, [{ Name: 'GH_TOKEN', ValueFrom: sample().projectsGitSecretArn }]);
   assert.deepEqual(worker.Command, ['node', 'src/resident.mjs']);
   const vars = Object.fromEntries(worker.Environment.map(v => [v.Name, v.Value]));

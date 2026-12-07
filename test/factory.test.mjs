@@ -27,20 +27,14 @@ async function fixture(t, foundations = false, overrides = {}) {
   const client = DynamoDBDocumentClient.from(raw), tasks = new Map(), launches = [], responses = [];
   const clock = { time:Date.now() }, flags = { loseLaunch:false, rejectLaunch:false, afterSleep:null };
   const now = () => clock.time;
-  const stateClient = {async send(command) {
-    try {return await client.send(command);}
-    catch (error) {
-      if(flags.omitSeatReasons && command.input.TransactItems?.some(item=>item.Update?.Key?.sk==='SEATS')) delete error.CancellationReasons;
-      throw error;
-    }
-  }};
-  const state = createFactoryState({ tableName,client:stateClient }), store = createCloudStore({ tableName,client,now });
+  const state = createFactoryState({ tableName,client }), store = createCloudStore({ tableName,client,now });
   const ecs = { async send(command) {
     const p = command.input;
     assert.equal(p.cluster, config.clusterArn);
     switch (command.constructor.name) {
       case 'RunTaskCommand': {
         launches.push(p);
+        if (flags.transportFailure) throw Error('Transport response unavailable');
         if (flags.rejectLaunch) return { tasks:[], failures:[{ reason:'CAPACITY' }] };
         let task = [...tasks.values()].find(task => task.startedBy === p.clientToken);
         if (!task) {
@@ -77,7 +71,7 @@ async function fixture(t, foundations = false, overrides = {}) {
   return { clock, flags, state, store, tasks, launches, launchConfig, factory, custom, stopped, client, tableName };
 }
 
-test('ambiguous ECS placement reuses identical input; repeated definite failures stop consuming launches',
+test('ambiguous ECS placement reuses identical input; confirmed capacity failures recover without operator intervention',
   {skip:!endpoint},async t=>{
     const f=await fixture(t,false,{employeeTaskLabel:'perottino-co-dev-employee'});
     await f.custom('Create');
@@ -99,12 +93,59 @@ test('ambiguous ECS placement reuses identical input; repeated definite failures
     await f.stopped(f.tasks.get(current.taskArn));
     f.flags.rejectLaunch=true;
     for(let i=0;i<8;i++){ f.clock.time+=1_000_000; await f.factory.handler(scheduled); }
-    assert.equal((await f.state.run('ceo')).stage,'blocked');
+    assert.equal((await f.state.run('ceo')).stage,'backoff');
+    assert.equal((await f.store.employee('ceo')).runtimeStatus,'Retrying employee task');
     const attempts=f.launches.length;
-    f.clock.time+=3_600_000;
     await f.factory.handler(scheduled);
     assert.equal(f.launches.length,attempts);
+    f.clock.time+=900_000;
+    f.flags.rejectLaunch=false;
+    await f.factory.handler(scheduled);
+    assert.equal(f.launches.length,attempts+1);
+    assert.ok((await f.store.employee('ceo')).taskArn);
+    assert.equal((await f.store.employee('ceo')).runtimeStatus,undefined);
   });
+
+test('a lost response with no ECS placement is verified twice before automatic recovery', {skip:!endpoint}, async t=>{
+  const f=await fixture(t);
+  await f.custom('Create');
+  await f.stopped(f.tasks.get((await f.store.employee('ceo')).taskArn));
+  f.clock.time+=600_000;
+  f.flags.transportFailure=true;
+  await f.factory.handler(scheduled);
+  const uncertain=f.launches.at(-1).clientToken;
+  f.clock.time+=600_000;
+  await f.factory.handler(scheduled);
+  assert.equal(f.launches.at(-1).clientToken,uncertain);
+  f.flags.transportFailure=false;
+  f.clock.time+=45*60_000;
+  await f.factory.handler(scheduled);
+  assert.equal((await f.state.run('ceo')).stage,'blocked');
+  const attempts=f.launches.length;
+  await f.factory.handler(scheduled);
+  assert.equal(f.launches.length,attempts);
+  f.clock.time+=120_000;
+  await f.factory.handler(scheduled);
+  assert.equal((await f.state.run('ceo')).stage,'backoff');
+  f.clock.time+=900_000;
+  await f.factory.handler(scheduled);
+  assert.notEqual(f.launches.at(-1).clientToken,uncertain);
+  assert.ok((await f.store.employee('ceo')).taskArn);
+});
+
+test('an ambiguous DynamoDB launch-intent write survives lock cleanup', {skip:!endpoint}, async t=>{
+  const f=await fixture(t);
+  await f.custom('Create');
+  const company=await f.state.company();
+  const employee=await f.store.employee('ceo');
+  const lock=await f.state.lock(employee.id,f.clock.time);
+  assert.equal(await f.state.recordLaunch(employee.id,lock.lease,{...lock.run,generation:employee.generation+1},company),false);
+  const original=lock.run;
+  assert.equal(await f.state.recordLaunch(employee.id,lock.lease,original,company),true);
+  // Simulate a caller whose transaction response was lost before it marked the intent as durable.
+  await f.state.unlock(employee.id,lock.lease,true);
+  assert.deepEqual(await f.state.run(employee.id),original);
+});
 
 test('an ambiguous launch from before task labels keeps its original ECS request when retried', {skip:!endpoint},async t=>{
   const f=await fixture(t);
@@ -122,13 +163,10 @@ test('an ambiguous launch from before task labels keeps its original ECS request
   assert.deepEqual(f.launches.at(-1),previous);
 });
 
-test('a fired employee retains its compute seat until its exact ECS task stops',
+test('a draining employee does not delay a new hire and stale stop events cannot affect the new worker',
   {skip:!endpoint},async t=>{
     const f=await fixture(t);
     assert.equal((await f.custom('Create')).Status,'SUCCESS');
-    assert.equal((await f.state.company()).residentLimit,config.employeeLimit);
-    // Upgrades can read company records created before residentLimit existed.
-    await f.client.send(new UpdateCommand({TableName:f.tableName,Key:{pk:'FACTORY#CONTROL',sk:'COMPANY'},UpdateExpression:'REMOVE residentLimit'}));
     const ceo=await f.store.employee('ceo');
     const capability=f.tasks.get(ceo.taskArn).overrides.containerOverrides[0].environment
       .find(variable=>variable.name==='PEROTTINO_EMPLOYEE_CAPABILITY').value;
@@ -141,12 +179,27 @@ test('a fired employee retains its compute seat until its exact ECS task stops',
     assert.equal((await f.factory.owner({operation:'fire',agentId:hire.employee.id,requestId:'fire'})).ok,true);
     const second=await f.factory.manager({...hiring,requestId:'replacement'});
     assert.equal(second.ok,true);
-    assert.equal((await f.store.employee(second.employee.id)).taskArn,null);
-    assert.equal(f.launches.length,2);
+    assert.ok((await f.store.employee(second.employee.id)).taskArn);
+    assert.equal(f.launches.length,3);
     await f.stopped(first);
     await f.factory.handler(scheduled);
     assert.ok((await f.store.employee(second.employee.id)).taskArn);
     assert.equal(f.launches.length,3);
+  });
+
+test('company pause drains a worker whose private binding outlived its directory profile',
+  {skip:!endpoint}, async t=>{
+    const f=await fixture(t);
+    await f.custom('Create');
+    const run=await f.state.run('ceo');
+    const worker=f.tasks.get(run.arn);
+    await f.client.send(new DeleteCommand({TableName:f.tableName,Key:{pk:'DIRECTORY',sk:'AGENT#ceo'}}));
+    assert.equal((await f.factory.owner({operation:'pause-company',requestId:'drain-orphan'})).ok,true);
+    assert.equal(worker.desiredStatus,'STOPPED');
+    await f.stopped(worker);
+    assert.equal(await f.state.run('ceo'),undefined);
+    await f.factory.handler(scheduled);
+    assert.equal(f.launches.length,1);
   });
 
 test('CEO bootstrap retries a first creation and cannot repopulate an established empty workforce',
@@ -251,7 +304,7 @@ test('a manager from before a company pause cannot hire after a rapid resume, ev
     assert.equal((await f.store.listEmployees()).length,1);
   });
 
-test('bound IC can consume and submit work through the broker and has no administrative authority',{skip:!endpoint},async t=>{
+test('a bound employee runs its own pulse, owns its agenda and loses tool access when paused',{skip:!endpoint},async t=>{
   const f=await fixture(t,true);
   assert.equal((await f.custom('Create')).Status,'SUCCESS');
   const owner = (op,input={}) => f.factory.owner({operation:'company',command:{op,input},requestId:randomUUID()});
@@ -265,86 +318,92 @@ test('bound IC can consume and submit work through the broker and has no adminis
   assert.equal((await invoke('admin.conversations')).status,403);
   assert.equal((await invoke('employee.hire',{role:'QA',requestId:'no-authority'})).status,403);
   assert.equal((await invoke('directory',{callerId:'ceo'})).status,400);
-  const goal = await owner('goal.create',{accountableId:'ceo',outcome:'Compute the sample',successCriteria:'Show sum',requestId:'sample'});
-  const task = await owner('task.create',{goalId:goal.result.goal.id,assigneeId:employee.id,title:'Add 2 and 3',acceptance:'Show operands and sum',requestId:'sum'});
-  const taskId = task.result.task.id;
-  assert.equal((await invoke('worker.poll',{workerId:'resident-fixture'})).result.readyTasks[0].id,taskId);
-  const {claimToken} = (await invoke('task.claim',{taskId,requestId:'claim'})).result;
-  assert.ok(claimToken);
-  assert.equal((await invoke('task.submit',{taskId,claimToken,evidence:['2+3=5'],requestId:'submit'})).result.task.status,'submitted');
+  const {agenda}= (await invoke('worker.pulse',{workerId:'resident-fixture'})).result;
+  assert.equal(agenda.employeeId,employee.id);
+  assert.deepEqual(agenda.tasks,[]);
+  const change={expectedRevision:agenda.revision,focus:'Verify arithmetic',goals:['Answer the founder'],
+    tasks:['Send the result'],nextWakeAt:Date.now()+1000,decision:'Computed the sum',
+    reason:'The owner needs the answer',evidence:['2+3=5'],requestId:'write-own-agenda'};
+  assert.equal((await invoke('agenda.save',change)).result.agenda.revision,1);
+  assert.equal((await owner('agenda.get',{employeeId:employee.id})).result.agenda.focus,change.focus);
+  assert.equal((await owner('agenda.save',{...change,employeeId:employee.id})).status,403);
   assert.equal((await invoke('worker.heartbeat',{nextPulseAt:Date.now()+10000,summary:'worked'})).result.active,true);
   assert.match((await owner('company.overview')).result.agents.find(a=>a.id===employee.id).lastPulseAt,/Z$/);
   assert.equal((await owner('employee.pause',{agentId:employee.id,requestId:'pause-employee'})).ok,true);
   assert.equal((await invoke('directory.self')).code,'MANAGER_DENIED');
 });
 
-test('a 100-person roster defers excess Fargate residents and preserves their work until a confirmed stop',
+test('all five active employees launch dedicated tasks under the company headcount limit',
   {skip:!endpoint}, async t=>{
-    const f=await fixture(t,true,{employeeLimit:100,residentLimit:3});
+    const f=await fixture(t,true,{employeeLimit:100});
     assert.equal((await f.custom('Create')).Status,'SUCCESS');
     const owner=async (op,input={})=>{
       const response=await f.factory.owner({operation:'company',requestId:randomUUID(),command:{op,input}});
       assert.equal(response.ok,true,op+' '+JSON.stringify(response));
       return response.result;
     };
+    // A retained installation may still contain counters from an earlier release.
+    // New hires launch independently even when the former counter was full.
+    await f.client.send(new UpdateCommand({TableName:f.tableName,Key:{pk:'FACTORY#CONTROL',sk:'COMPANY'},
+      UpdateExpression:'SET residentLimit=:old',ExpressionAttributeValues:{':old':3}}));
+    await f.client.send(new PutCommand({TableName:f.tableName,Item:{pk:'FACTORY#CONTROL',sk:'SEATS',occupied:3}}));
+    assert.equal((await f.custom('Update')).Status,'SUCCESS');
+    assert.equal((await f.state.company()).residentLimit,undefined);
     const hire=async key=>(await owner('employee.hire',{role:'Engineer',requestId:key})).employee;
-    await hire('initial-engineer');
-    const competitors=await Promise.all([hire('competing-a'),hire('competing-b')]);
+    await hire('engineer-a');
+    const [second,third]=await Promise.all([hire('engineer-b'),hire('engineer-c')]);
+    const fourth=await hire('engineer-d');
+    assert.equal((await hire('engineer-d')).id,fourth.id);
+    assert.notEqual(second.id,third.id);
     const roster=(await owner('directory')).agents;
-    assert.equal(roster.length,4);
-    assert.equal(f.launches.length,3);
-    const waiter=roster.find(person=>person.runtimeStatus==='Waiting for a Fargate task');
-    assert.ok(competitors.some(person=>person.id===waiter.id));
-    assert.equal((await f.store.employee(waiter.id)).taskArn,null);
-    assert.equal(await f.state.run(waiter.id),undefined);
-    assert.deepEqual(await f.state.waiters(12),[{id:waiter.id,generation:1}]);
-    assert.equal((await f.state.company()).residentLimit,3);
-
-    await assert.rejects(f.state.configure({stackId,requestId:randomUUID(),enabled:true,employeeLimit:100,residentLimit:2}),
-      /Release occupied Fargate slots/);
-    assert.equal((await f.state.company()).residentLimit,3);
-    const {conversation}=await owner('conversations.dm',{peerId:waiter.id});
-    const {message}=await owner('messages.post',{conversationId:conversation.id,text:'Check this when a seat opens.',requestId:'held-dm'});
-    for(let i=0;i<2;i++)await f.factory.handler(scheduled);
-    assert.equal(f.launches.length,3);
-    const denied=await f.factory.manager({operation:'company',callerId:waiter.id,generation:1,taskArn:'unbound',
-      capability:'unbound',requestId:randomUUID(),command:{op:'settings.effective',input:{}}});
-    assert.equal(denied.code,'MANAGER_DENIED');
-    assert.equal((await owner('governance.get',{employeeId:waiter.id})).grant,null);
-
-    const incumbent=roster.find(person=>person.id!=='ceo'&&person.id!==waiter.id);
-    const oldTask=f.tasks.get((await f.store.employee(incumbent.id)).taskArn);
-    await owner('employee.pause',{agentId:incumbent.id,requestId:'free-one-slot'});
-    await f.factory.handler(scheduled);
-    assert.equal(f.launches.length,3,'A stop request alone cannot release a seat.');
-    await f.stopped(oldTask);
-    assert.equal(f.launches.length,4,'The released seat admits a waiter directly from the STOPPED event.');
-    const run=await f.state.run(waiter.id), newEmployee=await f.store.employee(waiter.id);
-    assert.ok(run.arn);
-    assert.equal(newEmployee.taskArn,run.arn);
-    await f.factory.handler(scheduled);
-    assert.equal(f.launches.length,4);
-    assert.deepEqual(await f.state.waiters(12),[]);
-    assert.equal(f.launches.filter(p=>p.group==='employee-'+waiter.id).length,1);
-    const work=await f.factory.manager({operation:'company',callerId:waiter.id,generation:newEmployee.generation,
-      taskArn:run.arn,capability:run.capability,requestId:randomUUID(),command:{op:'worker.poll',input:{workerId:run.arn}}});
-    assert.equal(work.result.inbox.message.id,message.id);
-    f.flags.omitSeatReasons=true;
-    const next=await hire('fifth-person');
-    assert.equal((await f.store.employee(next.id)).taskArn,null);
-    assert.equal((await owner('directory')).agents.length,5);
-    assert.equal((await f.store.employee(incumbent.id)).desiredState,'paused');
-    assert.deepEqual(await f.state.waiters(12),[{id:next.id,generation:1}]);
-    await owner('employee.pause',{agentId:waiter.id,requestId:'free-another-seat'});
-    await f.stopped(f.tasks.get(run.arn));
-    assert.ok((await f.store.employee(next.id)).taskArn);
-    assert.deepEqual(await f.state.waiters(12),[]);
-    const last=await hire('queued-and-paused');
-    await owner('employee.pause',{agentId:last.id,requestId:'pause-waiter'});
-    assert.deepEqual(await f.state.waiters(12),[]);
+    assert.equal(roster.length,5);
     assert.equal(f.launches.length,5);
+    const runs=await Promise.all(roster.map(person=>f.state.run(person.id)));
+    assert.equal(new Set(runs.map(run=>run.arn)).size,5);
+    assert.equal(new Set(runs.map(run=>run.capability)).size,5);
+    for(const person of roster) {
+      const employee=await f.store.employee(person.id);
+      const run=await f.state.run(person.id);
+      assert.equal(employee.taskArn,run.arn);
+      assert.equal(f.tasks.get(run.arn).group,'employee-'+person.id);
+      const response=await f.factory.manager({operation:'company',callerId:person.id,generation:employee.generation,
+        taskArn:run.arn,capability:run.capability,requestId:randomUUID(),command:{op:'directory.self'}});
+      assert.equal(response.ok,true);
+    }
+    await f.factory.handler(scheduled);
+    assert.equal(f.launches.length,5);
+    await owner('employee.pause',{agentId:fourth.id,requestId:'pause-fourth'});
+    const old=f.tasks.get((await f.state.run(fourth.id)).arn);
+    await f.stopped(old);
+    assert.equal(await f.state.run(fourth.id),undefined);
+    await owner('employee.resume',{agentId:fourth.id,requestId:'resume-fourth'});
+    assert.notEqual((await f.store.employee(fourth.id)).taskArn,old.taskArn);
+    assert.equal(f.launches.length,6);
   });
 
+test('one repair visits the full retained roster and rolls each employee to the new task definition',
+  {skip:!endpoint}, async t=>{
+    const f=await fixture(t,false,{employeeLimit:100});
+    await f.custom('Create');
+    for(let n=0;n<14;n++) {
+      const id='retained-'+n;
+      await f.client.send(new PutCommand({TableName:f.tableName,Item:{pk:'DIRECTORY',sk:'AGENT#'+id,
+        id,handle:id,desiredState:'active',generation:1}}));
+    }
+    await f.factory.handler(scheduled);
+    assert.equal(f.launches.length,15);
+    const oldWorkers=[...f.tasks.values()];
+    f.launchConfig.taskDefinitionArn='fixture-family:2';
+    assert.equal((await f.custom('Update',randomUUID(),{TaskDefinitionArn:f.launchConfig.taskDefinitionArn})).Status,'SUCCESS');
+    assert.ok(oldWorkers.every(task=>task.desiredStatus==='STOPPED'));
+    for(const task of oldWorkers) await f.stopped(task);
+    assert.equal(f.launches.length,30);
+    await f.factory.handler(scheduled);
+    assert.equal(f.launches.length,30);
+    const live=[...f.tasks.values()].filter(task=>task.lastStatus==='RUNNING');
+    assert.equal(new Set(live.map(task=>task.group)).size,15);
+    assert.ok(live.every(task=>task.taskDefinitionArn==='fixture-family:2'));
+  });
 
 test('only the owner commissions one fresh chief after retirement without adopting the archived identity', {skip:!endpoint},async t=>{
   const f=await fixture(t,true,{employeeLimit:3});
@@ -360,9 +419,9 @@ test('only the owner commissions one fresh chief after retirement without adopti
   await f.factory.owner({operation:'pause-company',requestId:'pause-original'});
   assert.equal((await f.factory.owner(req)).code,'SUCCESSION_REQUIRES_EMPTY_RETIREMENT');
   await put(retirement);await put(privateRecord);
-  await put({pk:'FACTORY#CONTROL',sk:'SEATS',occupied:1});
+  await put({pk:'FACTORY#CONTROL',sk:'RUN#unresolved',run:{stage:'launching'}});
   assert.equal((await f.factory.owner(req)).code,'SUCCESSION_REQUIRES_EMPTY_RETIREMENT');
-  await del('FACTORY#CONTROL','SEATS');
+  await del('FACTORY#CONTROL','RUN#unresolved');
   await put({pk:'DIRECTORY',sk:'AGENT#archived-person',id:'archived-person'});
   assert.equal((await f.factory.owner(req)).code,'SUCCESSION_REQUIRES_EMPTY_RETIREMENT');
   await del('DIRECTORY','AGENT#archived-person');

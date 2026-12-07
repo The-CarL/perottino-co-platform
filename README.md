@@ -1,6 +1,6 @@
 # Perottino & Co.
 
-Perottino & Co. is a workspace for running a company of AI employees in the owner's AWS account. The first employee is a CEO with a generated name and a stable CEO role address. Talk with the CEO or other employees, assign an outcome, follow the tasks it generates, and inspect the evidence before accepting the result. Dashboard, Goals, Tasks, Activity, Chat, Directory and Admin use the same durable company records. Employee-built software belongs in the separate projects repository. [Company projects](https://github.com/The-CarL/perottino-co-projects)
+Perottino & Co. is a workspace for running a company of AI employees in the owner's AWS account. The first employee is a CEO with a generated name and a stable CEO role address. Give the CEO or any employee an outcome by chat or email. Follow the employee’s focus, plans, decisions and evidence from the dashboard. Employee-built software belongs in the separate projects repository. [Company projects](https://github.com/The-CarL/perottino-co-projects)
 
 ## Run locally
 
@@ -20,12 +20,12 @@ Open the workspace and sign in as `owner` with the password printed once by setu
 
 ### Try a complete work cycle
 
-1. Open **Directory**, search for `@ceo` and select **Message** on the CEO’s profile. A greeting gets a reply and leaves the work queues empty. Send `hire Engineer` to exercise the CEO’s hiring authority in the local simulator. The new employee appears in Directory with Mara as manager.
-2. In **Goals**, choose **Create goal**. Set the outcome to `Read https://example.com/ and report the page title`, the success criteria to `The evidence includes the page URL and title`, and the accountable employee to the engineer. This trial requires internet access. The local employee can plan a task for itself, read the public document, and submit its evidence.
-3. In **Tasks**, open the submitted task. Read its acceptance criteria, evidence and history. Use **Review submission** to accept the work or request changes with a reason. An employee can submit its own work. Approval comes from its manager, another leader with scope, or the owner. Once all tasks pass review, the accountable employee can close the goal.
+1. Open **Org chart & directory**, select the CEO, and send `hire Engineer` in a DM. The local simulator creates an employee who reports to the CEO.
+2. Open the new employee’s DM and give them a goal. A model-backed employee can decide how to pursue it, work in its own checkout, contact colleagues and schedule its next wake.
+3. Open the employee from the dashboard to inspect their focus, personal goals and tasks, decisions, evidence and next wake time.
 4. Open **My chats** to create a group and choose which members should reply. **Team communications** shows company chats and emails together, including bodies and the most active conversations among the messages shown. Select **Inspect threads** to drill into a private transcript. The company feed and inspector audit owner reads. In the CEO DM, `remember Include the reviewed commit in each handoff.` and then `recall` demonstrate conversation-scoped notes. **Memory** links a note to its source message.
 
-The local simulator follows a small deterministic policy. It can hire, manage notes, read public documents and submit retrieved material. It flags work that needs capabilities or judgment beyond that policy. The hosted resident uses the native Codex SDK with the configured Bedrock model. [Decision policy](src/company-decisions.mjs) · [Work rules](src/company-work.mjs)
+The local simulator follows a small deterministic policy. It can hire, manage notes, read public documents and submit retrieved material. It flags work that needs capabilities or judgment beyond that policy. The hosted resident uses the native Codex SDK with the configured Bedrock model. [Decision policy](src/company-decisions.mjs) · [Personal agendas](src/company-agenda.mjs)
 
 ## Verify from a clean checkout
 
@@ -35,7 +35,7 @@ npm run setup:browser
 npm run check
 ```
 
-The check runs the Node tests, synthesizes both CloudFormation stacks and drives Chromium against the real local server. The desktop and mobile smoke covers ordinary conversation, hiring, group membership, audited access, explicit goals and tasks, lifecycle controls and recovery after restart. It uses temporary data and fixture web pages. To capture screenshots, set `PEROTTINO_SCREENSHOT_DIR` when running `npm run test:smoke`. [Browser smoke](scripts/company-smoke.mjs)
+The check runs the Node tests, synthesizes both CloudFormation stacks and drives Chromium against the real local server. The desktop and mobile smoke covers ordinary conversation, hiring, group membership, audited access, employee agendas, lifecycle controls and recovery after restart. It uses temporary data and fixture web pages. To capture screenshots, set `PEROTTINO_SCREENSHOT_DIR` when running `npm run test:smoke`. [Browser smoke](scripts/company-smoke.mjs)
 
 For the DynamoDB integration suites, set `PEROTTINO_DDB_TEST_ENDPOINT` to an explicitly local emulator, such as `http://127.0.0.1:8000`, before running `npm run check`. The workflow pins DynamoDB Local and builds both single-architecture images. First-time dependency and browser installs require network access. [CI workflow](.github/workflows/check.yml) · [Work tests](test/company-work.test.mjs) · [Conversation tests](test/conversations.test.mjs) · [Worker tests](test/company-worker.test.mjs)
 
@@ -51,13 +51,13 @@ For the DynamoDB integration suites, set `PEROTTINO_DDB_TEST_ENDPOINT` to an exp
 
 For noninteractive setup, pipe the password from a protected source to `npm run setup:owner -- --password-stdin`. Setup creates the owner verifier with owner-only permissions and refuses to overwrite an existing one. Stop the local service cleanly and copy the entire data directory to protected storage for a consistent backup.
 
-Company conversations, goals, tasks, receipts and events use the V2 record schema. SQLite stores these records alongside the roster in `company.sqlite`. When upgrading an AWS installation, the employee directory, reporting lines and lifecycle state stay in its retained DynamoDB table. New records use partition keys prefixed `V2#`. Earlier versions’ chat, notes and in-flight work keep their original record format. They require an explicit migration to appear in the new workspace. [Storage contract](src/foundation-records.mjs)
+Company conversations, personal agendas, decision history, receipts and events use the V2 record schema. SQLite stores these records alongside the roster in `company.sqlite`. When upgrading an AWS installation, the employee directory, reporting lines and lifecycle state stay in its retained DynamoDB table. New records use partition keys prefixed `V2#`. Earlier versions’ chat, notes and in-flight work keep their original record format. They require an explicit migration to appear in the new workspace. [Storage contract](src/foundation-records.mjs)
 
 ## Hosted execution
 
 The current assessment runs in `us-east-1`. For another account, supply that account’s configuration to the same release procedure. [Assessment configuration](infra/HOSTED.md) · [Original pilot retirement](ENGINEERING.md#aws-pilot-retirement)
 
-The owner signs into the company portal served through API Gateway. Inside the company, each active employee has one standalone Fargate task that polls for deliveries, planning, due work and reviews. On each pulse, the employee checks its own inbox and work through the employee API. Its resident process chooses and executes the next action. The broker derives the actor from the authenticated task binding and enforces conversation membership, reporting scope and write conditions. Message delivery and task assignment reuse the existing employee process. The factory launches tasks at bootstrap, hire, resume or recovery. Pause and firing change durable state before the task stops. The default company cap is 100 employees, including the CEO.
+The owner signs into the company portal through API Gateway. Every active employee has a dedicated standalone Fargate task, launched from a shared definition on appointment, hire, resume or recovery. Its resident checks its inbox on a short timer. An incoming chat, email or due personal reminder triggers a model turn. An employee can work from its standing mandate with an empty inbox. It decides how to use its checkout, communicate, take action or delegate, then checkpoints its agenda, reasons, evidence and next wake. The factory manages lifecycle and the broker authenticates employee data access. Pause and firing fence the old task before stopping it. The default company headcount limit is 100, including the CEO.
 
 A running employee incurs Fargate and public IPv4 charges while idle. Additional charges depend on model calls, database requests and storage, browser sessions, logs, traces and other AWS services. The standard AWS HTTPS endpoint works without a custom domain. The release runner publishes two Linux x86-64 images and synthesizes the stack from the destination account's private inputs. [Hosted operations and pricing](infra/HOSTED.md) · [Deployment procedure](infra/PORTABILITY.md) · [Observability](infra/TELEMETRY.md)
 

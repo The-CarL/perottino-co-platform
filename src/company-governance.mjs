@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { getAgendaEntry } from './company-agenda.mjs';
 import { eventRows } from './company-events.mjs';
 import { createWork } from './company-work.mjs';
 import { maxCompanyEmployees } from './headcount.mjs';
@@ -34,7 +35,7 @@ function clean(row) {
 function authorityView(row) {
   if (!row) return null;
   const fields = ['id','employeeId','active','projectId','roles','maxDirectReports','proposalId','proposedBy',
-    'evidenceTaskIds','firstHireCase','status','createdAt','approvedBy','approvedAt','revision','allowCeoPromotions'];
+    'evidenceTaskIds','evidenceAgendaRevisions','firstHireCase','status','createdAt','approvedBy','approvedAt','revision','allowCeoPromotions'];
   return Object.fromEntries(fields.filter(key=>Object.hasOwn(row,key)).map(key=>[key,row[key]]));
 }
 function policyFor(row) { return {...defaultPolicy,...authorityView(row)}; }
@@ -176,15 +177,22 @@ export function createGovernance({records,store}) {
         if (subject === chiefId || (actor !== 'owner' && actor !== subject && actor !== candidate.managerId)) deny();
         // The owner may still consider a proposal when CEO approvals are disabled.
         const scope = authorityScope(input,{maxDirectReports:maxCompanyEmployees});
-        const firstHireCase = text(input.firstHireCase,2000), evidence = input.evidenceTaskIds;
-        requireThat(Array.isArray(evidence) && evidence.length >= 1 && evidence.length <= 12,400,'Completed work evidence is required.');
+        const firstHireCase = text(input.firstHireCase,2000);
+        const evidence=input.evidenceTaskIds??[], revisions=input.evidenceAgendaRevisions??[];
+        requireThat(Array.isArray(evidence) && Array.isArray(revisions) && evidence.length+revisions.length>=1 &&
+          evidence.length+revisions.length<=12,400,'Reference completed work in the candidate’s agenda or reviewed tasks.');
+        const evidenceAgendaRevisions=[...new Set(revisions.map(revision=>integer(revision,1,Number.MAX_SAFE_INTEGER)))];
+        for (const revision of evidenceAgendaRevisions) {
+          const entry=await getAgendaEntry(records,subject,revision);
+          requireThat(entry?.evidence?.length,409,'Candidate agenda entry must document work with evidence.');
+        }
         const evidenceTaskIds = [...new Set(evidence.map(id))];
         for (const taskId of evidenceTaskIds) {
           const task = await records.get('work:tasks',taskId);
           requireThat(task?.assigneeId === subject && task.status === 'done' && task.review?.decision === 'accept' && task.evidence?.length,
             409,'Evidence must reference reviewed work completed by the candidate.');
         }
-        const proposal = {id:digest([actor,op,input.requestId]),employeeId:subject,proposedBy:actor,evidenceTaskIds,
+        const proposal = {id:digest([actor,op,input.requestId]),employeeId:subject,proposedBy:actor,evidenceTaskIds,...(evidenceAgendaRevisions.length && {evidenceAgendaRevisions}),
           firstHireCase,...scope,status:'pending',createdAt:new Date().toISOString()};
         changes.push(write(proposalKey(proposal.id),null,proposal));
         result = {proposal};

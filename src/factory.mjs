@@ -15,7 +15,6 @@ import { createCompanyFiles } from './company-files.mjs';
 import { createFactoryState } from './factory-state.mjs';
 import { isValidEmployeeLimit, maxCompanyEmployees } from './headcount.mjs';
 
-const maxFailures = 5;
 const stableRuntime = 10 * 60_000;
 const replayWindow = 45 * 60_000;
 const maxPage = 12;
@@ -65,19 +64,20 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     }
   }
 
-  async function reconcile(id, { stoppedArn, replace = true, allowLaunch = true, refill = true, onLaunch } = {}) {
+  async function reconcile(id, { stoppedArn, allowLaunch = true } = {}) {
     const lock = await state.lock(id, now());
     if (!lock) return 'busy';
-    let empty = !lock.run, seat = lock.seat, released = false;
+    let empty = !lock.run;
     async function save(value) {
-      const releaseSeat = seat && (!value || !value.arn && !value.capability);
-      await state.save(id, lock.lease, value, releaseSeat);
-      if (releaseSeat) { seat = false; released = true; }
+      await state.save(id, lock.lease, value);
       empty = !value;
     }
     try {
-      const [company, employee] = await Promise.all([state.company(), store.employee(id)]);
-      if (!employee) return lock.run || seat ? 'unresolved' : 'absent';
+      const [company, profile] = await Promise.all([state.company(), store.employee(id)]);
+      if (!profile && !lock.run) return 'absent';
+      // A retained private binding can outlive its directory row. Drain that exact
+      // launch as inactive before an empty installation is retired or commissioned.
+      const employee = profile ?? { desiredState: 'fired' };
       let run = lock.run;
       const active = allowed(company) && employee.desiredState === 'active';
       const revision = company?.deployment?.revision;
@@ -87,10 +87,12 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
 
       async function failedAttempt(previous, definitive) {
         const failures = (previous.failures ?? 0) + 1;
-        const stage = failures >= maxFailures ? 'blocked' : definitive ? 'backoff' : 'launching';
+        const stage = definitive ? 'backoff' : 'launching';
         const next = { ...previous, failures, stage, retryAt: now() + Math.min(900_000, 15_000 * 2 ** (failures - 1)) };
         if (definitive) { delete next.arn; delete next.capability; delete next.healthySince; }
         await save(next);
+        operationFailure('factory.reconcile',{agentId:id,action:'retry',attempt:failures,outcome:'error'});
+        await store.recordPlacementStatus(id, previous.generation, definitive ? 'Retrying employee task' : 'Verifying employee task placement');
         return stage;
       }
 
@@ -107,7 +109,6 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
           await save(null);
           run = null;
         } else if (!active || !current || run.stage === 'stopping') {
-          if (active && !current && !replace) return 'deferred';
           if (task.desiredStatus !== 'STOPPED') await stop(arn);
           await save({ ...run, arn, stage: 'stopping', generation: run?.generation ?? employee.taskGeneration ?? employee.generation });
           return 'stopping';
@@ -134,13 +135,28 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
             else if (!await store.bindEmployeeTask({ agentId: id, generation: employee.generation, taskArn: foundArn })) await stop(foundArn);
             return active && current ? 'starting' : 'stopping';
           }
-          if (active && current) { await save({ ...run, stage: 'blocked' }); return 'blocked'; }
+          if (active && current) {
+            // Before the replay deadline the original token still identifies this request.
+            // After it, two independent ECS inventories must show the launch absent.
+            if (now() - run.startedAt < replayWindow) run = { ...run, stage: 'launching' };
+            else if (!run.absentSince || now() - run.absentSince < 120_000) {
+              if (!run.absentSince) await save({ ...run, stage: 'blocked', absentSince: now() });
+              return 'verifying';
+            } else {
+              await failedAttempt(run, true);
+              return 'backoff';
+            }
+          }
           if (now() - run.startedAt < 120_000) return 'settling';
         }
         if (!current || !active) { await save(null); run = null; }
       }
       if (!active) return 'inactive';
-      if (run?.stage === 'blocked') return 'blocked';
+      if (run?.stage === 'blocked') {
+        if (run.capability) return 'blocked';
+        // Older releases stopped retrying confirmed placement failures permanently.
+        run = { ...run, stage: 'backoff' };
+      }
       if (run?.retryAt > now()) return 'backoff';
       if (!allowLaunch) return 'deferred';
       if (!run || run.stage === 'backoff') {
@@ -150,24 +166,25 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       }
       // The disabled-company transaction fences every launch, including replays of
       // ambiguous calls. The durable intent exists before ECS can see the request.
-      if (!await state.reserve(id, lock.lease, run, company, seat)) return 'deferred';
-      empty = false; seat = true;
+      if (!await state.recordLaunch(id, lock.lease, run, company)) return 'deferred';
+      empty = false;
       const params = company.deployment;
       const identity = { AGENT_ID: id, EMPLOYEE_GENERATION: String(run.generation), PEROTTINO_COMPANY_EPOCH: String(run.epoch),
         PEROTTINO_EMPLOYEE_CAPABILITY: run.capability };
       let result;
       try {
-        onLaunch?.();
         result = await call(new RunTaskCommand({ cluster: params.clusterArn, taskDefinition: params.taskDefinitionArn,
           launchType: 'FARGATE', platformVersion: '1.4.0', count: 1, startedBy: run.token, clientToken: run.token,
           group: 'employee-' + id, enableECSManagedTags: true, propagateTags: 'TASK_DEFINITION',
           ...(run.taskName && { tags: [{ key: 'Name', value: run.taskName }] }),
           networkConfiguration: { awsvpcConfiguration: { subnets: params.subnets, securityGroups: [params.securityGroupId], assignPublicIp: 'ENABLED' } },
           overrides: { containerOverrides: [{ name: 'worker', environment: Object.entries(identity).map(([name, value]) => ({ name, value })) }] } }));
-      } catch {
-        // A timeout can follow successful placement. Preserve every argument and retry
-        // the same token; no secret-bearing request or raw SDK exception is logged.
-        return await failedAttempt(run, false);
+      } catch (error) {
+        // A transport timeout can follow successful placement. A definite client
+        // rejection can be retried after backoff with a new launch intent.
+        const status = error?.$metadata?.httpStatusCode;
+        const definitive = status >= 400 && status < 500 && status !== 408 && status !== 409;
+        return await failedAttempt(run, definitive);
       }
       const newArn = result.tasks?.[0]?.taskArn;
       if (!newArn) return await failedAttempt(run, true);
@@ -182,34 +199,30 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       return 'starting';
     } finally {
       await state.unlock(id, lock.lease, empty);
-      if (released && !seat && refill && allowLaunch && allowed(await state.company())) {
-        await fillVacancy();
-      }
     }
   }
 
-  async function fillVacancy() {
-    for (const waiter of await state.waiters(maxPage)) {
-      let attempted = false;
-      const status = await reconcile(waiter.id, {refill:false, onLaunch:() => { attempted = true; }});
-      if (attempted || status === 'deferred') return;
-      if (['absent','inactive','running','starting','blocked'].includes(status)) await state.removeWaiter(waiter.id,waiter.generation);
-    }
-  }
-
-  async function repair() {
+  async function repair({ budgetMs = 180_000 } = {}) {
+    const deadline = Date.now() + budgetMs;
     const company = await state.company();
     if (!company) return;
     if(adapters?.blobs && recordsFor) {
       await createCompanyFiles({records:recordsFor(),blobs:adapters.blobs,employee:id=>store.employee(id)}).repair();
     }
-    const page = await store.employeePage({ cursor: company.cursor, limit: maxPage });
-    let replace = true, launches = 0;
-    for (const employee of page.employees) {
-      const result = await reconcile(employee.id, { replace, allowLaunch: launches < 3, onLaunch: () => { launches++; } });
-      if (result === 'stopping') replace = false;
-    }
-    await state.advance(company, page.cursor);
+    let cursor = company.cursor;
+    do {
+      const page = await store.employeePage({ cursor, limit: maxPage });
+      for (const employee of page.employees) {
+        if (Date.now() >= deadline) {
+          await state.advance(company, cursor);
+          return;
+        }
+        await reconcile(employee.id);
+        cursor = 'AGENT#'+employee.id;
+      }
+      cursor = page.cursor;
+      await state.advance(company, cursor);
+    } while (cursor);
   }
 
   // Use live cluster inventory to drain even when there are many historical fired
@@ -281,7 +294,7 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       const bootstrapCeo=bootstrapSetting!==false && bootstrapSetting!=='false';
       const company = await state.configure({ stackId: event.StackId, requestId: event.RequestId, enabled,bootstrapCeo,
         create: event.RequestType === 'Create', deployment: enabled ? deployment(config) : undefined,
-        employeeLimit: enabled ? config.employeeLimit : undefined, residentLimit: enabled ? config.residentLimit : undefined });
+        employeeLimit: enabled ? config.employeeLimit : undefined });
       if (!enabled && company && !company.enabled) {
         const available = context?.getRemainingTimeInMillis?.() ?? 200_000;
         await drain({ confirm: true, deadline: Date.now() + Math.min(180_000, available - 25_000) });
@@ -324,15 +337,12 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       employee = await store.setEmployeeState({ ...common, requestId:input.requestId, agentId:input.agentId, desiredState });
     }
     const placement = await reconcile(employee.id);
-    if (op === 'pause' || op === 'fire') {
-      // The transition increments generation; a later resume can enqueue a new one.
-      const previous = employee.generation - 1;
-      if (previous > 0) await state.removeWaiter(employee.id,previous);
-    }
     const result = publicEmployee(employee);
     if (employee.desiredState === 'active') {
-      if (placement === 'deferred') result.runtimeStatus = 'Waiting for a Fargate slot';
-      else if (placement === 'starting' || placement === 'running') result.runtimeStatus = 'Task registered';
+      if (placement === 'starting' || placement === 'running') result.runtimeStatus = 'Task registered';
+      else if (placement === 'backoff') result.runtimeStatus = 'Retrying employee task';
+      else if (['verifying','launching','blocked'].includes(placement)) result.runtimeStatus = 'Verifying employee task placement';
+      else result.runtimeStatus = 'Starting employee task';
     }
     return { employee:result };
   }
@@ -346,12 +356,12 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       heartbeat: data => store.recordPulse(common.binding,data,company.version),
       control: async (_actor, command, args, permit) => {
         if (!allowed(company) && command === 'employee.hire') reject(409,'COMPANY_SUSPENDED');
-        // New assignments are explicit work records. Never pass through a legacy hire assignment.
+        // Managers send instructions directly to the new employee after hiring.
         const {role,agentId,requestId} = args;
         return lifecycle(actor,command.slice(9),{role,agentId,requestId},{...common,governancePermit:permit},company);
       } });
     const run = () => service.execute(actor,op,input);
-    const quiet = ['worker.poll','worker.heartbeat','directory','directory.self','company.overview','journal.get'].includes(op) ||
+    const quiet = ['worker.pulse','worker.poll','worker.heartbeat','directory','directory.self','company.overview','journal.get'].includes(op) ||
       (!op.startsWith('admin.') && /\.(?:list|get|status|history)$/.test(op));
     const result = quiet ? await run() : await withSpan(op.startsWith('admin.') ? 'company.admin_read' : 'company.command',
       {command:op,agentId:actor,taskId:input.taskId,goalId:input.goalId,projectId:input.projectId,
@@ -369,13 +379,13 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       const company=await state.company();
       if(allowed(company) && employee.desiredState==='active') {
         if(adapters?.blobs && recordsFor) await createCompanyFiles({records:recordsFor(),blobs:adapters.blobs,employee:id=>store.employee(id)}).ensureSoul(employee);
-        await repair();
+        await reconcile(employee.id);
       }
       return {ok:true,employee:publicEmployee(await store.employee(id) ?? employee),suspended:company.suspended};
     }
     if (['pause-company', 'resume-company'].includes(event.operation)) {
       const company = await state.suspend(event.requestId, event.operation === 'pause-company');
-      if (company.suspended) await drain(); else await repair();
+      if (company.suspended) await drain(); else await repair({budgetMs:25_000});
       return { ok: true, suspended: company.suspended };
     }
     if (!['pause','resume','fire'].includes(event.operation)) reject(400,'INVALID_REQUEST');
@@ -428,17 +438,15 @@ let instance;
 function factory() {
   if (!instance) {
     const { PEROTTINO_STATE_TABLE: tableName, PEROTTINO_CLUSTER_ARN: clusterArn, PEROTTINO_TASK_DEFINITION_ARN: taskDefinitionArn,
-      PEROTTINO_PUBLIC_SUBNET_IDS, PEROTTINO_SECURITY_GROUP_ID: securityGroupId, PEROTTINO_EMPLOYEE_LIMIT, PEROTTINO_RESIDENT_LIMIT } = process.env;
+      PEROTTINO_PUBLIC_SUBNET_IDS, PEROTTINO_SECURITY_GROUP_ID: securityGroupId, PEROTTINO_EMPLOYEE_LIMIT } = process.env;
     const employeeLimit = Number(PEROTTINO_EMPLOYEE_LIMIT ?? maxCompanyEmployees);
     if (!isValidEmployeeLimit(employeeLimit)) throw new Error('Invalid employee limit');
-    const residentLimit = Number(PEROTTINO_RESIDENT_LIMIT ?? employeeLimit);
-    if (!isValidEmployeeLimit(residentLimit) || residentLimit > employeeLimit) throw new Error('Invalid resident limit');
     const client = DynamoDBDocumentClient.from(new DynamoDBClient({maxAttempts:3}));
     const store = createCloudStore({tableName,client,resident:true});
     instance = createEmployeeFactory({ store, adapters:hostedAdapters(), state:createFactoryState({tableName}),
       ...(process.env.PEROTTINO_FOUNDATIONS === '1' && {recordsFor:(binding,version) =>
         makeDynamoRecords({tableName,client,conditions:binding ? store.foundationGuards(binding,version) : []})}),
-      ecs: new ECSClient({ maxAttempts: 2 }), config: { clusterArn, taskDefinitionArn, securityGroupId, employeeLimit, residentLimit,
+      ecs: new ECSClient({ maxAttempts: 2 }), config: { clusterArn, taskDefinitionArn, securityGroupId, employeeLimit,
         employeeTaskLabel: process.env.PEROTTINO_EMPLOYEE_TASK_LABEL, subnets: PEROTTINO_PUBLIC_SUBNET_IDS?.split(',') } });
   }
   return instance;

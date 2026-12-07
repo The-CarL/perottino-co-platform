@@ -3,7 +3,8 @@ const configFields = {
   mandate: 'Company mandate',
   modelId: 'Bedrock model',
   reasoningEffort: 'Reasoning effort',
-  pulseSeconds: 'Pulse interval (seconds)',
+  pulseSeconds: 'Inbox polling interval (seconds)',
+  initiativeSeconds: 'Default initiative interval (seconds)',
   maxSteps: 'Maximum steps per pulse',
   networkAccess: 'Web access',
 };
@@ -138,13 +139,11 @@ function editScope(args, config, affected) {
       );
     else if (key === 'mandate')
       control = textControl(key, v[key], { multiline: true, required: false, max: 4000 });
-    else
-      control = textControl(key, v[key], {
-        type: 'number',
-        min: key === 'pulseSeconds' ? 5 : 1,
-        step: '1',
-        required: false,
-      });
+    else {
+      const [min, max] = { initiativeSeconds: [30, 86400], pulseSeconds: [5, 3600], maxSteps: [1, 6] }[key];
+      control = textControl(key, v[key], { type: 'number', min, step: '1', required: false });
+      control.max = max;
+    }
     return field(title, control);
   });
   form(
@@ -168,7 +167,7 @@ function editScope(args, config, affected) {
             ? null
             : key === 'networkAccess'
               ? value === 'true'
-              : ['maxSteps', 'pulseSeconds'].includes(key)
+              : ['maxSteps', 'pulseSeconds', 'initiativeSeconds'].includes(key)
                 ? Number(value)
                 : value;
       }
@@ -363,24 +362,43 @@ function promotionCandidate() {
   );
 }
 async function promotionForm(employeeId) {
-  const evidence = await collect('task.list', 'tasks', { assigneeId: employeeId, status: 'done' });
-  if (!evidence.length) {
+  const [journal, recordedTasks] = await Promise.all([
+    api('agenda.history', { employeeId, limit: 24 }),
+    collect('task.list', 'tasks', { assigneeId: employeeId, status: 'done' }),
+  ]);
+  if (!journal.next && !journal.entries.some((entry) => entry.evidence?.length) && !recordedTasks.length) {
     showDialog(
       'Propose promotion',
       sectionNote(nameOf(employeeId)),
-      empty('This employee needs a completed, independently reviewed task.'),
+      empty('This employee has no work evidence yet.'),
     );
     return;
   }
+  const decisions = checks('Decision journal evidence', 'revisions', []);
+  let after;
+  const earlier = btn('Earlier journal entries', async () => {
+    earlier.disabled = true;
+    try {
+      append(await api('agenda.history', { employeeId, limit: 24, after }));
+    } finally {
+      earlier.disabled = false;
+    }
+  });
+  function append(page) {
+    for (const entry of page.entries.filter((item) => item.evidence?.length))
+      decisions.append(el('label', {}, el('input', { type: 'checkbox', name: 'revisions', value: entry.revision }), entry.decision));
+    after = page.next;
+    earlier.hidden = !after;
+    decisions.hidden = !decisions.querySelector('input');
+  }
+  append(journal);
   form(
     'Propose promotion',
     [
       sectionNote(nameOf(employeeId)),
-      checks(
-        'Completed work',
-        'taskIds',
-        evidence.map((t) => [t.id, t.title]),
-      ),
+      decisions, earlier,
+      recordedTasks.length ? checks('Previously reviewed tasks', 'taskIds',
+        recordedTasks.map((task) => [task.id, task.title])) : null,
       field('First hire case', textControl('firstHireCase', '', { multiline: true })),
       field('Project ID', textControl('projectId', '')),
       field('Permitted roles, separated by commas', textControl('roles', '')),
@@ -390,6 +408,7 @@ async function promotionForm(employeeId) {
     saveAndClose((data) =>
       change('promotion.propose', {
         employeeId,
+        evidenceAgendaRevisions: data.getAll('revisions').map(Number),
         evidenceTaskIds: data.getAll('taskIds'),
         firstHireCase: data.get('firstHireCase'),
         projectId: data.get('projectId'),
@@ -420,7 +439,9 @@ function proposalDialog(p) {
     el(
       'div',
       { class: 'actions' },
-      p.evidenceTaskIds.map((id, i) => btn('Inspect evidence ' + (i + 1), () => showWork('tasks', id))),
+      ...(p.evidenceAgendaRevisions || []).map((revision) => btn('Journal entry ' + revision,
+        () => showAgendaEntry(p.employeeId, revision))),
+      ...(p.evidenceTaskIds || []).map((id, i) => btn('Inspect evidence ' + (i + 1), () => showWork('tasks', id))),
     ),
     p.status === 'pending'
       ? btn(

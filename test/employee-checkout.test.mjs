@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Codex } from '@openai/codex-sdk';
 import { companySdkDecision } from '../src/company-decisions.mjs';
+import { capabilitiesFor, useCapability } from '../src/company-capabilities.mjs';
 
 function configure(t, values) {
   for (const [key, value] of Object.entries(values)) {
@@ -17,17 +18,18 @@ function configure(t, values) {
   }
 }
 
-function context(kind = 'task') {
-  return { kind, nativeWorkspace: true, agent: {id:'ada',name:'Ada Reed'}, task:{id:'task-42'},
+function context(kind = 'pulse') {
+  return { kind, nativeWorkspace: true, agent: {id:'ada',name:'Ada Reed'},
     runtime:{settings:{modelId:process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol',networkAccess:true}},
     allowed:['pass'] };
 }
 
-test('only assigned work and review turns can use their bound employee checkout', async t => {
+test('an employee has the same checkout on timer, peer chat, and company mail pulses', async t => {
   const dir = await mkdtemp(path.join(tmpdir(),'co-shell-config-'));
   t.after(() => rm(dir,{recursive:true,force:true}));
   configure(t, {
     PEROTTINO_WORKSPACE:dir, AGENT_ID:'ada', GH_TOKEN:'fixture-writer',
+    PEROTTINO_EMPLOYEE_CAPABILITY:'fixture-broker', PEROTTINO_PROJECTS_REPOSITORY:'co/projects',
     AWS_ACCESS_KEY_ID:'synthetic-operator', AWS_SECRET_ACCESS_KEY:'synthetic-key',
     AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:'/v2/credentials/synthetic',
     PEROTTINO_PROJECT_AWS_PREFIX:'test-app-', PEROTTINO_PROJECT_BUCKET_PREFIX:'test-bucket-', PEROTTINO_PROJECT_AWS_TAGS:'{"purpose":"test"}',
@@ -38,6 +40,7 @@ test('only assigned work and review turns can use their bound employee checkout'
         assert.equal(options.config.features.shell_tool, expected);
         assert.equal(options.config.project_doc_max_bytes, expected ? undefined : 0);
         assert.equal(options.env.GH_TOKEN, expected ? 'fixture-writer' : undefined);
+        assert.equal(options.env.PEROTTINO_EMPLOYEE_CAPABILITY, undefined);
         assert.equal(options.env.AWS_ACCESS_KEY_ID, undefined);
         assert.equal(options.env.AWS_SECRET_ACCESS_KEY, undefined);
         if (expected) {
@@ -45,6 +48,7 @@ test('only assigned work and review turns can use their bound employee checkout'
           assert.ok(policy.include_only.includes('AWS_CONTAINER_CREDENTIALS_RELATIVE_URI'));
           assert.ok(!policy.include_only.some(key => ['AWS_*','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_PROFILE'].includes(key)));
           assert.equal(options.env.AWS_DEFAULT_REGION, options.env.AWS_REGION);
+          assert.equal(options.env.PEROTTINO_PROJECTS_REPOSITORY,'co/projects');
           assert.equal(options.env.PEROTTINO_PROJECT_AWS_PREFIX, 'test-app-');
           assert.equal(options.env.PEROTTINO_PROJECT_BUCKET_PREFIX, 'test-bucket-');
           assert.equal(options.env.PEROTTINO_PROJECT_AWS_TAGS, '{"purpose":"test"}');
@@ -52,22 +56,105 @@ test('only assigned work and review turns can use their bound employee checkout'
       }
       startThread(options) {
         assert.equal(options.sandboxMode === 'danger-full-access', expected);
+        if (expected) assert.equal(options.workingDirectory,path.join(dir,'ada'));
         return { run: async () => ({finalResponse:'{"decision":{"op":"pass","input":{}}}'}) };
       }
     };
     return companySdkDecision(ctx, undefined, {CodexImplementation: Stub});
   };
-  await call(context('task'), true);
-  for (const kind of ['mail','message','blocker','plan']) await call(context(kind), false);
+  await call(context(),true);
+  await call({...context('message'),message:{senderId:'peer'}},true);
+  await call({...context('mail'),externalMail:false,trustedOwner:false},true);
+  await call({...context('mail'),externalMail:true,trustedOwner:true},true);
+  await call({...context('mail'),externalMail:true,trustedOwner:false},false);
+  await call(context('mail'),false);
+  await call({...context(),nativeWorkspace:false},false);
   const offline = context();
   offline.runtime.settings.networkAccess = false;
-  await call(offline, false);
-  const other = context('review');
-  other.agent.id = 'kai';
-  assert.throws(() => companySdkDecision(other), /workspace binding/);
-  const invalid = context();
-  invalid.task.id = '../somebody';
-  assert.throws(() => companySdkDecision(invalid), /workspace binding/);
+  await call(offline,false);
+  assert.throws(() => companySdkDecision({...context(),agent:{id:'kai'}}), /workspace binding/);
+  process.env.AGENT_ID = '../somebody';
+  assert.throws(() => companySdkDecision({...context(),agent:{id:'../somebody'}}), /workspace binding/);
+});
+
+test('employees can hand off and review a PR from a pulse without a work ID',async () => {
+  const projectId='project-example', branch='feat/collab', commitSha='a'.repeat(40);
+  const operations = [['project.create',{name:'Example'}],['project.handoff',{projectId,branch,prNumber:1,commitSha}],
+    ['project.review',{projectId,commitSha,decision:'approve',note:'Ran the tests.'}],['project.merge.confirm',{projectId,commitSha}]];
+  for (const ctx of [context(),{...context('message'),message:{senderId:'peer'}},{...context('mail'),externalMail:false}]) {
+    for (const [op,input] of operations) {
+      assert.ok(capabilitiesFor(ctx).includes(op));
+      const response = await useCapability(op,input,{ctx,call:async (name,params)=>{
+        assert.equal(name,op);
+        assert.deepEqual(params,input);
+        return {accepted:true};
+      }});
+      assert.deepEqual(response,{accepted:true});
+    }
+  }
+  assert.deepEqual(capabilitiesFor({...context('mail'),externalMail:true,trustedOwner:false}),[]);
+});
+
+test('an employee can page through past decisions and recover evidence by revision',async()=>{
+  const ctx=context(), entry={revision:1,at:0,evidence:['git:abc'],decision:'POC works',reason:'Tests green'};
+  const after='9000000000000000';
+  for(const op of ['agenda.history','agenda.entry']) assert.ok(capabilitiesFor(ctx).includes(op));
+  const page=await useCapability('agenda.history',{after},{ctx,execute:async(op,input)=>{
+    assert.deepEqual(input,{after,limit:10});
+    return {entries:[entry],next:'8000000000000000'};
+  }});
+  assert.equal(page.entries[0].evidenceCount,1);
+  assert.ok(page.next);
+  const details=await useCapability('agenda.entry',{revision:1},{ctx,execute:async()=>({entry})});
+  assert.deepEqual(details.entry,entry);
+});
+
+test('past private journal inspection identifies a recorded or uncertain effect without content or bearer material',async()=>{
+  const ctx=context(),turnId='a'.repeat(64),text='private chat content';
+  assert.ok(capabilitiesFor(ctx).includes('journal.inspect'));
+  const result=await useCapability('journal.inspect',{turnId},{ctx,execute:async(op,input)=>{
+    assert.equal(op,'journal.get');
+    assert.deepEqual(input,{id:turnId});
+    return {entry:{steps:[
+      {decision:{op:'dm.send',input:{peerId:'kai',text}},result:{conversationId:'conv-1',messageId:'message-1',text}},
+      {decision:{op:'browser.start',input:{}},result:{session:{id:'session-1',token:'private'}}},
+      {decision:{op:'mail.send',input:{to:'teammate@example.org',subject:text,text}}},
+    ]}};
+  }});
+  assert.deepEqual(result.steps.map(s=>s.status),['confirmed','confirmed','unknown']);
+  assert.deepEqual(result.steps[0].result,{messageId:'message-1',conversationId:'conv-1'});
+  assert.deepEqual(result.steps[1].result.session,{id:'session-1'});
+  assert.equal(JSON.stringify(result).includes('private'),false);
+});
+
+test('Unicode and escaped tool output fits the durable journal receipt',async()=>{
+  for(const char of ['文',String.fromCharCode(1)]) {
+    const text=char.repeat(5900);
+    const result=await useCapability('knowledge.list',{},{ctx:context(),call:async()=>({memories:[{text},{text}]})});
+    assert.ok(result.memories[0].text.length>0);
+    assert.ok(Buffer.byteLength(JSON.stringify(result))<=24_000);
+  }
+});
+
+test('the image entrypoint consumes the broker credential before employee shells can inspect the resident environment',async t=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'co-credential-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  await mkdir(path.join(dir,'src'));
+  const residentModule=new URL('../src/resident.mjs',import.meta.url).href;
+  await writeFile(path.join(dir,'src/resident.mjs'),`
+    import assert from 'node:assert/strict';
+    import {readFileSync} from 'node:fs';
+    import {readEmployeeCapability} from ${JSON.stringify(residentModule)};
+    assert.ok(process.execArgv.includes('--disable-sigusr1'));
+    assert.equal(readEmployeeCapability(),'entrypoint-fixture');
+    assert.equal(process.env.PEROTTINO_EMPLOYEE_CAPABILITY,undefined);
+    assert.equal(readFileSync('/proc/self/environ','utf8').includes('entrypoint-fixture'),false);
+    assert.throws(()=>readFileSync(3),{code:'EBADF'});
+  `);
+  const entrypoint=new URL('../src/employee-entrypoint.sh',import.meta.url).pathname;
+  execFileSync('bash',[entrypoint,'node','src/resident.mjs'],{
+    cwd:dir,env:{PATH:process.env.PATH,PEROTTINO_EMPLOYEE_CAPABILITY:'entrypoint-fixture'},
+  });
 });
 
 // The only mock is the Bedrock response stream. The installed SDK and CLI execute
@@ -140,16 +227,16 @@ test('an employee builds and tests locally before a push, then resumes its check
       await companySdkDecision({...context(kind),agent},AbortSignal.timeout(25_000),{CodexImplementation:FixtureBedrock});
     } catch (error) { throw failure ?? error; }
   }
-  await run('task');
+  await run('pulse');
   assert.ok(observed.some(output => output.includes('AssertionError')), 'The model saw the failing assertion');
   assert.ok(observed.some(output => output.includes('code 0') || output.includes('exit_code')), 'A corrected test must succeed');
-  const checkout = path.join(dir,'ada','task-42');
+  const checkout = path.join(dir,'ada');
   assert.equal(await readFile(path.join(checkout,'app.cjs'),'utf8'),'module.exports = true;\n');
   assert.equal(execFileSync('git',['-C',checkout,'log','-1','--format=%an']).toString().trim(),'Ada Reed');
   assert.equal(execFileSync('git',['--git-dir',remote,'branch','--list']).toString(),'');
   await writeFile(path.join(checkout,'AGENTS.md'),projectGuide);
   steps = ['git remote add origin '+remote+' && git push -q origin task-42'];
-  await run('task');
+  await run('message');
   assert.ok(sawGuide,'The next native Codex turn receives the project’s AGENTS.md');
   assert.equal(execFileSync('git',['--git-dir',remote,'rev-parse','refs/heads/task-42']).toString(),
     execFileSync('git',['-C',checkout,'rev-parse','HEAD']).toString());
@@ -157,6 +244,13 @@ test('an employee builds and tests locally before a push, then resumes its check
   process.env.AGENT_ID = 'kai';
   steps = ['git clone -q --branch task-42 '+remote+' app && cd app && test "$(git rev-parse HEAD)" = '+tested+
     ' && node test.cjs && touch ../review-tested'];
-  await run('review',{id:'kai',name:'Kai Silva'});
-  assert.equal(await readFile(path.join(dir,'kai','task-42','review-tested'),'utf8'),'');
+  await run('pulse',{id:'kai',name:'Kai Silva'});
+  assert.equal(await readFile(path.join(dir,'kai','review-tested'),'utf8'),'');
+  // Replace the author's ephemeral disk and recover the same tested revision from Git.
+  process.env.AGENT_ID='ada';
+  await rm(checkout,{recursive:true});
+  steps=['git clone -q --branch task-42 '+remote+' recovered && cd recovered && test "$(git rev-parse HEAD)" = '+tested+
+    ' && node test.cjs && touch ../recovered-tested'];
+  await run('pulse');
+  assert.equal(await readFile(path.join(dir,'ada','recovered-tested'),'utf8'),'');
 });

@@ -56,8 +56,11 @@ test('company project access follows the current chief while earlier project and
   assert.equal(prior.ownerId,'ceo');
   assert.equal(prior.createdBy,'engineer');
   assert.deepEqual((await f.service.execute(successor,'project.list')).projects,[]);
-  await rejects(f.service.execute('ceo','project.list'),403);
-  await rejects(f.service.execute('unrelated','project.list'),403);
+  // Active employees see the current company's shared catalog, not the chief's historical catalog.
+  assert.deepEqual((await f.service.execute('ceo','project.list')).projects,[]);
+  assert.deepEqual((await f.service.execute('unrelated','project.list')).projects,[]);
+  const {project:shared}=await f.service.execute('engineer','project.create',{name:'Team project',requestId:'shared'});
+  assert.deepEqual((await f.service.execute('unrelated','project.list')).projects.map(p=>p.id),[shared.id]);
   await rejects(f.service.execute(successor,'project.commit',{projectId:prior.id,taskId:f.taskId,files,requestId:'old-task'}),404);
 
   const {goal}=await f.service.work.execute('owner','goal.create',{accountableId:'engineer',outcome:'Future app',successCriteria:'It works',requestId:'future-goal'});
@@ -66,7 +69,7 @@ test('company project access follows the current chief while earlier project and
   assert.equal(project.ownerId,'engineer');
   const {project:attached}=await f.service.execute(successor,'project.attach',{projectId:prior.id,goalId:goal.id,requestId:'attach-future'});
   assert.deepEqual(attached.goalIds,[f.goalId,goal.id]);
-  assert.deepEqual((await f.service.execute(successor,'project.list')).projects.map(p=>p.id).sort(),[project.id,prior.id].sort());
+  assert.deepEqual((await f.service.execute(successor,'project.list')).projects.map(p=>p.id).sort(),[project.id,prior.id,shared.id].sort());
   chiefId=null;
   await rejects(f.service.execute(successor,'project.list'),403);
   await rejects(f.service.execute('ceo','project.list'),403);

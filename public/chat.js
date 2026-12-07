@@ -5,8 +5,9 @@ const actions = byId('page-actions');
 const dialog = byId('dialog');
 const sections = {
   dashboard: 'Dashboard',
-  goals: 'Goals',
-  tasks: 'Tasks',
+  agenda: 'Employee agenda',
+  goals: 'Recorded goals',
+  tasks: 'Recorded tasks',
   activity: 'Activity',
   chat: 'Team communications',
   messages: 'My chats',
@@ -118,9 +119,6 @@ function field(name, node) {
 function input(name, max = 200) {
   return el('input', { name, required: true, maxlength: max });
 }
-function area(name, max = 2000) {
-  return el('textarea', { name, rows: 3, maxlength: max, required: true });
-}
 function select(name, options) {
   return el(
     'select',
@@ -130,12 +128,6 @@ function select(name, options) {
 }
 function activeEmployees() {
   return roster.filter((a) => a.desiredState !== 'fired');
-}
-function staffSelect(name) {
-  return select(
-    name,
-    activeEmployees().map((a) => [a.id, a.name + ' · ' + a.role]),
-  );
 }
 function showDialog(title, ...children) {
   byId('dialog-title').textContent = title;
@@ -211,6 +203,7 @@ function navigate(target) {
 async function render() {
   const token = ++revision;
   clearTimeout(refreshTimer);
+  refreshAgendaVisibility = undefined;
   const currentPage = pageName();
   page = currentPage;
   chat = null;
@@ -219,19 +212,21 @@ async function render() {
   setMenu(false);
   byId('page-title').textContent = sections[currentPage];
   document.title = sections[currentPage] + ' · Perottino & Co.';
-  for (const key of Object.keys(sections)) {
-    if (key === currentPage) byId('nav-' + key).setAttribute('aria-current', 'page');
-    else byId('nav-' + key).removeAttribute('aria-current');
+  const selectedNav = currentPage === 'agenda' ? 'dashboard' : currentPage;
+  for (const item of document.querySelectorAll('nav [id^="nav-"]')) {
+    if (item.id === 'nav-' + selectedNav) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
   }
   content.setAttribute('aria-busy', 'true');
   content.replaceChildren(empty('Loading…'));
   actions.replaceChildren();
   try {
-    const overview = await api(currentPage === 'dashboard' ? 'company.overview' : 'directory');
+    const directory = await api('directory');
     if (token !== revision) return;
-    roster = overview.agents || [];
+    roster = directory.agents || [];
     if (!['messages', 'admin'].includes(currentPage)) actions.append(btn('Refresh', render));
-    if (currentPage === 'dashboard') dashboard(overview);
+    if (currentPage === 'dashboard') await dashboard(token);
+    if (currentPage === 'agenda') await agendaPage(token);
     if (currentPage === 'goals' || currentPage === 'tasks') await workPage(currentPage, token);
     if (currentPage === 'activity') await activityPage(token);
     if (currentPage === 'directory') directoryPage();
@@ -270,20 +265,9 @@ function workRow(kind, row) {
     }),
   );
 }
-function taskFollowUp(task) {
-  if (task.status === 'submitted') return 'Review requested from ' + summaryName(task.reviewerId || 'owner');
-  if (task.status === 'blocked') return 'Blocked · ' + summaryName(task.blockedManagerId || person(task.assigneeId)?.managerId || 'owner') + ' can intervene';
-  if (task.status === 'waiting') {
-    if (task.waitForTaskId && task.wakeAt) return 'Wakes on task completion or ' + date(new Date(task.wakeAt).toISOString());
-    if (task.wakeAt) return 'Checks again ' + date(new Date(task.wakeAt).toISOString());
-    return 'No follow-up scheduled';
-  }
-}
-
-function workList(kind, items, emptyText, compact = false) {
+function workList(kind, items, emptyText) {
   if (!items.length) return empty(emptyText);
-  const rows = el('ul', { class: compact ? 'rows work-summary' : 'rows' });
-  const employeeName = compact ? summaryName : nameOf;
+  const rows = el('ul', { class: 'rows' });
   for (const row of items) {
     const task = kind === 'tasks',
       li = workRow(kind, row);
@@ -293,19 +277,13 @@ function workList(kind, items, emptyText, compact = false) {
         'p',
         {},
         task
-          ? employeeName(row.assigneeId)
-          : employeeName(row.accountableId) +
+          ? nameOf(row.assigneeId)
+          : nameOf(row.accountableId) +
               ' · ' +
               Number(row.taskCount || 0) +
               (row.taskCount === 1 ? ' task' : ' tasks'),
       ),
     );
-    const nextAction = task && taskFollowUp(row);
-    if (nextAction) {
-      li.firstElementChild.append(el('small', {class:'task-follow-up'}, nextAction));
-      if (row.progress && ['waiting','blocked'].includes(row.status))
-        li.firstElementChild.append(el('span', {class:'task-reason'}, row.progress));
-    }
     rows.append(li);
   }
   return rows;
@@ -353,9 +331,9 @@ function auditEventDetails(event) {
     return el('details', { class: 'event-trace' }, el('summary', {}, 'Audit details'), facts(rows));
 }
 
-function eventList(events, audited = false, overview) {
+function eventList(events, audited = false, compact = false) {
   if (!events.length) return empty('Company activity will appear here.');
-  const employeeName = overview ? summaryName : nameOf;
+  const employeeName = compact ? summaryName : nameOf;
   return el(
     'ol',
     { class: 'rows' },
@@ -365,11 +343,9 @@ function eventList(events, audited = false, overview) {
       const details = [people, date(event.at || event.createdAt), event.status && label(event.status)]
         .filter(Boolean)
         .join(' · ');
-      if (overview) {
+      if (compact) {
         // The complete event and trace links remain available in Activity.
-        const task = event.taskId && overview.tasks?.find((item) => item.id === event.taskId);
-        const goal = event.goalId && overview.goals?.find((item) => item.id === event.goalId);
-        const subject = task?.title || (event.taskId && 'View related task') || goal?.outcome || (event.goalId && 'View related goal');
+        const subject = event.taskId ? 'View related task' : event.goalId && 'View related goal';
         return el('li', { class: 'row event' },
           el('div', {},
             el('strong', {}, label(event.kind)),
@@ -410,73 +386,6 @@ function eventList(events, audited = false, overview) {
     }),
   );
 }
-function dashboard(data) {
-  const goals = data.goals || [];
-  const tasks = data.tasks || [];
-  const employees = activeEmployees();
-  const activeCount = employees.filter((agent) => agent.desiredState === 'active').length;
-  const pausedCount = employees.filter((agent) => agent.desiredState === 'paused').length;
-  const attentionOrder = ['blocked', 'submitted', 'waiting'];
-  const recentFirst = (a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
-  const attention = tasks
-    .filter((t) => t.status === 'blocked' || (t.status === 'submitted' && t.reviewerId === 'owner') || (t.status === 'waiting' && !t.wakeAt))
-    .sort((a, b) => attentionOrder.indexOf(a.status) - attentionOrder.indexOf(b.status) || recentFirst(a, b));
-  const teamFollowUp = tasks.filter(t => (t.status === 'submitted' && t.reviewerId !== 'owner') ||
-    (t.status === 'waiting' && t.wakeAt)).sort(recentFirst);
-  const activeGoals = goals.filter((goal) => goal.status === 'active').sort(recentFirst);
-  actions.append(btn('Create goal', goalForm, { class: 'primary' }));
-  const stats = el('div', { class: 'stats' });
-  for (const [text, number, href] of [
-    ['Active goals', activeGoals.length, 'goals'],
-    ['Open tasks', tasks.filter((t) => t.status !== 'done').length, 'tasks'],
-    ['Employees', employees.length, 'directory'],
-  ]) {
-    stats.append(
-      el(
-        'a',
-        { class: 'stat', href: '#' + href },
-        el('span', {}, text),
-        el('strong', {}, String(number) + (data.more?.[href] ? '+' : '')),
-        href === 'directory' ? el('small', {}, activeCount + '\u00a0active · ' + pausedCount + '\u00a0paused') : null,
-      ),
-    );
-  }
-  content.replaceChildren(
-    stats,
-    el(
-      'div',
-      { class: 'dashboard-grid' },
-      el(
-        'div',
-        { class: 'stack' },
-        panel(
-          'Needs attention',
-          workList(
-            'tasks',
-            attention.slice(0, 5),
-            data.more?.tasks
-              ? 'No tasks in this snapshot need attention. Open Tasks for the full list.'
-              : 'No tasks need review or intervention.',
-            true,
-          ),
-          link('tasks', 'View tasks'),
-        ),
-        teamFollowUp.length ? panel('Team follow-up', workList('tasks',teamFollowUp.slice(0,5),'',true),link('tasks','View tasks')) : null,
-        panel(
-          'Active goals',
-          workList(
-            'goals',
-            activeGoals.slice(0, 5),
-            'Create a goal to set an outcome and name the employee accountable for it.',
-            true,
-          ),
-          link('goals', 'View goals'),
-        ),
-      ),
-      panel('Recent activity', eventList((data.events || []).slice(0, 8), false, data), link('activity', 'View activity')),
-    ),
-  );
-}
 async function workPage(kind, token) {
   const states =
     kind === 'tasks' ? ['ready', 'running', 'waiting', 'blocked', 'submitted', 'done'] : ['active', 'done'];
@@ -512,11 +421,6 @@ async function workPage(kind, token) {
       more.disabled = false;
     }
   }
-  actions.append(
-    btn(kind === 'goals' ? 'Create goal' : 'Create task', kind === 'goals' ? goalForm : () => taskForm(), {
-      class: 'primary',
-    }),
-  );
   content.replaceChildren(
     el('div', { class: 'tools' }, el('label', {}, 'Status', pick)),
     el('section', { class: 'panel' }, rows, el('div', { class: 'page-more' }, more)),
@@ -550,21 +454,6 @@ async function activityPage(token) {
     }
   })]);
 }
-function goalForm() {
-  form(
-    'Create goal',
-    [
-      field('Outcome', area('outcome')),
-      field('Success criteria', area('successCriteria')),
-      field('Accountable employee', staffSelect('accountableId')),
-    ],
-    'Create goal',
-    async (data) => {
-      await change('goal.create', Object.fromEntries(data));
-      await render();
-    },
-  );
-}
 async function collect(op, key, input = {}) {
   const all = [];
   let after;
@@ -574,61 +463,6 @@ async function collect(op, key, input = {}) {
     after = result.next;
   } while (after);
   return all;
-}
-async function taskForm(goalId) {
-  const goals = (await collect('goal.list', 'goals')).filter((g) => g.status === 'active');
-  if (!goals.length) {
-    showDialog(
-      'Create task',
-      empty('Create an active goal before assigning a task.'),
-      btn('Create goal', goalForm),
-    );
-    return;
-  }
-  const goalPick = select(
-    'goalId',
-    goals.map((g) => [g.id, g.outcome]),
-  );
-  if (goalId) goalPick.value = goalId;
-  const deps = el('div');
-  let latest = 0;
-  async function dependencies() {
-    const token = ++latest;
-    deps.replaceChildren();
-    const tasks = await collect('task.list', 'tasks', { goalId: goalPick.value });
-    if (token !== latest || !tasks.length) return;
-    deps.append(
-      checks(
-        'Dependencies (optional)',
-        'dependency',
-        tasks.map((t) => [t.id, t.title]),
-      ),
-    );
-  }
-  goalPick.addEventListener('change', () => run(dependencies));
-  form(
-    'Create task',
-    [
-      field('Goal', goalPick),
-      field('Title', input('title', 320)),
-      field('Acceptance criteria', area('acceptance')),
-      field('Assignee', staffSelect('assigneeId')),
-      deps,
-    ],
-    'Create task',
-    async (data) => {
-      const payload = {
-        goalId: data.get('goalId'),
-        title: data.get('title'),
-        acceptance: data.get('acceptance'),
-        assigneeId: data.get('assigneeId'),
-        dependencies: data.getAll('dependency'),
-      };
-      await change('task.create', payload);
-      await render();
-    },
-  );
-  await dependencies();
 }
 function checks(title, name, options) {
   return el(
@@ -673,21 +507,10 @@ async function showWork(kind, id) {
     cur = revision;
   const res = await api(key + '.get', { [prop]: id });
   if (cur !== revision) return;
-  const row = res[key],
-    controls = el('div', { class: 'actions' });
+  const row = res[key];
   if (goal) {
     const tasks = await collect('task.list', 'tasks', { goalId: id });
     if (cur !== revision) return;
-    if (row.status === 'active') {
-      controls.append(btn('Create task', () => taskForm(id), { class: 'primary' }));
-      if (row.taskCount > 0 && row.openTaskCount === 0)
-        controls.append(
-          btn('Close goal', async () => {
-            await change('goal.close', { goalId: id });
-            await render();
-          }),
-        );
-    }
     showDialog(
       'Goal details',
       el('h3', {}, row.outcome),
@@ -698,23 +521,8 @@ async function showWork(kind, id) {
       ]),
       el('h3', {}, 'Tasks'),
       workList('tasks', tasks, 'No tasks assigned.'),
-      controls,
     );
   } else {
-    let resumeField;
-    if (row.status === 'submitted') {
-      controls.append(btn('Review submission', () => reviewForm(row), { class: 'primary' }));
-    } else if (['blocked', 'waiting'].includes(row.status)) {
-      const note = textControl('clarification', '', { multiline: true, required: false, max: 4000 });
-      resumeField = field('Clarification for the assignee (optional)', note);
-      controls.append(
-        btn('Resume task', async () => {
-          const clarification = note.value.trim();
-          await change('task.resume', { taskId: id, ...(clarification && { clarification }) });
-          await render();
-        }),
-      );
-    }
     const goalRecord = (await api('goal.get', { goalId: row.goalId })).goal;
     if (cur !== revision) return;
     const depRows = await Promise.all(
@@ -741,8 +549,6 @@ async function showWork(kind, id) {
         ],
       ]),
       ...(row.evidence?.length ? [el('h3', {}, 'Evidence'), evidence(row.evidence)] : []),
-      resumeField,
-      controls,
       btn('Task history', () => taskHistory(row), { class: 'link' }),
     );
   }
@@ -774,28 +580,6 @@ async function taskHistory(task) {
   }
   showDialog('Task history', el('h3', {}, task.title), list, more);
   await load();
-}
-function reviewForm(task) {
-  form(
-    'Review submission',
-    [
-      el('p', {}, task.title),
-      evidence(task.evidence),
-      field(
-        'Decision',
-        select('decision', [
-          ['accept', 'Accept work'],
-          ['changes', 'Request changes'],
-        ]),
-      ),
-      field('Review note', area('note')),
-    ],
-    'Save review',
-    async (data) => {
-      await change('task.review', { taskId: task.id, ...Object.fromEntries(data) });
-      await render();
-    },
-  );
 }
 function profile(a) {
   const controls = el('div', { class: 'actions' });
@@ -832,6 +616,7 @@ function profile(a) {
       );
   }
   controls.append(
+    el('a', {class:'button',href:routeTo('agenda',{employeeId:a.id})}, 'Open agenda'),
     el('a', {class:'button',href:routeTo('admin',{employeeId:a.id}),onClick:() => dialog.close()}, 'Inspect chats'),
     el('a', {class:'button',href:routeTo('admin',{view:'email',employeeId:a.id}),onClick:() => dialog.close()}, 'Inspect email'),
     btn('SOUL.md', () => showSoul(a.id)),

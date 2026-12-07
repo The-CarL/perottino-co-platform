@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { eventRows } from './company-events.mjs';
+import { requestId as fileRequest } from './request-id.mjs';
+export { fileRequest };
 
 export const filePartBytes = 60 * 1024;
 const maxParts = 256;
@@ -16,10 +18,6 @@ function pathName(path, prefix = false) {
   if (prefix && parts.at(-1) === '') parts.pop();
   if (parts.some(p => !p.trim() || p === '.' || p === '..' || p !== p.trim())) fail(400, 'Invalid corporate file path.');
   return path;
-}
-export function fileRequest(id) {
-  if (typeof id !== 'string' || !/^[\w.:-]{1,160}$/.test(id)) fail(400,'Supply a unique requestId.');
-  return id;
 }
 const summary = r => ({path:r.path, version:r.revision, size:r.size, encoding:r.encoding,
   updatedAt:r.updatedAt, authorId:r.authorId, sha256:r.sha256, parts:r.parts.length});

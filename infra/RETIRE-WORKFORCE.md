@@ -21,7 +21,7 @@ The retained stack contains historical work, conversations, mail, staffing recei
 
 ## Appoint a successor in this company
 
-After a completed retirement, the owner can appoint a new CEO using the existing portal, company files, Git repository, mail domain and stack. Invoke the stack’s `OwnerFactoryArn` with `{"operation":"commission-ceo","requestId":"<new UUID>"}`. Use the same request ID to recover the result of an interrupted invocation. The factory checks the suspended company, empty roster and resident seats, records the new executive and resumes the company. Ordinary updates, repairs and resumes cannot appoint a successor.
+After a completed retirement, the owner can appoint a new CEO using the existing portal, company files, Git repository, mail domain and stack. Invoke the stack’s `OwnerFactoryArn` with `{"operation":"commission-ceo","requestId":"<new UUID>"}`. Use the same request ID to recover the result of an interrupted invocation. The factory checks the suspended company, empty roster and absence of employee task bindings, records the new executive and resumes the company. Ordinary updates, repairs and resumes cannot appoint a successor.
 
 The successor has a new employee ID and a new personal handle. Company email addressed to the CEO role resolves to the current officeholder. The former CEO’s private conversations, inbox, personal memory, incomplete assignments and employee-specific permissions stay associated with the former employee ID. Shared corporate files and projects remain available under their ordinary permissions. When retiring a later workforce, the retirement tool archives the preceding appointment and records the new retirement.
 

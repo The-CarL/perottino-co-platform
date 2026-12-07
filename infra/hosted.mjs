@@ -35,8 +35,6 @@ function validate(c) {
   requireField(c.bootstrapCeo===undefined || typeof c.bootstrapCeo==='boolean', 'boolean bootstrapCeo');
   const employeeLimit = c.employeeLimit ?? maxCompanyEmployees;
   requireField(isValidEmployeeLimit(employeeLimit), `employeeLimit (1 to ${maxCompanyEmployees})`);
-  requireField(c.residentLimit === undefined || (isValidEmployeeLimit(c.residentLimit) && c.residentLimit <= employeeLimit),
-    'residentLimit (1 to employeeLimit)');
   requireField(Object.hasOwn(workerSizes, c.workerSize ?? 'small'), 'workerSize (small, medium, large)');
   requireField(typeof account === 'string' && /^\d{12}$/.test(account), 'account');
   requireField(/^(us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-\d+$/.test(region), 'commercial AWS region');
@@ -200,7 +198,7 @@ export function synthHosted(config, provenance, outdir) {
     TaskRoleArn: arn(workerRole), ExecutionRoleArn: arn(executionRole), ContainerDefinitions: [{
       Name: 'worker', Image: config.workerImage, User: '1000:1000', Command: ['node', 'src/resident.mjs'],
       ...(gitSecret && { Secrets: [{ Name: 'GH_TOKEN', ValueFrom: gitSecret }] }),
-      Essential: true, StopTimeout: 30, LinuxParameters: { InitProcessEnabled: true, Capabilities: { Drop: ['ALL'] } },
+      Essential: true, StopTimeout: 30, LinuxParameters: { InitProcessEnabled: false, Capabilities: { Drop: ['ALL'] } },
       Environment: Object.entries({ NODE_ENV: 'production', ...telemetryEnv, PEROTTINO_SERVICE: 'resident', PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1',
         PEROTTINO_FACTORY_MANAGER_ARN: functionArn('ManagerFn'), PEROTTINO_BEDROCK_MODEL: config.bedrockModel,
         PEROTTINO_WORKSPACE: '/work', PEROTTINO_PROJECTS_REPOSITORY: projectsRepo,
@@ -262,7 +260,6 @@ export function synthHosted(config, provenance, outdir) {
     { ...allow('iam:PassRole', [arn(workerRole), arn(executionRole)]), Condition: { StringEquals: { 'iam:PassedToService': ecs } } },
   ]);
   const employeeLimit = String(config.employeeLimit ?? maxCompanyEmployees);
-  const residentLimit = String(config.residentLimit ?? employeeLimit);
   const groupId = sg.getAtt('GroupId').toString();
   const dashboardName = names.label(region + '-operations');
   const factoryConfig = { PEROTTINO_COST_ACCOUNT:account, PEROTTINO_PAYMENT_SLOT_LABEL:names.label('payment-method'), PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1', PEROTTINO_STATE_TABLE: state.ref,
@@ -274,7 +271,7 @@ export function synthHosted(config, provenance, outdir) {
     PEROTTINO_COMPANY_LOG_GROUP: logs.ref, PEROTTINO_OPERATIONS_DASHBOARD: dashboardName,
     PEROTTINO_CLUSTER_ARN: arn(cluster), PEROTTINO_TASK_DEFINITION_ARN: workerTask.ref,
     PEROTTINO_PUBLIC_SUBNET_IDS: config.publicSubnetIds.join(','), PEROTTINO_SECURITY_GROUP_ID: groupId,
-    PEROTTINO_EMPLOYEE_TASK_LABEL: names.label('employee'), PEROTTINO_EMPLOYEE_LIMIT: employeeLimit, PEROTTINO_RESIDENT_LIMIT: residentLimit };
+    PEROTTINO_EMPLOYEE_TASK_LABEL: names.label('employee'), PEROTTINO_EMPLOYEE_LIMIT: employeeLimit };
   const factory = fn('FactoryFn', 'src/factory.handler', factoryRole, factoryConfig, 240);
   const owner = fn('OwnerFn', 'src/factory.owner', factoryRole, factoryConfig, 60);
   const manager = fn('ManagerFn', 'src/factory.manager', factoryRole, factoryConfig, 60);
@@ -298,7 +295,7 @@ export function synthHosted(config, provenance, outdir) {
   // During deletion, the callback quiesces the full company while IAM, both rules
   // and the task definition still exist. Late events must check the durable stop.
   const bootstrap = resource('ResidentCompany', 'Custom::ResidentCompany', {
-    ServiceToken: arn(factory), ServiceTimeout: 300, EmployeeLimit: employeeLimit, ResidentLimit: residentLimit,
+    ServiceToken: arn(factory), ServiceTimeout: 300, EmployeeLimit: employeeLimit,
     TaskDefinitionArn: workerTask.ref, BootstrapCEO:String(config.bootstrapCeo ?? true),
     SecurityGroupId: groupId, PublicSubnetIds: config.publicSubnetIds, WorkerImage: config.workerImage, ReleaseImage: config.lambdaImage,
   });

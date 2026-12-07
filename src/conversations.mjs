@@ -246,27 +246,28 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       status, attempts: row.attempts, ...extra,
     })];
   }
-  async function claim(actor, input) {
+  async function claim(actor, input, {durable = false, source} = {}) {
     if (actor === owner) throw error(403, 'Employee delivery requires a bound employee.');
     const workerId = string(input.workerId, 512, 'worker ID');
     const leaseMs = input.leaseMs ?? 150_000;
     if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 300_000) throw error(400, 'Invalid lease duration.');
     return retry(async () => {
-      const schedule = await firstScheduled(actor);
-      if (!schedule) return { delivery: null };
+      const schedule = source
+        ? await records.get(queue(actor),queued((await deliverable(actor,source)).msg)) : await firstScheduled(actor);
+      if (!schedule?.pendingFor.includes(actor)) return { delivery: null };
       const pk = inbox(actor), key = deliveryKey(schedule.messageId);
       const row = await records.get(pk, key);
       if (row?.status === 'working' && row.expiresAt > now()) return { delivery: null };
       if (row?.status === 'done' || row?.status === 'failed') return;
       const { conv, msg } = await deliverable(actor, schedule);
-      if (row && row.attempts >= 3) {
+      if (!durable && row && !row.durable && row.attempts >= 3) {
         await records.transact([...endRows(schedule, row, 'failed'), ...eventRows('delivery.failed',
           { actor, conversationId: conv.id, messageId: msg.id, status: 'failed' }, 'failed-' + msg.id + '-' + actor)]);
         return;
       }
       const token = randomUUID(), expiresAt = now() + leaseMs, attempts = (row?.attempts ?? 0) + 1;
       const next = { ...(row && strip(row)), conversationId: conv.id, messageId: msg.id, recipientId: actor,
-        attempts, token, workerId, expiresAt, status: 'working' };
+        attempts, token, workerId, expiresAt, status: 'working', ...(durable && {durable:true}) };
       const history = msg.seq === 1 ? [] : (await records.list(stream(conv.id), { prefix: 'S#',
         after: sequence(Math.max(0, msg.seq - 17)), limit: Math.min(16, msg.seq - 1) })).items.map(strip);
       if (await records.transact([row ? update(row, next) : insert(pk, key, next)])) return { delivery: { id: msg.id, messageId: msg.id,
@@ -275,7 +276,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
         message: msg, conversation: publicConversation(conv), history };
     });
   }
-  async function finish(actor, input, operation) {
+  async function finish(actor, input, operation, checkpoint = []) {
     const token = string(input.token, 160, 'lease token');
     const reply = input.reply === undefined ? undefined : string(input.reply, 16_000, 'reply');
     const plan = operation === 'stage' ? input.plan : undefined;
@@ -284,7 +285,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     return retry(async () => {
       const { conv, msg } = await deliverable(actor, input);
       const row = await records.get(inbox(actor), deliveryKey(msg.id));
-      if (operation === 'ack' && row?.status === 'done' && row.receipt === hash(token, reply ?? null)) {
+      if (operation === 'ack' && !checkpoint.length && row?.status === 'done' && row.receipt === hash(token, reply ?? null)) {
         return { ok: true, ...(row.replyId && { message: await message(conv, row.replyId) }) };
       }
       activeLease(row, token);
@@ -294,13 +295,17 @@ export function createConversations({ records, employee, getRun, now = Date.now 
         if (row.plan !== undefined) return { plan: row.plan };
         if (await records.transact([update(row, { ...strip(row), plan })])) return { plan };
       } else if (operation === 'ack') {
+        // Deliver a personal reply back to the colleague who actually sent the
+        // message. An informational message can be consumed without replying.
+        const sender = checkpoint.length && reply && msg.senderId !== owner ? await employee(msg.senderId) : null;
+        const responders = sender && sender.desiredState !== 'fired' ? [sender.id] : [];
         const delivery = reply ? buildMessage(conv, actor, 'm-' + hash('auto-reply', msg.id, actor).slice(0, 40),
-          reply, [], msg.id) : { changes: [] };
+          reply, responders, msg.id) : { changes: [] };
         const changes = [...endRows(schedule, row, 'done', { receipt: hash(token, reply ?? null), ...(delivery.msg && { replyId: delivery.msg.id }) }),
           ...delivery.changes, ...eventRows('delivery.completed', { actor, conversationId: conv.id, messageId: msg.id, status: 'done' },
-            'delivered-' + msg.id + '-' + actor)];
+            'delivered-' + msg.id + '-' + actor), ...checkpoint];
         if (await records.transact(changes)) return { ok: true, ...(delivery.msg && { message: delivery.msg }) };
-      } else if (input.terminal === true || row.attempts >= 3) {
+      } else if (input.terminal === true || (!row.durable && row.attempts >= 3)) {
         if (await records.transact([...endRows(schedule, row, 'failed'), ...eventRows('delivery.failed',
           { actor, conversationId: conv.id, messageId: msg.id, status: 'failed' }, 'failed-' + msg.id + '-' + actor)])) return { ok: true };
       } else {
@@ -348,5 +353,12 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     return {channel:'chat',id:msg.id,at:event.at,text:msg.text,senderId:msg.senderId,
       members:thread.members,conversationId:thread.id,conversationType:thread.type,title:thread.title};
   }
-  return { execute, inspectMessage };
+  return {execute,inspectMessage,
+    claimForPulse:(actor,input,source) => claim(actor,input,{durable:true,source}),
+    async checkLease(actor,source,token) {
+      const {msg} = await deliverable(actor,source);
+      activeLease(await records.get(inbox(actor),deliveryKey(msg.id)),token);
+    },
+    finishWithAgenda:(actor,input,changes) => finish(actor,input,'ack',changes),
+  };
 }

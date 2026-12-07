@@ -30,7 +30,7 @@ function identity(at) {
 }
 // Local pull numbers are stable across restarts and changes to the branch tip.
 export function localPullNumber(binding) {
-  return parseInt(stableId('pr',taskBranch(binding)).slice(3,15),16) + 1;
+  return parseInt(stableId('pr',binding.branch ?? taskBranch(binding)).slice(3,15),16) + 1;
 }
 export function createLocalProjectGit({ directory }) {
   const repo=resolve(directory);
@@ -82,8 +82,8 @@ export function createLocalProjectGit({ directory }) {
     async inspectPull(input) {
       const binding = inspectSpec(input);
       const {projectId,prNumber,sha} = binding;
-      const branch = taskBranch(binding);
-      insist(prNumber === localPullNumber(binding),409,'Unexpected local PR number.');
+      const branch = binding.branch ?? taskBranch(binding);
+      insist(branch !== 'main' && prNumber === localPullNumber(binding),409,'Unexpected local PR number.');
       await ready();
       const found = await git(repo,['for-each-ref','--format=%(objectname)','refs/heads/'+branch]);
       insist(found.trim() === sha,409,'The local project branch has changed.');

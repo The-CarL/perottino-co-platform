@@ -34,7 +34,7 @@ function directoryPage() {
       ? el('span', {class: 'directory-manager'}, manager ? 'Reports to ' + displayName(manager) : 'Manager unavailable') : null;
     const identity = el('div', {class: 'directory-identity'},
       el('strong', {}, displayName(employee)), el('span', {}, labels.join(' · ')), secondary);
-    const controls = el('div', {class: 'directory-actions'}, btn('Profile', () => profile(employee)));
+    const controls = el('div', {class: 'directory-actions'}, employeeAgendaLink(employee, 'Agenda'), btn('Profile', () => profile(employee)));
     if (employee.desiredState !== 'fired') {
       controls.append(btn('Message', () => openDM(employee.id), {'aria-label': 'Message ' + displayName(employee)}));
     }

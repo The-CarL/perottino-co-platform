@@ -81,6 +81,7 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
   await nav(page, 'settings');
   await button(page, 'Edit configuration').click();
   await page.getByLabel('Company mandate').fill('Maintain testable public-data reports.');
+  await page.getByLabel('Default initiative interval (seconds)').fill('600');
   await button(page, 'Publish configuration').click();
   await page.getByText('Maintain testable public-data reports.', { exact: true }).waitFor();
   await page.getByLabel('Configuration scope').selectOption('employee');
@@ -160,11 +161,11 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
 
 }
 
-export async function checkProjectCreation({ page, nav, send, api, engineer, goalOutcome }) {
+export async function checkProjectCreation({ page, nav, send, api, engineer }) {
   await nav(page, 'projects');
   await button(page, 'Create project').click();
   await page.getByLabel('Project name').fill(projectName);
-  await page.getByLabel('Goal', { exact: true }).selectOption({ label: goalOutcome });
+  assert.equal(await page.getByLabel('Goal', { exact: true }).count(), 0);
   await dialog(page).getByRole('button', { name: 'Create project' }).click();
   await heading(page, projectName);
   await button(page, 'Project conversation').click();
@@ -192,66 +193,34 @@ export async function checkProjectCreation({ page, nav, send, api, engineer, goa
   return rows[0];
 }
 
-export async function prepareProjectHandoff({ records, store, work, dataDir, project, employeeId }) {
-  const changeState = (operation) =>
-    store.setEmployeeState({ operation, agentId: employeeId, requestId: randomUUID() });
-  // The browser deliberately paused this employee earlier. Use the production directory and work stores
-  // with the scheduler stopped, so it cannot compete with the test employee's lease.
-  assert.ok(changeState('resume').ok);
-  try {
-    const repository = join(dataDir, 'projects.git');
-    const git = createLocalProjectGit({ directory: repository });
-    await git.head();
-    const projectService = createProjects({records, store, work, git, nativeAuthoring: true});
-    const { task } = await work.execute('owner', 'task.create', {
-      requestId: randomUUID(),
-      goalId: project.goalId,
-      assigneeId: employeeId,
-      title: 'Prepare service bulletin',
-      acceptance: 'The source handoff includes the bulletin.',
-    });
-    const { claimToken } = await work.execute(employeeId, 'task.claim', {
-      taskId: task.id,
-      requestId: randomUUID(),
-    });
-    const checkout = join(dataDir, 'bulletin-checkout');
-    await mkdir(checkout);
-    const gitCommand = (...args) => execFileSync('git', [
-      '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Bulletin editor',
-      '-c', 'user.email=editor@example.invalid', ...args,
-    ], {cwd: checkout, env: {PATH:process.env.PATH, GIT_CONFIG_GLOBAL:'/dev/null', GIT_CONFIG_NOSYSTEM:'1'},
-      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
-    const branch = `jobs/${project.id}/${task.id}`;
-    gitCommand('clone', '--quiet', repository, '.');
-    gitCommand('switch', '-c', branch);
-    await mkdir(join(checkout, project.path), {recursive: true});
-    await writeFile(join(checkout, project.path, 'bulletin.md'), 'Service bulletin for the assessment.');
-    gitCommand('add', project.path);
-    gitCommand('commit', '-m', 'Prepare service bulletin');
-    gitCommand('push', 'origin', branch);
-    const { handoff } = await projectService.execute(employeeId, 'project.handoff', {
-      projectId: project.id,
-      taskId: task.id,
-      prNumber: localPullNumber({projectId: project.id, taskId: task.id}),
-      commitSha: gitCommand('rev-parse', 'HEAD'),
-      requestId: randomUUID(),
-    });
-    assert.equal(handoff.pr.local, true);
-    await work.execute(employeeId, 'task.submit', {
-      taskId: task.id,
-      claimToken,
-      evidence: ['Committed ' + handoff.sha],
-      requestId: randomUUID(),
-    });
-    await work.execute('owner', 'task.review', {
-      taskId: task.id,
-      decision: 'accept',
-      note: 'Source and handoff accepted.',
-      requestId: randomUUID(),
-    });
-  } finally {
-    assert.ok(changeState('pause').ok);
-  }
+export async function prepareProjectHandoff({ records, store, dataDir, project, employeeId }) {
+  const repository = join(dataDir, 'projects.git');
+  const git = createLocalProjectGit({ directory: repository });
+  await git.head();
+  const projectService = createProjects({records, store, git, nativeAuthoring: true});
+  const checkout = join(dataDir, 'bulletin-checkout');
+  await mkdir(checkout);
+  const gitCommand = (...args) => execFileSync('git', [
+    '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Bulletin editor',
+    '-c', 'user.email=editor@example.invalid', ...args,
+  ], {cwd: checkout, env: {PATH:process.env.PATH, GIT_CONFIG_GLOBAL:'/dev/null', GIT_CONFIG_NOSYSTEM:'1'},
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
+  const branch = 'features/bulletin';
+  gitCommand('clone', '--quiet', repository, '.');
+  gitCommand('switch', '-c', branch);
+  await mkdir(join(checkout, project.path), {recursive: true});
+  await writeFile(join(checkout, project.path, 'bulletin.md'), 'Service bulletin for the assessment.');
+  gitCommand('add', project.path);
+  gitCommand('commit', '-m', 'Prepare service bulletin');
+  gitCommand('push', 'origin', branch);
+  const { handoff } = await projectService.execute(employeeId, 'project.handoff', {
+    projectId: project.id,
+    branch,
+    prNumber: localPullNumber({branch}),
+    commitSha: gitCommand('rev-parse', 'HEAD'),
+    requestId: randomUUID(),
+  });
+  assert.equal(handoff.pr.local, true);
 }
 
 export async function checkHandoffAndPromotion({ page, nav, project, employeeId }) {
@@ -279,12 +248,16 @@ export async function checkHandoffAndPromotion({ page, nav, project, employeeId 
   await button(page, 'Propose promotion').click();
   await page.getByLabel('Employee', { exact: true }).selectOption(employeeId);
   await button(page, 'Continue').click();
-  await page.getByRole('checkbox', { name: 'Prepare service bulletin' }).check();
+  await page.getByRole('checkbox', { name: 'Inspect the published release record' }).check();
   await page.getByLabel('First hire case').fill('A QA engineer can verify the release.');
   await page.getByLabel('Project ID').fill(project.id);
   await page.getByLabel('Permitted roles, separated by commas').fill('QA engineer');
   await page.getByLabel('Direct report limit').fill('1');
   await button(page, 'Submit proposal').click();
+  await page.getByRole('button', { name: /A QA engineer can verify/ }).click();
+  await page.getByRole('button', { name: /^Journal entry / }).click();
+  await dialog(page).getByText('The reviewer needs a reproducible handoff.', { exact: true }).waitFor();
+  await close(page);
   await page.getByRole('button', { name: /A QA engineer can verify/ }).click();
   await button(page, 'Approve promotion').click();
   await button(page, 'Confirm approval').click();

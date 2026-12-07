@@ -13,7 +13,7 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
   const active = new Map();
   const pending = new Set();
   const nextPulse = new Map();
-  let scheduled, stopping = false;
+  let scheduled, scanAll = false, stopping = false;
 
   function controlFor(binding) {
     return (actor, op, input, permit) => {
@@ -38,6 +38,7 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
   const company = createCompanyService({ records, store, adapters, control: controlFor() });
   function suspend(id) {
     pending.delete(id);
+    nextPulse.delete(id);
     active.get(id)?.controller.abort();
   }
   function pulse(person, signal) {
@@ -51,10 +52,11 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
     const service = createCompanyService({ records: guarded, store, adapters, control: controlFor(person) });
     return runCompanyPulse({ actor: person, mode, nativeWorkspace, decide, browse, signal, workerId: 'local-' + person.id,
       onSettings:runtime=>nextPulse.set(person.id,Date.now()+1000*(runtime?.settings?.pulseSeconds ?? 30)),
+      onWakeAt:due=>{ if (Number.isFinite(due)) nextPulse.set(person.id,Math.min(nextPulse.get(person.id)??Infinity,due)); },
       execute(op, input) { check(); return service.execute(person.id, op, input); } });
   }
   function pump() {
-    while (!stopping && active.size < 4 && pending.size) {
+    while (!stopping && pending.size) {
       const id = pending.values().next().value;
       pending.delete(id);
       const person = store.employee(id);
@@ -75,11 +77,15 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
     }
   }
   function wake(onlyDue=false) {
-    if (stopping || scheduled) return;
+    if (stopping) return;
+    if (!onlyDue) scanAll = true;
+    if (scheduled) return;
     scheduled = setImmediate(() => {
       scheduled = undefined;
+      const checkEveryEmployee = scanAll;
+      scanAll = false;
       for (const employee of store.listEmployees()) {
-        if (employee.desiredState === 'active' && (!onlyDue || (nextPulse.get(employee.id) ?? 0)<=Date.now()) && !active.has(employee.id)) pending.add(employee.id);
+        if (employee.desiredState === 'active' && (checkEveryEmployee || (nextPulse.get(employee.id) ?? 0)<=Date.now()) && !active.has(employee.id)) pending.add(employee.id);
       }
       pump();
     });
