@@ -331,15 +331,16 @@ function auditEventDetails(event) {
     return el('details', { class: 'event-trace' }, el('summary', {}, 'Audit details'), facts(rows));
 }
 
-function eventList(events, audited = false, compact = false) {
+function eventList(events, audited = false, compact = false, links) {
   if (!events.length) return empty('Company activity will appear here.');
   const employeeName = compact ? summaryName : nameOf;
   return el(
     'ol',
     { class: 'rows' },
     events.map((event) => {
+      const title = ({'native.shell':'Shell command','native.file':'File edit','tool.executed':'Tool call'})[event.kind] || label(event.kind);
       const who = event.actor ? employeeName(event.actor) : '';
-      const people = [who, event.employeeId && employeeName(event.employeeId)].filter(Boolean).join(' → ');
+      const people = [who, event.employeeId && event.employeeId!==event.actor && employeeName(event.employeeId)].filter(Boolean).join(' → ');
       const details = [people, date(event.at || event.createdAt), event.status && label(event.status)]
         .filter(Boolean)
         .join(' · ');
@@ -348,7 +349,7 @@ function eventList(events, audited = false, compact = false) {
         const subject = event.taskId ? 'View related task' : event.goalId && 'View related goal';
         return el('li', { class: 'row event' },
           el('div', {},
-            el('strong', {}, label(event.kind)),
+            el('strong', {}, title),
             subject && btn(subject, () => event.taskId ? showWork('tasks', event.taskId) : showWork('goals', event.goalId), {
               class: 'link event-subject',
             }),
@@ -357,6 +358,24 @@ function eventList(events, audited = false, compact = false) {
         );
       }
       const related = el('div', { class: 'actions' });
+      if (!audited && (event.threadId || event.conversationId)) {
+        const channel=event.threadId ? 'email' : 'chat';
+        const threadId=event.threadId || event.conversationId;
+        related.append(el('a',{href:routeTo('chat',{channel,threadId})},channel==='email'?'Email thread':'Conversation'));
+        if (event.messageId) related.append(btn('Read message',async ()=>{
+          const {message}=await api('communications.read',{channel,threadId,messageId:event.messageId});
+          showDialog(channel==='email'?'Email':'Chat message',communicationCard(message,communicationPeople(message)));
+        },{class:'link'}));
+      }
+      if (!audited && event.projectId && (event.prNumber || event.commitSha))
+        related.append(btn(event.prNumber ? 'PR #'+event.prNumber : 'Project commit',()=>projectDialog(event.projectId),{class:'link'}));
+      if (!audited && event.turnId && event.turnId!==routeOption('turnId'))
+        related.append(el('a',{href:routeTo('activity',{turnId:event.turnId})},'View turn'));
+      if (!audited && event.traceId && links?.logs && /^[a-f0-9]{32}$/.test(event.traceId)) {
+        const trace = new URL(links.logs);
+        trace.hash = 'xray:traces/1-'+event.traceId.slice(0,8)+'-'+event.traceId.slice(8);
+        related.append(webLink(trace.href,'Open trace'));
+      }
       if (event.taskId)
         related.append(btn('Open task', () => showWork('tasks', event.taskId), { class: 'link' }));
       if (event.goalId)
@@ -368,7 +387,11 @@ function eventList(events, audited = false, compact = false) {
         el(
           'div',
           {},
-          el('strong', {}, label(event.kind)),
+          el('strong', {}, title),
+          event.action ? el('span',{class:'event-action'},label(event.action)) : null,
+          event.exitCode !== undefined ? el('small',{},'Exit code '+event.exitCode) : null,
+          event.fileCount !== undefined ? el('small',{},event.fileCount+' '+(event.fileCount===1 ? 'file' : 'files')+' affected') : null,
+          event.fileSha256 ? el('details',{class:'event-trace'},el('summary',{},'File receipt'),facts([['Version',event.fileVersion],['SHA-256',el('code',{},event.fileSha256)]])) : null,
           el('small', {}, details),
           related.childElementCount ? related : null,
           audited
@@ -428,31 +451,58 @@ async function workPage(kind, token) {
   await load();
 }
 async function activityPage(token) {
-  const rows = el('div'),
-    events = [];
-  let after;
-  const more = btn('Load more activity', load);
+  const filters = Object.fromEntries(['employeeId','kind','status','turnId','since','until']
+    .map(key=>[key,routeOption(key)]).filter(([,value])=>value));
+  const employee=optionSelect('employeeId',[['','All employees'],['owner','Owner'],...roster.map(a=>[a.id,a.name+' · '+a.role])],filters.employeeId,false);
+  const kinds=['turn.started','native.shell','native.file','tool.executed','message.posted','mail.sent','file.written','agenda.saved'];
+  const kind=textControl('kind',filters.kind,{required:false,max:80});
+  kind.setAttribute('list','activity-kinds');
+  const statuses=['started','succeeded','failed','unknown'];
+  if(filters.status&&!statuses.includes(filters.status)) statuses.push(filters.status);
+  const outcome=optionSelect('status',[['','All outcomes'],...statuses.map(s=>[s,label(s)])],filters.status,false);
+  const timeInput = key => {
+    const control = textControl(key,'',{type:'datetime-local',required:false});
+    const instant = new Date(filters[key]);
+    if (Number.isFinite(instant.getTime())) control.value = new Date(instant.getTime()-instant.getTimezoneOffset()*60000).toISOString().slice(0,16);
+    return control;
+  };
+  const since=timeInput('since'), until=timeInput('until');
+  const bar=el('form',{class:'portal-filters','aria-label':'Activity filters'},field('Employee',employee),field('Event type',kind),
+    el('datalist',{id:'activity-kinds'},kinds.map(value=>el('option',{value}))),field('Outcome',outcome),
+    field('From',since),field('To',until),
+    el('button',{type:'submit'},'Apply filters'),Object.keys(filters).length ? link('activity','Clear filters') : null);
+  bar.addEventListener('submit',event=>{
+    event.preventDefault();
+    if (since.value && until.value && since.value>until.value) { notify('Choose an end time after the start time.'); return; }
+    const next=Object.fromEntries(Object.entries({...filters,employeeId:employee.value,kind:kind.value.trim(),status:outcome.value,
+      since:since.value && new Date(since.value).toISOString(),until:until.value && new Date(until.value).toISOString()}).filter(([,v])=>v));
+    location.hash=routeTo('activity',next);
+  });
+  const rows=el('div'),events=[], destinations=el('div',{class:'actions'});
+  let after,links;
+  const more=btn('Load more activity',load,{hidden:true});
   async function load() {
-    more.disabled = true;
+    more.disabled=true;
     try {
-      const data = await api('activity.list', { limit: 40, ...(after ? { after } : {}) });
-      if (token !== revision) return;
+      const data=await api('activity.timeline',{limit:40,...filters,...(after && {after})});
+      if(token!==revision) return;
       events.push(...data.events);
-      after = data.next;
-      more.hidden = !after;
-      rows.replaceChildren(eventList(events));
-    } finally {
-      more.disabled = false;
-    }
+      after=data.next;
+      more.hidden=!after;
+      rows.replaceChildren(events.length ? eventList(events,false,false,links) :
+        empty(after?'No matching events on this page.':'No activity matches this view.'));
+    } finally {more.disabled=false;}
   }
-  const destinations = el('div', { class: 'actions' });
-  content.replaceChildren(panel('Company events', rows, destinations), el('div', { class: 'page-more' }, more));
-  await Promise.all([load(), api('telemetry.links').then(({ links }) => {
-    if (!links || token !== revision) return;
-    for (const [key, name] of [['logs', 'CloudWatch logs'], ['dashboard', 'Operations dashboard'], ['ecs', 'ECS tasks']]) {
-      destinations.append(el('a', { href: links[key], target: '_blank', rel: 'noopener noreferrer' }, name));
-    }
-  })]);
+  content.replaceChildren(bar,...(filters.turnId?[sectionNote('Showing one employee turn.')]:[]),
+    panel('Company events',rows,destinations),el('div',{class:'page-more'},more));
+  const readLinks=api('telemetry.links').then(result=>{
+    if(token!==revision || !result.links) return;
+    links=result.links;
+    for(const [key,name] of [['logs','CloudWatch logs'],['dashboard','Operations dashboard'],['ecs','ECS tasks']])
+      if(links[key]) destinations.append(webLink(links[key],name));
+    if(events.length) rows.replaceChildren(eventList(events,false,false,links));
+  });
+  await Promise.all([load(),readLinks]);
 }
 async function collect(op, key, input = {}) {
   const all = [];
@@ -581,7 +631,7 @@ async function taskHistory(task) {
   showDialog('Task history', el('h3', {}, task.title), list, more);
   await load();
 }
-function profile(a) {
+async function profile(a) {
   const controls = el('div', { class: 'actions' });
   if (a.desiredState !== 'fired') {
     const operation = a.desiredState === 'paused' ? 'resume' : 'pause';
@@ -624,6 +674,7 @@ function profile(a) {
     btn('Effective settings', () => effectiveSettingsDialog(a.id)),
     btn('Hiring authority', () => employeeAuthority(a.id)),
   );
+  const runtimeSettings=el('div');
   showDialog(
     a.name,
     facts([
@@ -634,8 +685,11 @@ function profile(a) {
       ['Runtime', a.runtimeStatus],
       ['Last pulse', a.lastPulseAt ? date(a.lastPulseAt) : null],
     ]),
-    controls,
+    runtimeSettings,controls,
   );
+  const {summary}=await api('settings.summary',{employeeId:a.id});
+  if(runtimeSettings.isConnected) runtimeSettings.append(facts([['Model',summary.modelId],
+    ['Configuration',summary.appliedVersion===summary.desiredVersion ? 'Applied' : 'Waiting for next pulse']]));
 }
 let pendingConversation;
 async function openDM(peerId) {

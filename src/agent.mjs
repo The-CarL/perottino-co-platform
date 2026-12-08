@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { observeNativeTurn } from './native-activity.mjs';
 import { spanAttributes, withSpan } from './telemetry.mjs';
 import { listenPrivateSocket, listenServer } from './private-socket.mjs';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -271,6 +272,7 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
     const client = new Codex({
       env, config: {
         model_provider: 'amazon-bedrock-runtime', model, model_catalog_json: catalog,
+        ...(protocol.operatingInstructions && {developer_instructions:protocol.operatingInstructions}),
         // Native workspaces use Codex's standard project instruction discovery.
         // Conversation-only turns have no project or local instructions to load.
         ...(!employeeWork && { project_doc_max_bytes: 0 }),
@@ -288,8 +290,11 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
     const thread = client.startThread({ workingDirectory: workspace, skipGitRepoCheck: true,
       ...(employeeWork && { sandboxMode: 'danger-full-access' }),
       approvalPolicy: 'never', webSearchMode: 'disabled', ...(protocol.settings?.reasoningEffort&&{modelReasoningEffort:protocol.settings.reasoningEffort}) });
-    const result = await thread.run(protocol.instructions + '\n\n' + JSON.stringify(context),
-      { outputSchema: protocol.schema, signal });
+    const prompt = protocol.instructions + '\n\n' + JSON.stringify(context);
+    const turnOptions = {outputSchema:protocol.schema,signal};
+    const result = employeeWork && protocol.onNativeActivity
+      ? await observeNativeTurn(thread,prompt,turnOptions,protocol.onNativeActivity)
+      : await thread.run(prompt,turnOptions);
     if (employeeWork) {
       const commands = result.items?.filter(item => item.type === 'command_execution') ?? [];
       // Command strings, output, file paths and diffs may contain private data.

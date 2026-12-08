@@ -35,9 +35,12 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
     goalId:goal.id, title:'Reconcile the ledger', acceptance:'Evidence recorded', assigneeId:'kai',requestId:'ui-task',
   });
   await command('kai','agenda.save',{expectedRevision:0,requestId:'first-agenda',focus:'Verify the release',
-    goals:['Publish service bulletin'],tasks:['Review the staging page'],nextWakeAt:null,
+    goals:['Publish service bulletin'],tasks:['Review the staging page'],nextWakeAt:Date.now()+120000,
+    waitingForDirection:{managerId:'ceo',conversationId:kai.id,messageId:message.id,askedAt:Date.now()},
     decision:'Test the published page',reason:'Readers need the latest timetable.',evidence:['https://example.org/timetable']});
+  const turnId='e'.repeat(64);
   const auditEvents = [
+    ['native.shell',{actor:'kai',employeeId:'kai',action:'git.commit',status:'succeeded',turnId,exitCode:0}],
     ['budget.settle', {employeeId:'kai', policyVersion:3, projectId:'p-9', fundingGrantId:'g-2',
       amountKind:'spend', amountCents:125, purpose:'model', taskId:task.id}],
     ['delivery.build', {projectId:'p-9', buildId:'b-8', taskId:task.id, status:'passed'}],
@@ -102,6 +105,17 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   await page.locator('#content').getByText('Delivery build',{exact:true}).waitFor();
   const headline = await page.locator('#content').innerText();
   assert.doesNotMatch(headline,/bs-6|th-4|profile-5|Private team discussion|Excluded subject|Audit details/);
+  await page.getByLabel('Employee',{exact:true}).selectOption('kai');
+  await page.getByLabel('Event type').fill('native.shell');
+  await page.getByLabel('Outcome').selectOption('succeeded');
+  await page.getByRole('button',{name:'Apply filters'}).click();
+  await page.getByText('Shell command',{exact:true}).waitFor();
+  await page.getByText('Git commit',{exact:true}).waitFor();
+  await page.getByText('Exit code 0',{exact:true}).waitFor();
+  assert.equal(await page.locator('#content').getByText('Delivery build',{exact:true}).count(),0);
+  await page.getByRole('link',{name:'View turn'}).click();
+  await page.getByText('Showing one employee turn.').waitFor();
+  await page.getByText('Shell command',{exact:true}).waitFor();
   await page.locator('#nav-messages').click();
   await page.locator('#timeline').getByText('Owner conversation',{exact:true}).waitFor();
   assert.equal(await page.getByText('Private team discussion').count(),0);
@@ -111,6 +125,14 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   await page.locator('.feed-body').filter({hasText:'Owner conversation'}).waitFor();
   assert.equal(await page.locator('#composer').count(),0);
   await page.getByRole('heading',{name:'Working together',exact:true}).waitFor();
+  await page.getByLabel('Search messages').fill('team discussion');
+  await page.getByLabel('Participant').selectOption('kai');
+  await page.getByRole('button',{name:'Search',exact:true}).click();
+  await page.waitForURL(/query=team/);
+  await page.locator('.feed-body').filter({hasText:'Private team discussion'}).waitFor();
+  assert.equal(await page.locator('.feed-body').filter({hasText:'Owner conversation'}).count(),0);
+  await page.getByRole('navigation',{name:'Message channels'}).getByRole('link',{name:'Email',exact:true}).click();
+  await page.getByText('No messages match these filters.').waitFor();
   const reads = (await records.list('company-events')).items.filter(event => event.kind === 'admin.communications.read');
   assert.ok(reads.some(event => event.actor === 'owner'));
   assert.doesNotMatch(JSON.stringify(reads),/Private team discussion|Owner conversation/);
@@ -122,13 +144,17 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   await page.locator('#nav-dashboard').click();
   const agendas = page.getByRole('list', {name:'Employee agendas'});
   await agendas.getByText('No agenda recorded yet.',{exact:true}).first().waitFor();
-  assert.equal(await agendas.getByRole('link').count(), 12);
+  assert.equal(await agendas.locator('.item-line a').count(), 12);
   await page.getByRole('button', {name:'More employees'}).click();
   await page.waitForFunction(() => document.querySelectorAll('.agenda-summary').length === 14);
   await agendas.getByText('Verify the release',{exact:true}).waitFor();
+  const wait=agendas.locator('.agenda-wait');
+  await wait.getByText('Waiting for direction from Mara').waitFor();
+  assert.equal(await wait.getByRole('link',{name:'Open conversation'}).getAttribute('href'),'#chat?channel=chat&threadId='+kai.id);
   async function recordUpdate(expectedRevision,focus) {
     return command('kai','agenda.save',{expectedRevision,requestId:'agenda-'+expectedRevision,focus,
       goals:['Publish service bulletin'],tasks:['Review the staging page'],nextWakeAt:null,
+      ...(expectedRevision===2 && {waitingForDirection:null}),
       decision:focus,reason:'The timetable was updated.',evidence:['https://example.org/verification']});
   }
   await recordUpdate(1,'Verify the updated timetable');
@@ -146,9 +172,9 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await agendas.getByText('Verify the updated timetable',{exact:true}).waitFor();
-  assert.equal(await agendas.getByRole('link').count(),14,'the loaded second page survives a refresh');
+  assert.equal(await agendas.locator('.item-line a').count(),14,'the loaded second page survives a refresh');
   assert.equal(await agendaLink.evaluate(link=>link===document.activeElement),true);
-  assert.ok(visited.slice(beforeHidden).every(path=>['directory','agenda.summaries','activity.list']
+  assert.ok(visited.slice(beforeHidden).every(path=>['directory','agenda.summaries','activity.timeline']
     .map(op=>'/api/company/'+op).includes(path)));
   await agendaLink.click();
   await page.getByText('Publish service bulletin',{exact:true}).waitFor();
@@ -156,10 +182,12 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   await page.getByText('Readers need the latest timetable.',{exact:true}).waitFor();
   assert.equal(await page.getByRole('link',{name:'https://example.org/timetable'}).getAttribute('href'), 'https://example.org/timetable');
   await recordUpdate(2,'Publish the verified timetable');
+  await page.getByText('Waiting for direction from Mara').waitFor();
   const evidenceLink = page.getByRole('link',{name:'https://example.org/timetable'});
   await evidenceLink.focus();
   await page.clock.fastForward(60000);
   await page.getByRole('heading',{name:'Publish the verified timetable',exact:true}).waitFor();
+  assert.equal(await page.getByText('Waiting for direction from Mara').count(),0);
   assert.equal(await evidenceLink.evaluate(link=>link===document.activeElement),true);
   await page.getByRole('button',{name:'Message Kai Costa'}).click();
   await page.getByRole('heading',{name:'Kai Costa',exact:true}).waitFor();

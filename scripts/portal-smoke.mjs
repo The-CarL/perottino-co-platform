@@ -81,9 +81,16 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
   await nav(page, 'settings');
   await button(page, 'Edit configuration').click();
   await page.getByLabel('Company mandate').fill('Maintain testable public-data reports.');
+  await page.getByLabel('Operating instructions').fill('Cite the verification receipt.');
   await page.getByLabel('Default initiative interval (seconds)').fill('600');
   await button(page, 'Publish configuration').click();
   await page.getByText('Maintain testable public-data reports.', { exact: true }).waitFor();
+  await button(page,'Edit employee preference limits').click();
+  const pollLimits=dialog(page).getByRole('group',{name:'Inbox polling interval (seconds)',exact:true});
+  await pollLimits.getByLabel('Minimum').fill('10');
+  await pollLimits.getByLabel('Maximum').fill('120');
+  await button(page,'Publish limits').click();
+  await page.getByText('10 – 120',{exact:true}).waitFor();
   await page.getByLabel('Configuration scope').selectOption('employee');
   await page.getByLabel('Employee', { exact: true }).selectOption(employeeId);
   await button(page, 'Edit configuration').click();
@@ -91,6 +98,9 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
   await page.getByLabel('Web access').selectOption('false');
   await button(page, 'Publish configuration').click();
   await button(page, 'Effective settings').click();
+  await dialog(page).getByText('Cite the verification receipt.',{exact:true}).waitFor();
+  await dialog(page).getByText('Desired version',{exact:true}).waitFor();
+  await dialog(page).getByText('Last applied version',{exact:true}).waitFor();
   await dialog(page)
     .getByText(/Maintain testable public-data reports/)
     .waitFor();

@@ -1,3 +1,4 @@
+import { withEmployeeTurn } from './company-events.mjs';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ECSClient, RunTaskCommand, StopTaskCommand, DescribeTasksCommand, ListTasksCommand } from '@aws-sdk/client-ecs';
@@ -360,7 +361,7 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
         const {role,agentId,requestId} = args;
         return lifecycle(actor,command.slice(9),{role,agentId,requestId},{...common,governancePermit:permit},company);
       } });
-    const run = () => service.execute(actor,op,input);
+    const run = () => withEmployeeTurn(actor,event.turnId,()=>service.execute(actor,op,input));
     const quiet = ['worker.pulse','worker.poll','worker.heartbeat','directory','directory.self','company.overview','journal.get'].includes(op) ||
       (!op.startsWith('admin.') && /\.(?:list|get|status|history)$/.test(op));
     const result = quiet ? await run() : await withSpan(op.startsWith('admin.') ? 'company.admin_read' : 'company.command',

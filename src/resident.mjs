@@ -1,3 +1,4 @@
+import { activeEmployeeTurn } from './company-events.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -388,7 +389,9 @@ export function companyCommand(binding, { client, InvokeCommand, functionName, c
   if (!functionName || !capability) throw new Error('Incomplete company broker configuration.');
   return async (op, input, signal) => {
     const trace = traceCarrier();
-    const event = { operation:'company', requestId:randomUUID(), command:{op,input}, callerId:binding.agentId, generation:binding.generation,
+    const turn = activeEmployeeTurn();
+    const event = { operation:'company', requestId:randomUUID(), command:{op,input},
+      ...(turn?.employeeId===binding.agentId && {turnId:turn.turnId}), callerId:binding.agentId, generation:binding.generation,
       taskArn:binding.taskArn, capability, ...(trace && {trace}) };
     const response = await client.send(new InvokeCommand({ FunctionName:functionName, InvocationType:'RequestResponse',
       Payload:Buffer.from(JSON.stringify(event)) }), { abortSignal:signal });

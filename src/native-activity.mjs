@@ -1,0 +1,62 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { operationFailure } from './telemetry.mjs';
+
+const commands = [
+  ['tests.run', /^(?:npm (?:test|run test)|yarn test|pnpm (?:test|run test)|node --test|pytest|python3? -m pytest|go test|cargo test)(?: |$)/],
+  ['git.commit', /^git commit(?: |$)/],
+  ['git.push', /^git push(?: |$)/],
+  ['github.pr.create', /^gh pr create(?: |$)/],
+  ['github.pr.review', /^gh pr review(?: |$)/],
+  ['github.pr.merge', /^gh pr merge(?: |$)/],
+];
+export const nativeActionNames = new Set(commands.map(([name])=>name));
+function shellAction(raw) {
+  if (typeof raw!=='string' || raw.length>8192) return undefined;
+  // Some SDKs render shell argv as a single quoted literal. Accept only this
+  // wrapper and simple tokens. Never evaluate code, expand variables or retain args.
+  const wrapped=/^(?:\/bin\/)?(?:ba)?sh -(?:lc|c) (['"])([^'"\r\n]+)\1$/.exec(raw);
+  const command=(wrapped?.[2] ?? raw).trim().replace(/^\/usr\/bin\//,'');
+  if (!/^[A-Za-z0-9._:/@,+%= -]+$/.test(command)) return undefined;
+  return commands.find(([,pattern])=>pattern.test(command))?.[0];
+}
+
+// Consume the SDK event stream once. Only counts, lifecycle states and opaque IDs
+// cross the runtime activity boundary. Raw shell commands, output and paths stay local.
+export async function observeNativeTurn(thread,prompt,options,publish) {
+  const attempt=randomUUID(), open=new Map(), items=[];
+  let finalResponse='', usage=null;
+  async function emit(event) {
+    try { await publish(event); }
+    catch { operationFailure('tool.execute',{command:'activity.record',reason:'service_unavailable'}); }
+  }
+  try {
+    const {events}=await thread.runStreamed(prompt,options);
+    for await (const event of events) {
+      if (event.type==='turn.failed') throw new Error('Native model turn failed.');
+      if (event.type==='turn.completed') usage=event.usage;
+      if (!['item.started','item.completed'].includes(event.type)) continue;
+      const item=event.item;
+      if (event.type==='item.completed' && item.type==='agent_message') finalResponse=item.text;
+      const kind=item.type==='command_execution' ? 'native.shell' : item.type==='file_change' ? 'native.file' : null;
+      if (!kind) continue;
+      const itemId=createHash('sha256').update(JSON.stringify([attempt,item.id])).digest('hex');
+      const action = kind==='native.shell' ? shellAction(item.command) : undefined;
+      const activity = {kind,itemId,...(action && {action})};
+      if (event.type==='item.started') {
+        open.set(itemId,activity);
+        await emit({...activity,status:'started'});
+      } else {
+        open.delete(itemId);
+        const exit=Number.isInteger(item.exit_code);
+        const status=item.status==='failed' || (exit && item.exit_code!==0) ? 'failed' :
+          item.status==='completed' ? 'succeeded' : 'unknown';
+        items.push({type:item.type,status:item.status,...(exit && {exit_code:item.exit_code})});
+        await emit({...activity,status,...(exit && item.exit_code>=-255 && item.exit_code<=255 && {exitCode:item.exit_code}),
+          ...(kind==='native.file' && Array.isArray(item.changes) && {fileCount:item.changes.length})});
+      }
+    }
+  } finally {
+    for (const activity of open.values()) await emit({...activity,status:'unknown'});
+  }
+  return {items,finalResponse,usage};
+}

@@ -25,6 +25,14 @@ fields @timestamp, service, operation, outcome, reason, attempt, traceId, work_i
 
 The application allowlists operation names, identifiers and reason codes. Company text, browser destinations, model output, caller headers, credential overrides and exception text stay out of application telemetry. Internal records may carry W3C `traceparent`. Only the trusted producer or its durable record supplies the parent or link. Keep logs and traces restricted to authorized operators because identifiers reveal relationships among employee activities.
 
+## Employee activity timeline
+
+The owner’s Activity view reads the company’s DynamoDB table. Each personal turn has a stable ID. Opening the turn shows linked business events, broker tool receipts and observed native actions across employee process replacements. Filter by employee, event kind, outcome or time. Turn lookups use their own chronological partition. Other filters read bounded pages of the company event partition, including compatible historical records. The response cursor belongs to the original run and filters.
+
+A native callback consumes the pinned Codex SDK’s shell and file-change lifecycle events. It records an opaque item ID, observed state, and an exit code or file count when supplied. Simple commands may be labeled as tests, Git commits and pushes, or GitHub PR operations. A successful shell exit describes that command. A provider receipt establishes the state of the remote PR, deployment or email. An interrupted stream records an unknown outcome for an open item when possible. A start without a terminal record leaves the outcome unconfirmed. A recording outage emits a telemetry failure and the employee can continue its work.
+
+Company tool starts and returns are committed with their employee journal entries. The timeline links an available trace ID and resource identifiers such as a chat thread, PR and SHA or file checksum and version. Messages, command lines, output, diffs and paths stay in their appropriate company records and employee workspace.
+
 ## Local development
 
 To send the same sanitized work spans to a developer-operated OTLP HTTP receiver, start the app with `PEROTTINO_TELEMETRY=otlp`, `PEROTTINO_SERVICE=local` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces`. Without an explicit telemetry mode, applications run locally without exporting. Run `node --test test/telemetry.test.mjs` to exercise W3C propagation, asynchronous links, export to a temporary receiver, dropped private fields, and quiet idle processing.

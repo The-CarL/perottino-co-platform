@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createCompanyService} from '../src/company-service.mjs';
 import {createCompanyMail} from '../src/company-mail.mjs';
+import {runCompanyPulse} from '../src/company-worker.mjs';
 import {eventRows} from '../src/company-events.mjs';
 import {makeSqliteRecords} from '../src/foundation-records.mjs';
 
@@ -22,7 +23,7 @@ function fixture(t) {
   },retire() {people.find(p=>p.id === chief).desiredState='fired';}};
 }
 
-test('owner sees a chronological company feed of complete private messages while the employee API stays membership-scoped', async t=>{
+test('the audited owner feed shows complete correspondence while personal chats and mailbox actions stay membership-scoped', async t=>{
   const {execute,records,mail,tick}=fixture(t);
   const privateDm=(await execute('kai','conversations.dm',{peerId:'noor'})).conversation;
   const msg=(await execute('kai','messages.post',{conversationId:privateDm.id,text:'A private draft <p> 그대로',requestId:'p1'})).message;
@@ -115,4 +116,67 @@ test('failure to record the owner inspection prevents any message reads',async()
   const store={employee:async()=>({id:'ceo',desiredState:'active'})};
   const company=createCompanyService({records,store});
   await assert.rejects(company.execute('owner','admin.communications',{}),{status:503});
+});
+
+test('an employee can find and read a different team’s chat and mail without being addressed, subscribed or authorized to speak for them',async t=>{
+  const {execute,records,mail,tick,appoint}=fixture(t);
+  const dm=(await execute('kai','conversations.dm',{peerId:'noor'})).conversation;
+  const address='owner-'+ 'b'.repeat(52)+'@company.test';
+  const {message}=await execute('kai','messages.post',{conversationId:dm.id,text:'Invoice reference '+address,requestId:'peer'});
+  tick();
+  const received=await mail.receive({employeeId:'ceo',providerId:'outside',from:'reader@example.org',to:'ceo@company.test',
+    subject:'Invoice copy',text:'Attachment reference saved.'});
+  tick();
+  const internal=await execute('kai','mail.send',{to:'noor@company.test',subject:'invoice',text:'Company update',requestId:'inside'});
+  const read=(op,input)=>execute('lea',op,input);
+  const first=await read('communications.list',{query:'InVoicE',limit:1});
+  assert.deepEqual(first.messages.map(m=>m.id),[internal.messageId]);
+  const next=await read('communications.list',{query:'invoice',limit:2,after:first.next});
+  assert.deepEqual(next.messages.map(m=>m.id),[received.messageId,message.id]);
+  assert.doesNotMatch(JSON.stringify(next),/owner-b{52}/);
+  await assert.rejects(read('communications.list',{query:'different',after:first.next}),{status:400});
+  const group=await read('communications.list',{channel:'email',employeeId:'noor',threadId:internal.threadId});
+  assert.deepEqual(group.messages.map(m=>m.id),[internal.messageId]);
+  const ref={channel:'chat',threadId:dm.id,messageId:message.id};
+  assert.equal((await read('communications.read',ref)).message.text,'Invoice reference [private owner address]');
+  assert.equal((await read('communications.read',{channel:'email',threadId:received.threadId,messageId:received.messageId})).message.text,'Attachment reference saved.');
+  await assert.rejects(read('communications.read',{channel:'email',threadId:internal.threadId,messageId:received.messageId}),{status:404});
+  await assert.rejects(read('messages.post',{conversationId:dm.id,text:'Intrusion',requestId:'no-post'}),{status:404});
+  await assert.rejects(read('mail.reply',{threadId:received.threadId,messageId:received.messageId,text:'Reply as CEO',requestId:'no-mail'}),{status:404});
+  await assert.rejects(read('mail.send',{employeeId:'kai',to:'recipient@example.com',text:'Forged',subject:'Forged',requestId:'forge'}),{status:403});
+  assert.equal((await read('worker.pulse',{workerId:'lea-test'})).inbox,undefined);
+  assert.equal((await read('conversations.list',{})).conversations.length,0);
+  const audit=(await records.list('company-events',{limit:100})).items.filter(e=>e.kind==='communications.read');
+  assert.ok(audit.length>=6 && audit.every(e=>e.actor==='lea'));
+  assert.doesNotMatch(JSON.stringify(audit),/Invoice|Attachment|reader@example|owner-b{52}/i);
+  appoint();
+  await assert.rejects(read('communications.read',ref),{status:404});
+  await assert.rejects(read('communications.read',{channel:'email',threadId:received.threadId,messageId:received.messageId}),{status:404});
+  await assert.rejects(read('communications.list',{query:'invoice',after:first.next}),{status:400});
+});
+
+test('an employee’s own pulse can discover correspondence and read the complete immutable Unicode message in parts',async t=>{
+  const {execute}=fixture(t);
+  const {conversation}=await execute('kai','conversations.dm',{peerId:'noor'});
+  const body='Release '+'🔵'.repeat(1650);
+  const {message}=await execute('kai','messages.post',{conversationId:conversation.id,text:body,requestId:'unicode'});
+  let reconstructed='';
+  const command=(op,input)=>execute('lea',op,input);
+  const result=await runCompanyPulse({actor:{id:'lea'},workerId:'observer',execute:command,mode:'local',decide:async ctx=>{
+    assert.equal(ctx.kind,'pulse');
+    if (!ctx.steps.length) return {op:'communications.list',input:{query:'release',channel:'chat'}};
+    if (ctx.steps.length===1) {
+      const [row]=ctx.steps[0].result.messages;
+      assert.equal(row.messageId,message.id);
+      assert.equal(row.threadId,conversation.id);
+      assert.ok(row.excerpt.length<body.length);
+      return {op:'communications.read',input:{channel:row.channel,threadId:row.threadId,messageId:row.messageId}};
+    }
+    const {message:chunk,next}=ctx.steps.at(-1).result;
+    reconstructed+=chunk.text;
+    if (next) return {op:'communications.read',input:next};
+    return {op:'pass',input:{}};
+  }});
+  assert.equal(result,'worked');
+  assert.equal(reconstructed,body);
 });

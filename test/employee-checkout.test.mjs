@@ -222,9 +222,10 @@ test('an employee builds and tests locally before a push, then resumes its check
       super(options);
     }
   }
+  const lifecycle=[];
   async function run(kind, agent = context().agent) {
     try {
-      await companySdkDecision({...context(kind),agent},AbortSignal.timeout(25_000),{CodexImplementation:FixtureBedrock});
+      await companySdkDecision({...context(kind),agent},AbortSignal.timeout(25_000),{CodexImplementation:FixtureBedrock,onNativeActivity:event=>lifecycle.push(event)});
     } catch (error) { throw failure ?? error; }
   }
   await run('pulse');
@@ -253,4 +254,8 @@ test('an employee builds and tests locally before a push, then resumes its check
     ' && node test.cjs && touch ../recovered-tested'];
   await run('pulse');
   assert.equal(await readFile(path.join(dir,'ada','recovered-tested'),'utf8'),'');
+  assert.ok(lifecycle.some(event=>event.kind==='native.shell' && event.status==='succeeded'));
+  assert.ok(lifecycle.some(event=>event.kind==='native.shell' && event.status==='failed'));
+  assert.ok(lifecycle.some(start=>start.status==='started' && lifecycle.some(end=>end.itemId===start.itemId && end.status==='succeeded')));
+  assert.doesNotMatch(JSON.stringify(lifecycle),/app.cjs|synthetic-writer-token|printf/);
 });

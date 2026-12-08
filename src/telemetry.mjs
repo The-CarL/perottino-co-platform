@@ -37,10 +37,10 @@ const commandNames = new Set([
   'inbox.claim', 'inbox.complete', 'inbox.release', 'goal.list', 'goal.get', 'goal.create', 'goal.close',
   'task.list', 'task.get', 'task.create', 'task.claim', 'task.progress', 'task.submit', 'task.review',
   'task.block', 'task.wait', 'task.resume', 'journal.get', 'journal.stage', 'journal.confirm', 'journal.fail',
-  'admin.communications', 'admin.conversations', 'admin.messages', 'admin.events', 'admin.goals', 'admin.tasks',
+  'activity.timeline','activity.record','ask.manager','dm.send','group.create','group.send','reply','pass','browse','search','journal.inspect','communications.list', 'communications.read', 'admin.communications', 'admin.conversations', 'admin.messages', 'admin.events', 'admin.goals', 'admin.tasks',
   'directory.list', 'directory.get', 'directory.team', 'employee.hire', 'employee.pause', 'employee.resume', 'employee.fire',
   'files.list','files.read','files.write','files.versions','files.part','files.commit','soul.get',
-  'settings.effective','settings.get','settings.history','settings.update','settings.restore',
+  'settings.preferences','settings.prefer','settings.summary','settings.applied','settings.effective','settings.get','settings.history','settings.update','settings.restore',
   'knowledge.list','knowledge.save','knowledge.forget','browser.list','browser.view','browser.start','browser.stop',
   'browser.takeover','browser.release','browser.profile.grant','browser.profile.revoke','browser.navigate','browser.input',
   'browser.document','browser.read','browser.frame','browser.screenshot','browser.download','governance.get','policy.get','policy.set',
@@ -56,6 +56,7 @@ const commandNames = new Set([
 const idKeys = new Set(['work_id', 'agent_id', 'agentId', 'goalId', 'taskId', 'conversationId', 'messageId', 'commandId', 'workId']);
 const domainIds = {commitSha:/^[a-f0-9]{40}$/,mergeSha:/^[a-f0-9]{40}$/,threadId:/^[a-f0-9]{64}$/,reviewId:/^r-[a-f0-9]{32}$/,ecsTaskId:/^[a-f0-9]{32}$/,projectId:/^p-[a-f0-9]{32}$/,jobId:/^j-[a-f0-9]{32}$/,buildId:/^b-[a-f0-9]{32}$/,
   resourceId:/^i-[a-f0-9]{32}$/,browserSessionId:/^bs-[a-f0-9]{32}$/,browserProfileId:/^bp-[a-f0-9]{32}$/};
+export const knownActivityAction = action => commandNames.has(action);
 const enumKeys = new Set(['work_kind', 'workKind', 'action', 'reason', 'outcome', 'status']);
 const counts = new Set(['prNumber','testsPassed','shellCommands','failedShellCommands','fileEdits','ignoredCount','attempt', 'generation', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'reasoningOutputTokens']);
 const identifier = /^(?:ceo|owner|[0-9a-f]{24,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[acdegmtw]-[0-9a-f]{16,64})$/;

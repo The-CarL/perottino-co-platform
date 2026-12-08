@@ -11,6 +11,9 @@ const capability = 'b'.repeat(64);
 const password = 'synthetic-company-image-verifier';
 const answer = 'Packaged broker verified this employee reply.';
 const focus = 'Verify my next independent pulse.';
+const instruction = 'Ask the founder to choose a delivery audience if it is unclear.';
+const question = 'Should this package go to the internal group or the public site?';
+const direction = 'Use the internal group.';
 
 async function eventually(check, timeoutMs = 65_000) {
   const end = Date.now() + timeoutMs;
@@ -60,7 +63,7 @@ async function broker() {
   function traceResult() {
     const work = segments.find(s => s.annotations.operation === 'work.process' && s.metadata.perottino.work_kind === 'message');
     const [link] = work?.metadata.perottino.links ?? [];
-    return { count:segments.length,
+    return { unexpectedIdle:segments.filter(s=>s.metadata.perottino.command!=='settings.applied').length,
       producer: Boolean(link && segments.some(s => s.name === 'factory' && s.id === link.span_id && s.trace_id === link.trace_id)),
       consumer: Boolean(work && segments.some(s => s.name === 'factory' && s.trace_id === work.trace_id && s.parent_id)),
       timer: segments.some(s => s.annotations.operation === 'work.process' && s.metadata.perottino.work_kind === 'pulse'),
@@ -123,17 +126,24 @@ async function apply(phase) {
     // carry the agenda, completed source delivery and last decision between them.
     const {agenda} = await execute('agenda.get',{});
     const independent = phase === 'reminder';
-    assert.equal(agenda.revision,independent ? 2 : 1);
+    assert.equal(agenda.revision,{apply:1,reminder:2,continue:3}[phase]);
     const state = await runCompanyPulse({actor:{id:'ceo'},workerId:taskArn,execute,mode:'local',
       now:independent ? ()=>agenda.nextWakeAt+1 : Date.now,
       decide:async ctx => {
         assert.equal(ctx.agenda.focus,focus);
+        assert.ok(ctx.runtime.instructions.some(entry=>entry.text===instruction));
+        if (phase==='continue') {
+          assert.equal(ctx.kind,'message');
+          assert.equal(ctx.message.text,direction);
+          assert.equal(ctx.message.replyTo,ctx.agenda.waitingForDirection.messageId);
+          return {op:'agenda.save',input:{focus:'Internal delivery',goals:[],tasks:[],decision:'Accepted the audience decision.',
+            reason:'The founder answered my question.',evidence:[ctx.message.id]}};
+        }
         if (independent) {
           assert.equal(ctx.kind,'pulse');
           assert.equal(ctx.message,undefined);
           assert.ok(ctx.recentDecisions.some(entry=>entry.revision===2));
-          return {op:'agenda.save',input:{focus:'',goals:[],tasks:[],decision:'Verified my independent pulse.',
-            reason:'The agenda reminder came due.',evidence:['packaged-check']}};
+          return {op:'ask.manager',input:{question}};
         }
         assert.equal(ctx.kind,'message');
         assert.equal(ctx.message.text,'Reply to the packaged smoke.');
@@ -151,22 +161,40 @@ else if (phase === 'heartbeat') await eventually(async () => {
   const r = await fetch('http://127.0.0.1:8098/test-pulse');
   assert.ok((await r.json()).at);
   const counts = await (await fetch('http://127.0.0.1:8098/test-telemetry')).json();
-  assert.equal(counts.count,0,'An idle employee emitted traces while polling or heartbeating');
+  assert.equal(counts.unexpectedIdle,0,'An idle employee emitted traces beyond first-time configuration adoption');
 });
-else if (phase === 'apply' || phase === 'reminder') await apply(phase);
+else if (['apply','reminder','continue'].includes(phase)) await apply(phase);
 else {
   assert.equal(process.env.PEROTTINO_STATE_TABLE,undefined);
   const {conversation} = await eventually(() => api('conversations.dm',{peerId:'ceo'}));
-  if (phase === 'enqueue') await api('messages.post',{conversationId:conversation.id,text:'Reply to the packaged smoke.',requestId:'packaged-company-owner'});
+  if (phase === 'enqueue') {
+    await api('settings.update',{scope:'company',requestId:'owner-instructions',settings:{instructions:instruction}});
+    await api('messages.post',{conversationId:conversation.id,text:'Reply to the packaged smoke.',requestId:'packaged-company-owner'});
+  } else if (phase==='answer') {
+    const {agenda}=await api('agenda.get',{employeeId:'ceo'});
+    assert.equal(agenda.waitingForDirection.managerId,'owner');
+    assert.equal(agenda.waitingForDirection.conversationId,conversation.id);
+    const {messages}=await api('communications.list',{channel:'chat',threadId:conversation.id,query:question});
+    assert.equal(messages.length,1);
+    assert.equal(messages[0].text,question);
+    await api('messages.post',{conversationId:conversation.id,replyTo:agenda.waitingForDirection.messageId,
+      text:direction,requestId:'owner-direction'});
+  }
   else if (phase === 'verify') {
     const {messages} = await api('messages.list',{conversationId:conversation.id});
     assert.ok(messages.some(m=>m.senderId==='ceo' && m.text===answer));
     const {agenda} = await api('agenda.get',{employeeId:'ceo'});
-    assert.equal(agenda.revision,3);
+    assert.equal(agenda.revision,4);
+    assert.equal(agenda.waitingForDirection??null,null);
+    const {summary:{desiredVersion,appliedVersion,appliedAt}}=await api('settings.summary',{employeeId:'ceo'});
+    assert.ok(appliedAt);
+    assert.equal(appliedVersion,desiredVersion);
+    const {events}=await api('activity.timeline',{employeeId:'ceo',kind:'turn.started',limit:20});
+    assert.ok(events.some(event=>event.turnId),'Employee turn must be visible on the deployed owner API');
     assert.deepEqual(agenda.tasks,[]);
     const {entries} = await api('agenda.history',{employeeId:'ceo'});
-    assert.equal(entries[0].decision,'Verified my independent pulse.');
-    assert.deepEqual(entries[0].evidence,['packaged-check']);
+    assert.equal(entries[0].decision,'Accepted the audience decision.');
+    assert.ok(entries[0].evidence.includes(messages.find(m=>m.text===direction).id));
     const stats = await (await fetch('http://127.0.0.1:8098/test-telemetry')).json();
     assert.equal(stats.privateText,false,'Private input escaped into a trace');
     assert.ok(stats.producer,'Worker span must link to the broker that persisted its message');

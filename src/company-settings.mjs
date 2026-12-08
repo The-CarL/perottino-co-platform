@@ -1,70 +1,160 @@
 import { createHash } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
-import { fileRequest } from './company-files.mjs';
+import { requestId as checkRequest } from './request-id.mjs';
+
 const fail=(status,msg)=>{throw Object.assign(new Error(msg),{status});};
-const plain=v=>v && typeof v==='object' && !Array.isArray(v) && Object.getPrototypeOf(v)===Object.prototype;
-const fingerprint=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
-export function createSettings({records,employee,modelIds}) {
+const plain=value=>value && typeof value==='object' && Object.getPrototypeOf(value)===Object.prototype;
+const fingerprint=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const efforts=['low','medium','high'];
+const ranges={pulseSeconds:[5,3600],initiativeSeconds:[30,86400],maxSteps:[1,6]};
+const preferenceKeys=['modelId','reasoningEffort',...Object.keys(ranges)];
+const text=value=>typeof value==='string' && value.isWellFormed() && value.trim().length>0 && value.length<=4000;
+const between=(value,min,max)=>Number.isInteger(value) && value>=min && value<=max;
+const historyKey=revision=>String(1e12-revision);
+
+function permits(limits,key,value) {
+  const rule=Object.hasOwn(limits,key) ? limits[key] : null;
+  return Array.isArray(rule) ? rule.includes(value) : Boolean(rule && between(value,rule.min,rule.max));
+}
+function sameBinding(previous,person) {
+  return Boolean(previous && person && previous.generation===(person.generation ?? null) && previous.taskArn===(person.taskArn ?? null));
+}
+
+export function createSettings({records,employee,modelIds,now=Date.now}) {
   if(!modelIds?.length) throw new Error('Missing Bedrock model configuration');
   const defaults={modelId:modelIds[0],reasoningEffort:'medium',pulseSeconds:30,initiativeSeconds:900,maxSteps:6,networkAccess:true,mandate:'Await the owner’s instructions.'};
-  const valid={networkAccess:v=>typeof v==='boolean',modelId:v=>modelIds.includes(v),reasoningEffort:v=>['low','medium','high'].includes(v),
-    initiativeSeconds:v=>Number.isInteger(v)&&v>=30&&v<=86400,
-    pulseSeconds:v=>Number.isInteger(v)&&v>=5&&v<=3600,maxSteps:v=>Number.isInteger(v)&&v>=1&&v<=6,
-    mandate:v=>typeof v==='string' && v.trim().length>0 && v.length<=4000};
-  async function key(scope,target) {
+  const valid={networkAccess:v=>typeof v==='boolean',modelId:v=>modelIds.includes(v),reasoningEffort:v=>efforts.includes(v),
+    ...Object.fromEntries(Object.entries(ranges).map(([k,[min,max]])=>[k,v=>between(v,min,max)])),
+    mandate:text,instructions:text};
+  function validateLimits(value) {
+    return plain(value) && Object.entries(value).every(([k,rule])=>{
+      if (!preferenceKeys.includes(k)) return false;
+      if (Object.hasOwn(ranges,k)) return plain(rule) && Object.keys(rule).length===2 &&
+        valid[k](rule.min) && valid[k](rule.max) && rule.min<=rule.max;
+      return Array.isArray(rule) && rule.length>0 && rule.length<=new Set(rule).size && rule.every(valid[k]);
+    });
+  }
+  function limitsFor(company) {
+    const limits={...company?.settings.preferenceLimits};
+    // A deployment may retire a model that was previously selectable.
+    if (limits.modelId) limits.modelId=limits.modelId.filter(model=>modelIds.includes(model));
+    return limits;
+  }
+  async function scopeKey(scope,target) {
     if(scope==='company' && !target) return 'company';
     if(!['role','employee'].includes(scope) || typeof target!=='string' || !target.trim() || target.length>120) fail(400,'Invalid settings scope.');
     if(scope==='employee' && !await employee(target)) fail(404,'Employee not found.');
     return scope+'#'+(scope==='role'?target.trim().toLowerCase():target);
   }
-  async function effective(actor,input) {
+  async function resolve(actor,input,summary=false) {
     const id=input.employeeId ?? actor;
-    if(actor!=='owner' && id!==actor) fail(403,'Cannot inspect another employee’s configuration.');
+    if(actor!=='owner' && id!==actor && !summary) fail(403,'Cannot inspect another employee’s configuration.');
+    if(typeof id!=='string' || !/^[\w-]{1,128}$/.test(id) || (id==='owner' && (summary || actor!=='owner'))) fail(400,'Invalid employee.');
     const person=id==='owner'?null:await employee(id);
     if(id!=='owner'&&!person) fail(404,'Employee not found.');
     const scopes=['company',...(person?['role#'+person.role.trim().toLowerCase(),'employee#'+person.id]:[])];
-    const rows=await Promise.all(scopes.map(s=>records.get('settings',s)));
+    const [rows,preferences,adoption]=await Promise.all([
+      Promise.all(scopes.map(scope=>records.get('settings',scope))),
+      person && records.get('settings','preferences#'+id),person && records.get('settings-applied',id),
+    ]);
     const settings={...defaults};
     const origins=Object.fromEntries(Object.keys(defaults).map(k=>[k,'default']));
-    rows.forEach((r,i)=>{for(const [k,v] of Object.entries(r?.settings ?? {})){settings[k]=v;origins[k]=scopes[i];}});
-    return {settings,origins,version:fingerprint([settings,scopes.map((s,i)=>[s,rows[i]?.revision ?? 0])])};
+    const instructions=[];
+    for(const [i,row] of rows.entries()) {
+      for(const [key,value] of Object.entries(row?.settings ?? {})) {
+        if(key==='instructions') instructions.push({scope:scopes[i],text:value});
+        else if(Object.hasOwn(valid,key) && valid[key](value)) {settings[key]=value;origins[key]=scopes[i];}
+      }
+    }
+    const limits=limitsFor(rows[0]);
+    for (const [key,value] of Object.entries(preferences?.settings ?? {})) {
+      // An owner-pinned employee override and a tightened company policy take effect immediately.
+      if (preferenceKeys.includes(key) && valid[key](value) && permits(limits,key,value) && origins[key]!==scopes[2]) {settings[key]=value;origins[key]='preferences#'+id;}
+    }
+    const version=fingerprint([settings,instructions,scopes.map((s,i)=>[s,rows[i]?.revision ?? 0]),preferences?.revision ?? 0]);
+    const bound=sameBinding(adoption,person);
+    const desiredAt=[...rows,preferences].map(row=>row?.at).filter(Boolean).sort().at(-1) ?? null;
+    const result={settings,origins,instructions,version,desiredVersion:version,desiredAt,appliedVersion:bound?adoption.appliedVersion:null,
+      appliedAt:bound?adoption.appliedAt:null,preferenceLimits:limits};
+    return {person,result,adoption};
+  }
+  async function effective(actor,input) {return (await resolve(actor,input)).result;}
+  async function applied(actor,input) {
+    if(actor==='owner' || input.employeeId!==undefined) fail(403,'Only the current employee can acknowledge adoption.');
+    if(typeof input.version!=='string' || !/^[a-f0-9]{64}$/.test(input.version)) fail(400,'Invalid configuration version.');
+    for(let attempt=0;attempt<3;attempt++) {
+      const {person,result,adoption}=await resolve(actor,{});
+      if(result.desiredVersion!==input.version) return {recorded:false};
+      if(result.appliedVersion===input.version) return {recorded:true,appliedAt:result.appliedAt};
+      const appliedAt=new Date(now()).toISOString();
+      const value={appliedVersion:input.version,appliedAt,generation:person.generation ?? null,taskArn:person.taskArn ?? null};
+      const eventId=fingerprint([value.generation,value.taskArn,input.version,adoption?.version ?? 0]);
+      if(await records.transact([{pk:'settings-applied',sk:actor,expect:adoption?.version ?? null,value},
+        ...eventRows('settings.applied',{actor,employeeId:actor},eventId)])) return {recorded:true,appliedAt};
+    }
+    fail(409,'Configuration adoption changed concurrently.');
   }
   async function execute(actor,op,input) {
     if(op==='settings.effective') return effective(actor,input);
-    if(actor!=='owner') fail(403,'Owner access required.');
-    const sk=await key(input.scope ?? 'company',input.target);
+    if(op==='settings.summary') {
+      const {person,result}=await resolve(actor,input,true);
+      const {desiredVersion,desiredAt,appliedVersion,appliedAt}=result;
+      const visible=Object.fromEntries([...preferenceKeys,'networkAccess'].map(k=>[k,result.settings[k]]));
+      return {summary:{employeeId:person.id,...visible,desiredVersion,desiredAt,appliedVersion,appliedAt}};
+    }
+    if(op==='settings.applied') return applied(actor,input);
+    const personal=op==='settings.prefer' || op==='settings.preferences';
+    let sk,limits;
+    if(personal) {
+      const id=input.employeeId ?? actor;
+      if(id==='owner' || (actor!=='owner' && id!==actor) || (op==='settings.prefer' && actor==='owner') ||
+        input.scope!==undefined || input.target!==undefined) fail(403,'Preferences belong to the employee.');
+      if(typeof id!=='string' || !/^[\w-]{1,128}$/.test(id) || !await employee(id)) fail(404,'Employee not found.');
+      sk='preferences#'+id;
+      limits=limitsFor(await records.get('settings','company'));
+    } else {
+      if(actor!=='owner') fail(403,'Owner access required.');
+      sk=await scopeKey(input.scope ?? 'company',input.target);
+    }
     const pk='settings-history#'+sk;
     const current=await records.get('settings',sk);
+    if(op==='settings.preferences') return {preferences:current?.settings ?? {},version:current?.revision ?? 0,limits};
     if(op==='settings.get') return {settings:current?.settings ?? {},version:current?.revision ?? 0,modelIds};
     if(op==='settings.history') {
       const page=await records.list(pk,{limit:40,...(input.after&&{after:input.after})});
       return {revisions:page.items.map(r=>({version:r.revision,settings:r.settings,at:r.at})),...(page.next&&{next:page.next})};
     }
-    if(!['settings.update','settings.restore'].includes(op)) fail(404,'Unknown settings operation.');
-    const requestId=fileRequest(input.requestId), request='settings-request';
-    const signature=fingerprint([sk,op,input.settings ?? null,input.revision ?? null,input.expectedVersion ?? null]);
+    if(!['settings.update','settings.restore','settings.prefer'].includes(op)) fail(404,'Unknown settings operation.');
+    const requestId=checkRequest(input.requestId), request=personal?'settings-request#'+actor:'settings-request';
+    const patch=personal?input.preferences:input.settings;
+    const signature=fingerprint([sk,op,patch ?? null,input.revision ?? null,input.expectedVersion ?? null]);
     const replay=async()=>{const row=await records.get(request,requestId);if(row && row.signature!==signature) fail(409,'Settings requestId already used.');return row?.result;};
     const done=await replay();if(done)return done;
+    if(personal && (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion<0)) fail(400,'Supply the current preferences version.');
     if(input.expectedVersion!==undefined && input.expectedVersion!==(current?.revision ?? 0)) fail(409,'Configuration was changed by another publisher.');
     let settings;
     if(op==='settings.restore') {
       if(!Number.isSafeInteger(input.revision)||input.revision<1) fail(400,'Invalid revision.');
-      const historical=await records.get(pk,String(1e12-input.revision));
+      const historical=await records.get(pk,historyKey(input.revision));
       if(!historical) fail(404,'Revision not found.');
       settings=historical.settings;
     } else {
-      if(!plain(input.settings)) fail(400,'Invalid settings.');
+      if(!plain(patch) || !Object.keys(patch).length) fail(400,'Invalid settings.');
       settings={...current?.settings};
-      for(const [k,v] of Object.entries(input.settings)) {
-        if(!Object.hasOwn(valid,k) || v!==null && !valid[k](v)) fail(400,'Unsupported configuration value.');
+      for(const [k,v] of Object.entries(patch)) {
+        if(personal) {
+          if (!preferenceKeys.includes(k) || (v!==null && (!valid[k](v) || !permits(limits,k,v)))) fail(403,'Preference is outside the owner’s permitted limits.');
+        } else if(k==='preferenceLimits') {
+          if (sk!=='company' || (v!==null && !validateLimits(v))) fail(400,'Invalid company preference limits.');
+        } else if(!Object.hasOwn(valid,k) || (v!==null && !valid[k](v))) fail(400,'Unsupported configuration value.');
         if(v===null) delete settings[k]; else settings[k]=v;
       }
     }
-    const revision=(current?.revision ?? 0)+1, value={settings,revision,at:new Date().toISOString()};
-    const result={settings,version:revision};
+    const revision=(current?.revision ?? 0)+1, value={settings,revision,at:new Date(now()).toISOString()};
+    const result=personal?{preferences:settings,version:revision}:{settings,version:revision};
     if(await records.transact([{pk:'settings',sk,expect:current?.version ?? null,value},
-      {pk,sk:String(1e12-revision),expect:null,value},{pk:request,sk:requestId,expect:null,value:{signature,result}},
-      ...eventRows('settings.published',{actor},requestId)])) return result;
+      {pk,sk:historyKey(revision),expect:null,value},{pk:request,sk:requestId,expect:null,value:{signature,result}},
+      ...eventRows(personal?'settings.preference_saved':'settings.published',{actor},requestId)])) return result;
     return (await replay()) ?? fail(409,'Retry after refreshing the settings.');
   }
   return {execute,effective};

@@ -39,13 +39,30 @@ function communicationCard(message, people) {
 async function communicationsPage(token) {
   const selected = routeOption('channel');
   const channel = ['chat','email'].includes(selected) ? selected : '';
+  const query = routeOption('query') || '', employeeId = routeOption('employeeId') || '', threadId = routeOption('threadId') || '';
+  const filters = Object.fromEntries(Object.entries({query,employeeId,threadId}).filter(([,value])=>value));
+  const search = textControl('query', query, {type:'search',required:false,max:200});
+  const member = optionSelect('employeeId', [['','All employees'], ...roster.map(a=>[a.id,a.name+' · '+a.role])], employeeId, false);
+  const find = el('form', {class:'portal-filters','aria-label':'Search correspondence'},
+    field('Search messages',search),field('Participant',member),el('button',{type:'submit'},'Search'),
+    Object.keys(filters).length ? el('a',{href:channel ? routeTo('chat',{channel}) : '#chat'},'Clear filters') : null);
+  find.addEventListener('submit',e=>{
+    e.preventDefault();
+    const params = Object.fromEntries(Object.entries({channel,query:search.value.trim(),employeeId:member.value,threadId}).filter(([,v])=>v));
+    location.hash = routeTo('chat',params);
+  });
   const channels = el('nav', {class:'feed-channels', 'aria-label':'Message channels'},
-    [['','All messages'],['chat','Chat'],['email','Email']].map(([key,name]) =>
-      el('a', {href:key ? routeTo('chat', {channel:key}) : '#chat', 'aria-current':key === channel ? 'page' : null}, name)));
-  await communicationFeed(token, channel, channels);
+    [['','All messages'],['chat','Chat'],['email','Email']].map(([key,name]) => {
+      const params = {...filters};
+      if (key) params.channel=key;
+      if (key!==channel) delete params.threadId;
+      return el('a', {href:Object.keys(params).length ? routeTo('chat',params) : '#chat', 'aria-current':key === channel ? 'page' : null}, name);
+    }));
+  await communicationFeed(token, channel, el('div',{},channels,find,
+    threadId ? el('p',{class:'sub'},'Showing one conversation. ',el('a',{href:routeTo('chat',{...(channel && {channel})})},'See all correspondence')) : null),filters);
 }
 
-async function communicationFeed(token, channel, toolbar) {
+async function communicationFeed(token, channel, toolbar, filters = {}) {
   const list = el('div', {class:'feed-transcript', 'aria-label':'Company messages'});
   const exchanges = el('ol', {class:'feed-exchanges'});
   const scope = el('p', {class:'feed-count'});
@@ -86,7 +103,7 @@ async function communicationFeed(token, channel, toolbar) {
     more.disabled = true;
     try {
       for (let i = 0; i < 4; i++) {
-        const result = await api('admin.communications', {limit:24, ...(channel && {channel}), ...(after && {after})});
+        const result = await api('admin.communications', {limit:24, ...filters, ...(channel && {channel}), ...(after && {after})});
         if (token !== revision) return;
         result.messages.forEach(append);
         after = result.next;
@@ -94,7 +111,7 @@ async function communicationFeed(token, channel, toolbar) {
       }
       emptyState.hidden = !!seen.size;
       emptyState.textContent = after ? 'No messages in this part of the timeline.' :
-        channel === 'email' ? 'No email yet in this company run.' : channel === 'chat' ? 'No chats yet in this company run.' : 'No messages yet in this company run.';
+        Object.keys(filters).length ? 'No messages match these filters.' : channel === 'email' ? 'No email yet in this company run.' : channel === 'chat' ? 'No chats yet in this company run.' : 'No messages yet in this company run.';
       more.hidden = !after;
       summarize();
     } finally {

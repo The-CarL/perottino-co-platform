@@ -129,13 +129,14 @@ try {
   ],'An idle employee emits its lifecycle records without polling, model, or metric events');
   stop(idleEmployee);
   companyRun(web,'enqueue');
-  for (const phase of ['apply','reminder']) {
+  for (const phase of ['apply','reminder','continue']) {
+    if (phase==='continue') companyRun(web,'answer');
     docker(['run','--rm','--pull=never',...employeeEnv,'--entrypoint','node',worker,'--input-type=module','-e',companyProbe,phase]);
   }
   companyRun(web,'verify');
   stop(web);
   stop(broker);
-  console.log('Packaged owner API, heartbeat, message delivery, recovered employee agenda, independent reminder and trace links passed.');
+  console.log('Packaged owner API, employee reminder, direction request and reply, settings adoption, activity timeline and trace links passed.');
   console.log('Packaged API, two successive messages served by one resident, source memory, goal checkpoints, pause, factory handlers, threaded mail ingress/outbox, scoped Git handler, and generated-site tests passed.');
 } finally {
   for (const name of [...tasks].reverse()) stop(name);

@@ -168,14 +168,14 @@ export async function runCompanySmoke() {
     // Change pages while the previous request is still in flight.
     let releaseActivity;
     const activityGate = new Promise((resolve) => { releaseActivity = resolve; });
-    await page.route('**/api/company/activity.list', async (route) => {
+    await page.route('**/api/company/activity.timeline', async (route) => {
       await activityGate;
       await route.continue();
     }, { times: 1 });
     await page.locator('#nav-activity').click();
     await page.getByRole('heading', { name: 'Company events', exact: true }).waitFor();
     await nav(page, 'files');
-    const activityFinished = page.waitForResponse((response) => response.url().endsWith('/api/company/activity.list'));
+    const activityFinished = page.waitForResponse((response) => response.url().endsWith('/api/company/activity.timeline'));
     releaseActivity();
     await activityFinished;
     await page.waitForLoadState('networkidle');

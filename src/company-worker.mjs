@@ -1,3 +1,4 @@
+import { withEmployeeTurn } from './company-events.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { checkCompanyDecision, companySdkDecision, localCompanyDecision } from './company-decisions.mjs';
@@ -11,11 +12,13 @@ const heartbeatMs = 120_000;
 const pick = (row,keys) => Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key,row[key]]));
 const employee = row => ({...pick(row,['id','handle','name','role','managerId','canHire']),isCeo:isChiefExecutive(row)});
 const message = row => pick(row,['id','senderId','text','seq','replyTo']);
-const terminal = ['agenda.save','reply','pass'];
+const terminal = ['agenda.save','ask.manager','reply','pass'];
+const managerCheckMs = 120_000;
 
 function permitted(ctx) {
   if (ctx.kind === 'mail' && ctx.externalMail && !ctx.trustedOwner) return ctx.message.canReply ? ['reply','pass'] : ['pass'];
   let ops = ['agenda.save','pass','dm.send','conversations.list','group.create','group.send','browse',...capabilitiesFor(ctx)];
+  if (ctx.agent.managerId || ctx.agent.isCeo) ops.push('ask.manager');
   if (ctx.kind === 'message') ops.push('reply','memory.save','memory.list');
   if (ctx.kind === 'mail' && ctx.message.canReply) ops.push('reply');
   if (ctx.agent.canHire) ops.push('employee.hire','employee.fire');
@@ -74,9 +77,9 @@ async function release(unit,execute) {
 }
 
 function wakeTime(unit,requested,time) {
-  const {pulseSeconds=30,initiativeSeconds=900} = unit.runtime.settings;
-  const soon = time + pulseSeconds * 1000;
-  if (requested !== undefined) return Math.max(soon,requested);
+  const {initiativeSeconds=900} = unit.runtime.settings;
+  // An employee reminder can be earlier than the next regular inbox poll.
+  if (requested !== undefined) return Math.max(time+5_000,requested);
   if (unit.kind !== 'pulse' && unit.agenda.nextWakeAt != null) return Math.max(time,unit.agenda.nextWakeAt);
   return time + initiativeSeconds * 1000;
 }
@@ -86,14 +89,36 @@ async function checkpoint(unit,execute,id,decision,extra={}) {
   const state = op === 'agenda.save' ? input : unit.agenda;
   const delivery = sourceDelivery(unit);
   const reply = op === 'reply' ? input.text : op === 'agenda.save' ? input.reply : undefined;
+  const wait=unit.agenda.waitingForDirection;
+  const addressedReply=wait && unit.kind==='message' && unit.message.senderId===wait.managerId &&
+    unit.conversation.id===wait.conversationId && unit.message.replyTo===wait.messageId;
+  const trusted=unit.kind!=='mail' || unit.mail.trustedOwner===true || unit.mail.external===false;
+  const resolved=wait && trusted && (input.directionResolved ?? addressedReply);
   if (reply && (!delivery || (unit.kind === 'mail' && !unit.mail.canReply))) throw Object.assign(new Error('No reply route on this pulse.'),{status:400});
   const note = op === 'reply' ? 'Replied to the incoming message.' : delivery ? 'Read the incoming message.' : 'Checked the personal agenda.';
   const reason = op === 'reply' ? 'The message called for a response.' : 'No further action selected this turn.';
   const {agenda} = await execute('agenda.save',{requestId:id,expectedRevision:unit.agenda.revision,
     focus:state.focus,goals:state.goals,tasks:state.tasks,nextWakeAt,decision:input.decision ?? note,
-    reason:input.reason ?? reason,...(input.evidence && {evidence:input.evidence}),...extra,
+    reason:input.reason ?? reason,...(resolved && {waitingForDirection:null}),...(input.evidence && {evidence:input.evidence}),...extra,
     ...(delivery && {delivery:{...delivery,...(reply && {reply})}})});
   return {revision:agenda.revision,nextWakeAt:agenda.nextWakeAt,finished:true};
+}
+
+// Both the manager DM and checkpoint use the staged decision's stable identity.
+async function askManager(unit,execute,id,decision) {
+  const managerId=decision.managerId;
+  let wait=unit.agenda.waitingForDirection;
+  const alreadyAsked=wait?.managerId===managerId;
+  if (!alreadyAsked) {
+    const {conversation}=await execute('conversations.dm',{peerId:managerId});
+    const {message}=await execute('messages.post',{conversationId:conversation.id,text:decision.input.question,
+      requestId:digest(id,'direction'),responders:managerId==='owner' ? [] : [managerId]});
+    wait={managerId,conversationId:conversation.id,messageId:message.id,askedAt:Date.parse(message.createdAt)};
+  }
+  return checkpoint(unit,execute,id,decision,{waitingForDirection:wait,
+    decision:alreadyAsked ? 'Continued waiting for direction.' : 'Asked for direction.',
+    reason:alreadyAsked ? 'The original question is still open.' : 'I need guidance for my next step.',
+    evidence:[wait.conversationId,wait.messageId]});
 }
 
 async function applyTool(unit,ctx,execute,browse,signal,requestId,{op,input}) {
@@ -156,7 +181,7 @@ async function deferFailedTurn(unit,entry,execute,id) {
   if (tasks.length<80 && !tasks.includes(check) &&
     Buffer.byteLength(JSON.stringify([unit.agenda.focus,unit.agenda.goals,tasks,check]))<23_500) tasks.push(check);
   const wakeAt = entry.retryAt+(unit.runtime.settings.initiativeSeconds ?? 900)*1000;
-  const decision = {op:'pass',input:{},nextWakeAt:wakeAt};
+  const decision = {op:'pass',input:{directionResolved:false},nextWakeAt:wakeAt};
   const saved=await checkpoint(unit,execute,digest(id,'defer'),decision,{
     tasks,decision:'Deferred '+source+' after repeated failures.',reason:unfinished+' '+check,
     evidence:['turnId='+id,...entry.steps.map((s,i)=>(i+1)+' '+s.decision.op+': '+
@@ -176,6 +201,9 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
   const execute=(op,input)=>{signal.throwIfAborted();return command(op,input,signal);};
   const {agenda,runtimeSettings,...inboxes}=await execute('worker.pulse',{workerId,leaseMs});
   onSettings(runtimeSettings);
+  if (runtimeSettings.desiredVersion && runtimeSettings.desiredVersion !== runtimeSettings.appliedVersion) {
+    await execute('settings.applied',{version:runtimeSettings.desiredVersion});
+  }
   if (inboxes.waitingForDelivery) return 'idle';
   const unit={...inputFor(inboxes),agenda,runtime:runtimeSettings};
   if (unit.kind === 'pulse' && !inboxes.resume && agenda.nextWakeAt > now()) {onWakeAt(agenda.nextWakeAt); return 'idle';}
@@ -208,7 +236,7 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
       } catch(error) {if(!signal.aborted) lifetime.abort(error);}
     })();
   }
-  return withSpan('work.process',{work_id:id,agent_id:actor.id,work_kind:unit.kind,ecsTaskId:workerId.split('/').at(-1)},async()=>{
+  return withEmployeeTurn(actor.id,id,()=>withSpan('work.process',{work_id:id,agent_id:actor.id,work_kind:unit.kind,ecsTaskId:workerId.split('/').at(-1)},async()=>{
     try {
       const ctx=await contextFor(actor,unit,execute,usableWorkspace);
       if (ctx.agenda) {
@@ -226,9 +254,15 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
           const allowed=remaining===1 && limit>1 ? ctx.allowed.filter(op=>terminal.includes(op)) : ctx.allowed;
           const steps=entry.steps.map(s=>({op:s.decision.op,input:s.decision.input,result:s.result}));
           const modelContext={...ctx,allowed,steps,remainingDecisions:remaining,now:now()};
-          const choice=checkCompanyDecision(await decide(modelContext,signal,{settings:pick(settings,['modelId','reasoningEffort'])}));
+          const choice=checkCompanyDecision(await decide(modelContext,signal,{settings:pick(settings,['modelId','reasoningEffort']),
+            onNativeActivity:event=>command('activity.record',{...event,turnId:id},AbortSignal.timeout(5000))}));
           if (!allowed.includes(choice.op) || (choice.op==='agenda.save' && choice.input.reply && !ctx.allowed.includes('reply'))) throw new Error('Model selected an unavailable operation.');
-          const decision={...choice,nextWakeAt:wakeTime(unit,choice.input.nextWakeAt,now()),continueAt:now()+settings.pulseSeconds*1000};
+          const chosenAt=now();
+          const guidance=choice.op==='ask.manager';
+          const nextWakeAt=guidance && choice.input.nextWakeAt===undefined ? chosenAt+managerCheckMs :
+            wakeTime(unit,choice.input.nextWakeAt,chosenAt);
+          const decision={...choice,nextWakeAt,continueAt:chosenAt+settings.pulseSeconds*1000,
+            ...(guidance && {managerId:ctx.agent.isCeo ? 'owner' : ctx.agent.managerId})};
           entry=(await execute('journal.stage',{id,index,decision})).entry;
           staged=entry.steps[index];
         }
@@ -238,6 +272,7 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
           const result=await withSpan('tool.execute',{command:decision.op,action:decision.op.split('.').at(-1)},async()=>{
             if (!ctx.allowed.includes(decision.op)) return {error:'This operation is no longer permitted for this employee.'};
             try {
+              if (decision.op==='ask.manager') return await askManager(unit,execute,requestId,decision);
               if (terminal.includes(decision.op)) return await checkpoint(unit,execute,requestId,decision);
               return await applyTool(unit,ctx,execute,browse,signal,requestId,decision);
             }
@@ -260,7 +295,7 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
       const evidence=entry.steps.map(({decision:{op},result})=>JSON.stringify({op,...pick(result,['id','messageId','conversationId','url','status','error']),
         ...(result.employee && {employeeId:result.employee.id}),...(result.file && {path:result.file.path,version:result.file.version}),
         ...(result.project && {projectId:result.project.id}),...(result.handoff && {branch:result.handoff.branch,sha:result.handoff.sha})}).slice(0,500));
-      const fallback={op:'pass',input:{},nextWakeAt:entry.steps.at(-1).decision.continueAt ?? now()+30_000};
+      const fallback={op:'pass',input:{directionResolved:false},nextWakeAt:entry.steps.at(-1).decision.continueAt ?? now()+30_000};
       const saved=await checkpoint(unit,execute,digest(id,'continue'),fallback,{decision:'Continue work from '+brief+'.',
         reason:'The configured decision allowance was used. Inspect the receipts before continuing.',evidence});
       onWakeAt(saved.nextWakeAt);
@@ -277,7 +312,7 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
       }
       throw error;
     }
-  },{links:unit.delivery?.traceparent ? [{traceparent:unit.delivery.traceparent}] : []}).finally(async()=>{
+  },{links:unit.delivery?.traceparent ? [{traceparent:unit.delivery.traceparent}] : []})).finally(async()=>{
     lifetime.abort();
     await heartbeat;
   });

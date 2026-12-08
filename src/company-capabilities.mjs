@@ -8,10 +8,13 @@ export const capabilityFields = {
   'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
   'cost.report':{start:'?string',end:'?string'},
   'task.resume':{taskId:'string',clarification:'?string'},
+  'communications.list':{channel:'?string',employeeId:'?string',query:'?string',threadId:'?string',after:'?string'},
+  'communications.read':{channel:'string',threadId:'string',messageId:'string',offset:'?integer'},
   'messages.receipts':{peerId:'?string',conversationId:'?string',messageId:'?string',expectedText:'?string',beforeSeq:'?integer'},
   'files.list':{prefix:'?string',after:'?string'}, 'files.read':{path:'string',version:'?integer',offset:'?integer'},
   'files.write':{path:'string',text:'string',expectedVersion:'?integer'}, 'files.versions':{path:'string'},
-  'soul.get':{}, 'settings.effective':{}, 'knowledge.list':{projectId:'?string'},
+  'soul.get':{}, 'settings.effective':{}, 'settings.summary':{employeeId:'string'}, 'settings.preferences':{},
+  'settings.prefer':{expectedVersion:'integer',field:'string',value:'?string'}, 'knowledge.list':{projectId:'?string'},
   'knowledge.save':{text:'string',projectId:'?string'}, 'knowledge.forget':{memoryId:'string'},
   'search':{query:'string'}, 'browser.list':{}, 'browser.start':{profileId:'?string',url:'?string'},
   'browser.navigate':{sessionId:'string',url:'string'},'browser.read':{sessionId:'string'},
@@ -30,10 +33,10 @@ export const capabilityFields = {
   'project.merge.confirm':{projectId:'string',taskId:'?string',commitSha:'string'},
   'project.handoff':{projectId:'string',branch:'?string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
 };
-const read = ['directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','knowledge.list','search',
+const read = ['communications.list','communications.read','directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','settings.summary','settings.preferences','knowledge.list','search',
   'governance.get','promotion.list','project.list','project.get','project.history','project.review.status'];
 const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.stop','browser.download','browser.screenshot'];
-const write = ['payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
+const write = ['settings.prefer','payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
 
 // The mail broker identifies the enrolled owner and verified company senders.
 // Unverified external mail can receive a reply but cannot confer employee tool access.
@@ -114,6 +117,12 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     const {entry}=await execute(op,input);
     return small({entry:{revision:entry.revision,at:entry.at,evidence:entry.evidence,decision:entry.decision,reason:entry.reason}},20_000);
   }
+  if (op === 'settings.prefer') {
+    const {field,expectedVersion}=input;
+    const numeric=['pulseSeconds','initiativeSeconds','maxSteps'].includes(field);
+    const value=input.value==null ? null : numeric && /^\d+$/.test(input.value) ? Number(input.value) : input.value;
+    return small(await call(op,{expectedVersion,preferences:{[field]:value}}));
+  }
   if (op === 'directory.team') {
     const {agents} = await execute('directory.list',{});
     const people = agents.filter(person => person.desiredState !== 'fired');
@@ -163,6 +172,22 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     }
     return small(await call(op,{...input,reviewTaskId:unit.task.id}));
   }
+  if (op === 'communications.list') {
+    const page=await execute(op,{...input,limit:6});
+    const messages=page.messages.map(({channel,id,conversationId,threadId,at,senderId,members,title,subject,from,to,text})=>({
+      channel,threadId:conversationId ?? threadId,messageId:id,at,senderId,members:members.slice(0,8),memberCount:members.length,
+      ...(title && {title}),...(subject && {subject}),...(from && {from,to}),excerpt:Array.from(text).slice(0,180).join(''),
+    }));
+    return {messages:messages.map(row=>small(row,2400)),...(page.next && {next:page.next})};
+  }
+  if (op === 'communications.read') {
+    const {offset=0,...selector}=input;
+    const {message}=await execute(op,selector);
+    const {text,...metadata}=message;
+    const chunk=textChunk(text,offset);
+    if (chunk.error) return chunk;
+    return {message:{...small(metadata),text:chunk.text},...(chunk.nextOffset && {next:{...selector,offset:chunk.nextOffset}})};
+  }
   if(op==='mail.get') {
     const result=await execute(op,input);
     return small({thread:result.thread,messages:result.messages?.map(({id,subject,text,from,createdAt})=>({id,subject,text,from,createdAt}))});
@@ -177,20 +202,25 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
       if (offset) return {error:'Byte offsets apply to text files.'};
       return {file:{...metadata, ...((file.encoding === 'base64' || file.contentBase64) && {encoding:'binary'})}};
     }
-    const bytes = Buffer.from(file.text);
-    if (offset > bytes.length || (bytes[offset] & 0xc0) === 0x80)
-      return {error:'The byte offset must be on a character boundary within this file version.'};
-    // Budget JSON-escaped content so even control characters fit the worker journal.
-    let end = offset, serializedBytes = 0;
-    for (const char of bytes.toString('utf8',offset)) {
-      serializedBytes += Buffer.byteLength(JSON.stringify(char)) - 2;
-      if (serializedBytes > 6000) break;
-      end += Buffer.byteLength(char);
-    }
-    return {file:{...metadata,text:bytes.toString('utf8',offset,end)},
-      ...(end < bytes.length && {next:{path:file.path,version:file.version,offset:end}})};
+    const chunk=textChunk(file.text,offset);
+    if (chunk.error) return chunk;
+    return {file:{...metadata,text:chunk.text},...(chunk.nextOffset && {next:{path:file.path,version:file.version,offset:chunk.nextOffset}})};
   }
   return small(await call(op,input));
+}
+
+// A message ID or a file version identifies immutable content for byte-offset continuation.
+function textChunk(text,offset) {
+  const bytes=Buffer.from(text);
+  if (!Number.isSafeInteger(offset) || offset<0 || offset>bytes.length || (bytes[offset] & 0xc0)===0x80)
+    return {error:'The byte offset must be on a character boundary within the selected content.'};
+  let end=offset, serializedBytes=0;
+  for (const char of bytes.toString('utf8',offset)) {
+    serializedBytes+=Buffer.byteLength(JSON.stringify(char))-2;
+    if (serializedBytes>6000) break;
+    end+=Buffer.byteLength(char);
+  }
+  return {text:bytes.toString('utf8',offset,end),...(end<bytes.length && {nextOffset:end})};
 }
 
 export function parseSearchResults(html) {

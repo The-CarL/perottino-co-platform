@@ -1080,3 +1080,8 @@ dialog::backdrop {
 .agenda-decisions h3 {
   margin: 5px 0;
 }
+
+.event-action { display:block; color:var(--soft); font-size:.9rem; }
+.preserve-lines { white-space:pre-wrap; overflow-wrap:anywhere; }
+.preference-range { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.6rem; }
+.preference-range .field { min-width:0; }

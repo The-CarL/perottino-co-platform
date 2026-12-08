@@ -201,14 +201,17 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       const conv = await conversation(actor, input.conversationId);
       const replyTo = input.replyTo === undefined ? undefined : reference(input.replyTo, 'm');
       const responders = input.responders === undefined
-        ? (conv.type === 'dm' && !replyTo ? conv.members.filter(id => id !== actor && id !== owner) : [])
+        ? (conv.type === 'dm' ? conv.members.filter(id => id !== actor && id !== owner) : [])
         : participants(input.responders, 'responders');
       if (responders.some(id => id === actor || id === owner || !conv.members.includes(id))) throw error(400, 'Invalid responder.');
       const id = 'm-' + hash('post', conv.id, actor, requestId).slice(0, 40);
       const existing = await records.get(stream(conv.id), messageIndex(id));
       if (existing) {
         const prior = await message(conv, id);
-        if (prior.text !== text || prior.replyTo !== replyTo || JSON.stringify(prior.responders) !== JSON.stringify(responders)) {
+        // Earlier clients could omit responders on a threaded DM and get no
+        // delivery. Replaying that exact post keeps its original recipients.
+        const legacyDefault=input.responders===undefined && conv.type==='dm' && replyTo && prior.responders.length===0;
+        if (prior.text !== text || prior.replyTo !== replyTo || (!legacyDefault && JSON.stringify(prior.responders) !== JSON.stringify(responders))) {
           throw error(409, 'Request ID already used for a different message.');
         }
         return { message: prior };
@@ -350,7 +353,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     if (!inCompanyRun(run,thread.createdAt,thread.runId)) return null;
     const msg = await message(thread,event.messageId);
     if (!inCompanyRun(run,msg.createdAt)) return null;
-    return {channel:'chat',id:msg.id,at:event.at,text:msg.text,senderId:msg.senderId,
+    return {channel:'chat',id:msg.id,at:event.at ?? msg.createdAt,text:msg.text,senderId:msg.senderId,
       members:thread.members,conversationId:thread.id,conversationType:thread.type,title:thread.title};
   }
   return {execute,inspectMessage,

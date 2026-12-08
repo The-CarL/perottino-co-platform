@@ -34,6 +34,16 @@ function observeAgendaView(token, refresh) {
 }
 document.addEventListener('visibilitychange', () => refreshAgendaVisibility?.());
 
+function directionWait(agenda) {
+  const waiting = agenda.waitingForDirection;
+  if (!waiting) return null;
+  return el('div', {class:'agenda-wait'},
+    el('strong', {}, 'Waiting for direction from ' + nameOf(waiting.managerId)),
+    el('small', {}, 'Asked ' + date(waiting.askedAt) +
+      (agenda.nextWakeAt ? ' · Next check ' + date(agenda.nextWakeAt) : '')),
+    el('a', {href:routeTo('chat', {channel:'chat',threadId:waiting.conversationId})}, 'Open conversation'));
+}
+
 function dashboardRows(employees, summaries) {
   return employees.flatMap((employee) => {
     const agenda = summaries.get(employee.id);
@@ -43,10 +53,11 @@ function dashboardRows(employees, summaries) {
         el('strong', {}, employeeAgendaLink(employee)),
         el('span', { class: 'sub' }, employee.role)),
       el('p', { class: 'agenda-focus' }, agenda.focus || (agenda.revision ? 'No current focus.' : 'No agenda recorded yet.')),
+      directionWait(agenda),
       agenda.revision ? el('small', { class: 'sub' },
         [agenda.goalCount + (agenda.goalCount === 1 ? ' goal' : ' goals'),
           agenda.taskCount + (agenda.taskCount === 1 ? ' task' : ' tasks'),
-          agenda.nextWakeAt && 'Next initiative ' + date(agenda.nextWakeAt)].filter(Boolean).join(' · ')) : null,
+          !agenda.waitingForDirection && agenda.nextWakeAt && 'Next initiative ' + date(agenda.nextWakeAt)].filter(Boolean).join(' · ')) : null,
       employee.desiredState === 'paused' ? status('paused') : null)];
   });
 }
@@ -70,7 +81,7 @@ async function dashboard(token) {
     const batches = [];
     for (let i = 0; i < visible.length; i += pageSize)
       batches.push(api('agenda.summaries', { employeeIds: visible.slice(i, i + pageSize).map((employee) => employee.id) }));
-    const [pages, feed] = await Promise.all([Promise.all(batches), api('activity.list', { limit: 8 })]);
+    const [pages, feed] = await Promise.all([Promise.all(batches), api('activity.timeline', { limit: 8 })]);
     if (token !== revision || request !== version || !available()) return;
     roster = people;
     visibleCount = count;
@@ -133,7 +144,7 @@ async function agendaPage(token) {
   byId('page-title').textContent = employee.name;
   document.title = employee.name + ' · Employee agenda · Perottino & Co.';
   const message = btn('Message ' + employee.name, () => openDM(employeeId), { class: 'primary' });
-  actions.append(message, btn('SOUL.md', () => showSoul(employeeId)), btn('Memory', () => knowledgeDialog(employeeId)));
+  actions.append(message, el('a', {class:'button',href:routeTo('activity',{employeeId})}, 'Activity'), btn('Effective settings', () => effectiveSettingsDialog(employeeId)), btn('SOUL.md', () => showSoul(employeeId)), btn('Memory', () => knowledgeDialog(employeeId)));
   const journal = el('ol', { class: 'rows agenda-decisions' });
   const noDecisions = empty('No decisions recorded.');
   const entries = new Map();
@@ -175,11 +186,12 @@ async function agendaPage(token) {
     if (current.revision !== lastRevision || person.lastPulseAt !== lastPulse) {
       focus.replaceChildren(
         el('p', {}, current.focus || (current.revision ? 'No current focus.' : 'No agenda recorded yet.')),
+        ...(current.waitingForDirection ? [directionWait(current)] : []),
         facts([
           ['Role', person.role],
           ['Last pulse', person.lastPulseAt && date(person.lastPulseAt)],
           ['Agenda updated', current.updatedAt && date(current.updatedAt)],
-          ['Next initiative', current.nextWakeAt ? date(current.nextWakeAt) : 'None scheduled'],
+          ['Next initiative', current.waitingForDirection ? null : current.nextWakeAt ? date(current.nextWakeAt) : 'None scheduled'],
         ]));
       lastPulse = person.lastPulseAt;
     }

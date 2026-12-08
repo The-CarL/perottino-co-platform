@@ -12,6 +12,13 @@ function list(value, limit, field) {
   if (!Array.isArray(value) || value.length > limit) throw problem(400, 'Invalid agenda ' + field + '.');
   return value.map(item => text(item,500,field));
 }
+function directionWait(value) {
+  if (value === undefined || value === null) return value;
+  if (!Number.isSafeInteger(value.askedAt) || value.askedAt < 0 || value.askedAt > 8640000000000000)
+    throw problem(400,'Invalid direction request time.');
+  return {managerId:text(value.managerId,160,'manager ID'),conversationId:text(value.conversationId,160,'conversation ID'),
+    messageId:text(value.messageId,160,'message ID'),askedAt:value.askedAt};
+}
 function entryKey(revision) {
   return String(Number.MAX_SAFE_INTEGER - revision).padStart(16,'0');
 }
@@ -73,7 +80,9 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
         if (JSON.stringify(row.activeTurn) !== JSON.stringify(source)) throw problem(409,'Another agenda turn is in progress.');
         return;
       }
-      if (await records.transact([{pk,sk:'current',expect:row?.version ?? null,value:{...agenda,activeTurn:source}}])) return;
+      const events=eventRows('turn.started',{actor,employeeId:actor,turnId:input.id,status:'started',
+        ...(source.channel==='chat' && {messageId:source.messageId,conversationId:source.conversationId})},input.id);
+      if (await records.transact([{pk,sk:'current',expect:row?.version ?? null,value:{...agenda,activeTurn:source}},...events])) return;
     }
     throw problem(409,'The agenda changed concurrently.');
   }
@@ -88,7 +97,8 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
     if (nextWakeAt !== null && (!Number.isSafeInteger(nextWakeAt) || nextWakeAt < 0 || nextWakeAt > 8640000000000000))
       throw problem(400,'Invalid next wake time.');
     const snapshot = {focus:text(input.focus,2000,'focus',true), goals:list(input.goals,40,'goals'),
-      tasks:list(input.tasks,80,'tasks'), nextWakeAt};
+      tasks:list(input.tasks,80,'tasks'), nextWakeAt,
+      ...(input.waitingForDirection !== undefined && {waitingForDirection:directionWait(input.waitingForDirection)})};
     const entry = {decision:text(input.decision,2000,'decision'), reason:text(input.reason,2000,'reason'),
       evidence:list(input.evidence ?? [],16,'evidence')};
     // Plan and journal are independent records. A full personal plan must still allow
@@ -119,7 +129,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
       throw problem(409,'Finish the active agenda turn before changing its source.');
     const revision = expectedRevision+1;
     const at = new Date(now()).toISOString();
-    const agenda = {employeeId:actor,revision,...snapshot,updatedAt:at};
+    const agenda = {employeeId:actor,revision,...(row?.waitingForDirection && {waitingForDirection:row.waitingForDirection}),...snapshot,updatedAt:at};
     const changes = [
       {pk,sk:'current',expect:row?.version ?? null,value:agenda},
       {pk:'agenda-history#'+actor,sk:entryKey(revision),expect:null,value:{revision,at,...entry}},
@@ -145,8 +155,8 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
       throw problem(400,'Supply up to twelve employee IDs.');
     const results = await Promise.all([...new Set(input.employeeIds)].map(async id => {
       if (!await employee(id)) return null;
-      const {employeeId,revision,focus,goals,tasks,nextWakeAt,updatedAt} = await get(id);
-      return {employeeId,revision,focus,goalCount:goals.length,taskCount:tasks.length,nextWakeAt,updatedAt};
+      const {employeeId,revision,focus,goals,tasks,nextWakeAt,updatedAt,waitingForDirection} = await get(id);
+      return {employeeId,revision,focus,goalCount:goals.length,taskCount:tasks.length,nextWakeAt,updatedAt,...(waitingForDirection && {waitingForDirection})};
     }));
     return {agendas:results.filter(Boolean)};
   }

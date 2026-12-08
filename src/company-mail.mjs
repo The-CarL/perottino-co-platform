@@ -273,7 +273,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     const msg=await records.get('mail-messages',event.messageId);
     if (!msg || msg.threadId!==thread.id) throw failMail(404,'Mail message not found.');
     if (!inCompanyRun(run,msg.createdAt)) return null;
-    return {channel:'email',id:msg.id,at:event.at,text:msg.text,senderId:msg.sender,members:thread.members,
+    return {channel:'email',id:msg.id,at:event.at ?? msg.createdAt,text:msg.text,senderId:msg.sender,members:thread.members,
       threadId:thread.id,subject:msg.subject,from:msg.from,to:msg.to,direction:msg.direction,status:msg.status};
   }
   return {receive,routesForReceipt,canUseSource,inspectMessage,

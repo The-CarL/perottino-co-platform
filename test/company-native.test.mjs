@@ -51,7 +51,7 @@ test('the native provider gets temporary task credentials, signs its requests an
     const payload = Buffer.concat(chunks);
     const body = JSON.parse(payload);
     request = { incoming: req, payload, path: req.url, method: req.method,
-      model: body.model, schema: body.text?.format?.schema, effort:body.reasoning?.effort, tools: body.tools };
+      model: body.model, schema: body.text?.format?.schema, input:body.input, effort:body.reasoning?.effort, tools: body.tools };
     if (++inferenceRequests === 1) {
       res.writeHead(503, {'Content-Type':'application/json'}).end('{"message":"Temporarily unavailable"}');
       return;
@@ -89,13 +89,14 @@ test('the native provider gets temporary task credentials, signs its requests an
   assert.deepEqual(await sdkDecision({ message: 'Return the fixture reply.' }, AbortSignal.timeout(45_000), OfflineBedrock,
     {settings:{modelId:process.env.PEROTTINO_BEDROCK_MODEL||'us.openai.gpt-6-sol',reasoningEffort:'high'},
       schema:{type:'object',properties:{action:{type:'string'},value:{type:'string'}},required:['action','value'],additionalProperties:false},
-      instructions:'Return the specified response.',validate:v=>v}), reply);
+      instructions:'Return the specified response.',operatingInstructions:'Record a verified source for every release.',validate:v=>v}), reply);
   assert.ok(credentialRequests > 0);
   assert.equal(inferenceRequests, 2);
   assert.equal(request.method, 'POST');
   assert.equal(request.path, '/openai/v1/responses');
   validateSignature(request.incoming, request.payload, region, address);
   assert.equal(request.model, process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol');
+  assert.ok(request.input.some(m=>m.role==='developer' && JSON.stringify(m.content).includes('Record a verified source for every release.')));
   assert.deepEqual(request.schema.required, ['action', 'value']);
   assert.deepEqual(request.tools, []);assert.equal(request.effort,'high');
 });

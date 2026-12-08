@@ -1,12 +1,28 @@
+import {createHash} from 'node:crypto';
 import { paymentDecisionInput } from './payment-request-input.mjs';
+import { knownActivityAction } from './telemetry.mjs';
 import { eventRows } from './company-events.mjs';
 
 const maxSteps = 6;
+const createToolId=(turnId,index)=>createHash('sha256').update(JSON.stringify([turnId,index])).digest('hex');
 
 function bad(message, status = 400) {
   return Object.assign(new Error(message), { status });
 }
 
+function toolEvent(actor,turnId,index,action,status,result={}) {
+  const receipt=result.handoff??result.review??result.merge??{};
+  const reference=(value,shape)=>typeof value==='string' && shape.test(value) ? value : undefined;
+  const sha=receipt.sha??receipt.commitSha;
+  return eventRows('tool.executed',{actor,employeeId:actor,turnId,status,...(knownActivityAction(action) && {action}),
+    itemId:createToolId(turnId,index),projectId:reference(receipt.projectId??result.project?.id,/^p-[a-f0-9]{32}$/),
+    commitSha:reference(sha,/^[a-f0-9]{40}$/),
+    prNumber:Number.isSafeInteger(receipt.pr?.number??receipt.prNumber) ? receipt.pr?.number??receipt.prNumber : undefined,
+    conversationId:reference(result.conversationId,/^c-[a-f0-9]{40}$/),messageId:reference(result.messageId,/^(?:m-[a-f0-9]{40}|[a-f0-9]{64})$/),
+    threadId:reference(result.threadId,/^[a-f0-9]{64}$/),fileSha256:reference(result.file?.sha256,/^[a-f0-9]{64}$/),
+    fileVersion:Number.isSafeInteger(result.file?.version) ? result.file.version : undefined},
+    [turnId,index,status]);
+}
 // Private to the bound worker. Model decisions are durable before any external
 // write. Results contain only bounded, projected receipts, never credentials.
 export function makeCompanyJournal({ records, now = Date.now }) {
@@ -28,6 +44,10 @@ export function makeCompanyJournal({ records, now = Date.now }) {
         next.lastAttempt = input.attemptId;
         next.failures++;
         next.retryAt = now() + Math.min(300_000, 2000 * 2 ** Math.min(8, next.failures));
+        if (next.failures===3) {
+          const index=next.steps.findIndex(step=>!Object.hasOwn(step,'result'));
+          if (index>=0) events.push(...toolEvent(id,sk,index,next.steps[index].decision.op,'unknown'));
+        }
         if (next.failures === 3 && ['plan','close','task','review','blocker'].includes(input.kind)) {
           const resource = ['plan','close'].includes(input.kind) ? 'goal' : 'task';
           events.push(...eventRows(resource + '.worker_failed', { actor:id, [resource+'Id']:input.workId,
@@ -43,11 +63,13 @@ export function makeCompanyJournal({ records, now = Date.now }) {
           const {op:action,input:details}=input.decision;
           const decision=action.startsWith('payment.') ? {op:action,input:paymentDecisionInput(action,details)} : input.decision;
           next.steps.push({ decision });
+          events.push(...toolEvent(id,sk,index,action,'started'));
         } else if (op === 'journal.confirm') {
           if (!entry.steps[index]) throw bad('Step has not been staged.', 409);
           if (Object.hasOwn(entry.steps[index], 'result')) return { entry };
           if (!input.result || Buffer.byteLength(JSON.stringify(input.result)) > 24_000) throw bad('Invalid receipt.');
           next.steps[index].result = input.result;
+          events.push(...toolEvent(id,sk,index,next.steps[index].decision.op,input.result.error ? 'failed' : 'succeeded',input.result));
           next.failures = 0;
           next.retryAt = 0;
         } else throw bad('Unknown journal command.', 404);

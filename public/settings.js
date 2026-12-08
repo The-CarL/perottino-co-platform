@@ -1,6 +1,7 @@
 'use strict';
 const configFields = {
   mandate: 'Company mandate',
+  instructions: 'Operating instructions',
   modelId: 'Bedrock model',
   reasoningEffort: 'Reasoning effort',
   pulseSeconds: 'Inbox polling interval (seconds)',
@@ -80,7 +81,7 @@ async function settingsPage(token) {
       set
         ? String(config.settings[key])
         : scope === 'company'
-          ? String(effective.settings[key]) + ' · Default'
+          ? (key === 'instructions' ? 'No company instructions' : String(effective.settings[key]) + ' · Default')
           : 'Inherited',
     ];
   });
@@ -91,6 +92,9 @@ async function settingsPage(token) {
         'div',
         { class: 'resource-body' },
         facts(factsList),
+        scope === 'employee' ? appliedSettings(effective) : null,
+        scope === 'company' ? el('div', {}, el('h3', {}, 'Employee preference limits'),
+          preferenceList(config.settings.preferenceLimits, 'Employees use the configured values.')) : null,
         sectionNote(
           'Revision ' +
             config.version +
@@ -104,6 +108,7 @@ async function settingsPage(token) {
           'div',
           { class: 'actions' },
           btn('Edit configuration', () => editScope(args, config, affected), { class: 'primary' }),
+          scope === 'company' ? btn('Edit employee preference limits', () => editPreferenceLimits(config)) : null,
           btn('Revision history', () => settingsHistory(args, config.version)),
           scope === 'employee' ? btn('Effective settings', () => effectiveSettingsDialog(target)) : null,
         ),
@@ -137,7 +142,7 @@ function editScope(args, config, affected) {
         v[key] === undefined ? '' : String(v[key]),
         false,
       );
-    else if (key === 'mandate')
+    else if (key === 'mandate' || key === 'instructions')
       control = textControl(key, v[key], { multiline: true, required: false, max: 4000 });
     else {
       const [min, max] = { initiativeSeconds: [30, 86400], pulseSeconds: [5, 3600], maxSteps: [1, 6] }[key];
@@ -187,7 +192,8 @@ async function settingsHistory(args, version) {
           { class: 'row' },
           el('strong', {}, 'Revision ' + r.version),
           sectionNote(date(r.at)),
-          facts(Object.entries(r.settings).map(([k, v]) => [configFields[k] || k, v])),
+          facts(Object.entries(r.settings).map(([k,v]) => k === 'preferenceLimits'
+            ? ['Employee preference limits', preferenceList(v, 'No adjustable settings.')] : [configFields[k] || k,v])),
           r.version !== version
             ? btn('Restore revision ' + r.version, () =>
                 form(
@@ -205,27 +211,73 @@ async function settingsHistory(args, version) {
     ),
   );
 }
+const preferenceRanges = {pulseSeconds:[5,3600],initiativeSeconds:[30,86400],maxSteps:[1,6]};
+
+function preferenceList(values, fallback) {
+  const entries = Object.entries(values || {});
+  return entries.length ? facts(entries.map(([key,value]) => [
+    configFields[key] || key,Array.isArray(value) ? value.join(', ') :
+      typeof value === 'object' && value ? value.min + ' – ' + value.max : String(value),
+  ])) : sectionNote(fallback);
+}
+
+function editPreferenceLimits(config) {
+  const limits = config.settings.preferenceLimits || {};
+  const groups = [['modelId',config.modelIds],['reasoningEffort',['low','medium','high']]].map(([key,choices])=>{
+    const group = checks('Allowed ' + configFields[key].toLowerCase(),key,choices.map(choice=>[choice,choice]));
+    for (const box of group.querySelectorAll('input')) box.checked = limits[key]?.includes(box.value) || false;
+    return group;
+  });
+  for (const [key, [min,max]] of Object.entries(preferenceRanges)) {
+    const controls = ['min','max'].map(bound=>{
+      const control=textControl(key+'-'+bound,limits[key]?.[bound],{type:'number',min,step:1,required:false});
+      control.max=max;
+      return field(bound==='min' ? 'Minimum' : 'Maximum',control);
+    });
+    groups.push(el('fieldset',{class:'preference-range'},el('legend',{},configFields[key]),...controls));
+  }
+  form('Employee preference limits',[
+    sectionNote('Choose the values employees can set for themselves. Leave a setting empty to keep it owner-managed.'),...groups,
+  ],'Publish limits',saveAndClose(async data=>{
+    const result={};
+    for (const key of ['modelId','reasoningEffort']) {
+      const values=data.getAll(key);
+      if (values.length) result[key]=values;
+    }
+    for (const key of Object.keys(preferenceRanges)) {
+      const min=data.get(key+'-min'), max=data.get(key+'-max');
+      if (min==='' && max==='') continue;
+      if (min==='' || max==='' || Number(min)>Number(max)) throw Error('Enter an ordered minimum and maximum for '+configFields[key]+'.');
+      result[key]={min:Number(min),max:Number(max)};
+    }
+    await change('settings.update',{scope:'company',expectedVersion:config.version,settings:{preferenceLimits:result}});
+  }));
+}
+
+function appliedSettings(result) {
+  const desired = result.desiredVersion || result.version;
+  const version = value => value ? el('code',{title:value},value.slice(0,12)) : 'Awaiting first pulse';
+  return facts([
+    ['Desired version',version(desired)],['Published at',result.desiredAt && date(result.desiredAt)],
+    ['Last applied version',version(result.appliedVersion)],
+    ['Applied at',result.appliedAt ? date(result.appliedAt) : null],
+  ]);
+}
+
 async function effectiveSettingsDialog(employeeId) {
-  const result = await api('settings.effective', { employeeId });
-  showDialog(
-    'Effective settings',
-    sectionNote(nameOf(employeeId)),
-    facts(
-      Object.entries(configFields).map(([key, title]) => {
-        const origin = result.origins[key].split('#'),
-          source = origin[0] === 'employee' ? nameOf(origin[1]) : origin.join(' · ');
-        return [
-          title,
-          el(
-            'div',
-            {},
-            String(result.settings[key]),
-            el('small', { class: 'field-note' }, ' · ' + label(source)),
-          ),
-        ];
-      }),
-    ),
-  );
+  const [result,own]=await Promise.all([api('settings.effective',{employeeId}),api('settings.preferences',{employeeId})]);
+  showDialog('Effective settings',sectionNote(nameOf(employeeId)),appliedSettings(result),
+    facts(Object.entries(configFields).filter(([key])=>key!=='instructions').map(([key,title])=>{
+      const [scope,target]=(result.origins[key] || 'default').split('#');
+      const source = scope==='employee' ? nameOf(target) : scope==='preferences' ? 'Employee preference' : [scope,target].filter(Boolean).join(' · ');
+      return [title,el('div',{},String(result.settings[key]),el('small',{class:'field-note'},' · '+label(source)))];
+    })),
+    el('h3',{},'Operating instructions'),
+    result.instructions?.length ? facts(result.instructions.map(({scope,text})=> {
+      const [kind,target]=scope.split('#');
+      return [kind==='company' ? 'Company' : kind==='employee' ? nameOf(target) : label(target),el('span',{class:'preserve-lines'},text)];
+    })) : sectionNote('No additional operating instructions.'),
+    el('h3',{},'Employee preferences'),preferenceList(own.preferences,'No employee preferences saved.'));
 }
 async function policyPage(body, token) {
   const { policy } = await api('policy.get');

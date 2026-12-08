@@ -1,4 +1,5 @@
-import { companyCommunications } from './company-communications.mjs';
+import { activityTimeline, recordNativeActivity } from './company-activity.mjs';
+import { companyCommunications, readCompanyMessage } from './company-communications.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createConversations } from './conversations.mjs';
 import { createAgenda } from './company-agenda.mjs';
@@ -165,7 +166,11 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
       return { ...roster, goals:goals.goals, tasks:tasks.tasks, events:feed.events,
         more: { goals: Boolean(goals.next), tasks: Boolean(tasks.next), events: Boolean(feed.next) } };
     }
-    if (op === 'admin.communications') return companyCommunications({actor,input,records,getRun,conversations,mail});
+    if (op === 'admin.communications' || op === 'communications.list') {
+      if (op === 'admin.communications') requireOwner(actor);
+      return companyCommunications({actor,input,records,getRun,conversations,mail});
+    }
+    if (op === 'communications.read') return readCompanyMessage({actor,input,records,getRun,conversations,mail});
     if (op === 'admin.activity') {
       requireOwner(actor);
       const opts = paging(input);
@@ -173,6 +178,8 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
       const page = await records.list('company-events',opts);
       return {events:page.items.map(value),...(page.next && {next:page.next})};
     }
+    if (op === 'activity.timeline') return activityTimeline({actor,input,records,getRun});
+    if (op === 'activity.record') return recordNativeActivity({actor,input,records});
     if (op === 'activity.list') { requireOwner(actor); return activity(input); }
     if (op.startsWith('employee.') && /^(hire|fire|pause|resume)$/.test(op.slice(9))) {
       uniqueRequest(input.requestId);
