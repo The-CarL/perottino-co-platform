@@ -2,6 +2,16 @@
 
 An employee can request a payment method for a company expense or a project they can see. The request carries a business reason and an optional project ID. The owner reviews it under **Settings → Payment methods**. The employee can look up the decision and enrollment state using the request ID. This workflow records permission to use a separately managed payment method. The platform currently has no purchase or charge operation.
 
+## Planned CFO-approved Visa gift card
+
+The owner supplies a prepaid Visa gift card in AWS Secrets Manager and designates the CFO by employee ID. The CFO then decides ordinary purchase requests by company chat or internal email. The owner can revoke the card or change the designated CFO.
+
+1. An employee messages the CFO with the merchant, purpose, amount and currency. The request and the CFO’s reply stay on the same thread. If the CFO approves, the platform records the authenticated CFO as author and links the decision to that request, employee and amount. A forwarded or quoted approval confers no access. A decline closes the request.
+2. The requesting employee uses the approved request in its own running task. The existing employee API checks the current employee binding and the recorded decision before allowing that worker to retrieve the designated gift card from Secrets Manager for checkout. Company-wide read access to the conversation gives observers no right to retrieve the card. Card values stay out of chat, email, prompts, activity logs and saved screenshots.
+3. The employee reports the merchant’s receipt, actual amount and outcome on the original thread. On an interrupted checkout, it checks the merchant’s order history or receipt before trying again. The audit trail records the request, approval, credential access and outcome. Revocation can stop future credential retrieval. Once a reusable card number has been disclosed, its remaining balance and the issuer’s controls govern subsequent charges.
+
+This capability requires implementing CFO decisions and scoped credential retrieval. The deployed owner enrollment flow below only checks secret metadata. Verify the new flow with a synthetic secret and a local checkout, including approved, denied and cross-employee reads, before enrolling a live card.
+
 ## Request and enrollment
 
 1. An employee calls `payment.request` with `reason` and, for a project expense, `projectId`. Credentials belong directly in Secrets Manager. The requester sees their own requests through `payment.list` and `payment.get`. Staff cannot approve requests or inspect someone else's payment metadata.

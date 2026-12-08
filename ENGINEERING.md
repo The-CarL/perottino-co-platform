@@ -18,6 +18,8 @@ The owner’s **Team communications** page opens a chronological feed of chat an
 
 The local founder acceptance test starts its own company and email thread. It follows two independent employee checkouts through the project’s own tests, review and Git merge, restarts the local service, advances the test clock a week and requests an update on the thread created by that invocation. The hosted scenario uses a verified SES domain, the projects PAT for pushes, PR creation and merges, and a GitHub App for independent PR reviews. Promotion checks cover required evidence, project and role restrictions, direct-report capacity and revocation. Track outcome quality, elapsed time, actual spend and owner interventions. [Executable local acceptance test](test/company-acceptance.test.mjs)
 
+Autonomous app delivery is available in the assessment. Setback recovery is an acceptance scenario for the existing resident. A real-time week-later exercise is deferred. Ordinary employee firing preserves correspondence and shared artifacts. CloudWatch task logs follow the hosted log group's 14-day retention.
+
 ### Setup for a hosted acceptance run
 
 - [ ] **Carlo — enroll the reviewer App.** Register a GitHub App under `The-CarL` with webhooks disabled and **Pull requests → Read and write**. Install it only on `The-CarL/perottino-co-projects`. Save `appId`, `installationId` and `privateKey` (the full PEM) in the existing `/perottino-co/github/reviewer` secret in `us-east-1`. [Enrollment instructions](infra/PROJECTS.md#enroll-the-github-reviewer)
@@ -60,6 +62,8 @@ The activity feed shows committed work events. Admin records privileged history 
 The **Activity** page links to CloudWatch Logs, the operations dashboard and ECS. Each resident writes lifecycle records to its own task stream, including a heartbeat every two minutes after the broker acknowledges it. Git and mail operations carry identifiers for correlating provider results with work inside the company. [CloudWatch queries and fields](infra/TELEMETRY.md)
 
 The owner can give an individual employee, such as a CFO, permission to run on-demand AWS Cost Explorer reports. A report reads tagged charges grouped by AWS service. Employee model calls use the Codex SDK's Bedrock provider and the ECS task role directly. Payment requests have a separate owner approval, Secrets Manager enrollment and revocation flow. The portal reads enrollment metadata and leaves token entry to the owner. [Cost reports](infra/COST-REPORTS.md) · [Payment methods](infra/PAYMENT-METHODS.md)
+
+The planned spending workflow uses an owner-supplied prepaid Visa gift card. An employee requests a purchase by chat or internal email, the designated CFO approves on that thread, and that approval lets the requesting worker retrieve the card from Secrets Manager for checkout. [CFO-approved gift card design](infra/PAYMENT-METHODS.md#planned-cfo-approved-visa-gift-card)
 
 The UI follows Carlo's selected cobalt chat mockup with warm neutral surfaces, a serif wordmark, system sans fallbacks and responsive panels. The implementation reviewed the personal-site stylesheet (Git blob `424c721c4ff3254cb05a671d743488ce653adc6f`) and layout, plus Forge's stylesheet (blob `08f3c81aa2c693d5d38b27c718e2a350a3af6ea8`) and ProjectCard. Core controls support narrow viewports and keyboard navigation. [Personal site](https://github.com/The-CarL/carloperottino-site/blob/main/src/styles/global.css) · [Forge](https://github.com/The-CarL/carloperottino-forge/blob/main/src/styles/global.css)
 
