@@ -71,7 +71,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
     const pk = 'agenda#'+actor;
     if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)
       throw problem(400,'Invalid expected agenda revision.');
-    if (source.channel !== 'timer') await checkLease(actor,source,input.source.token);
+    const reference = source.channel === 'timer' ? undefined : await checkLease(actor,source,input.source.token);
     for (let attempt=0; attempt<3; attempt++) {
       const row = await records.get(pk,'current');
       const agenda = current(row,actor);
@@ -80,8 +80,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
         if (JSON.stringify(row.activeTurn) !== JSON.stringify(source)) throw problem(409,'Another agenda turn is in progress.');
         return;
       }
-      const events=eventRows('turn.started',{actor,employeeId:actor,turnId:input.id,status:'started',
-        ...(source.channel==='chat' && {messageId:source.messageId,conversationId:source.conversationId})},input.id);
+      const events=eventRows('turn.started',{actor,employeeId:actor,turnId:input.id,status:'started',...reference},input.id);
       if (await records.transact([{pk,sk:'current',expect:row?.version ?? null,value:{...agenda,activeTurn:source}},...events])) return;
     }
     throw problem(409,'The agenda changed concurrently.');
@@ -130,11 +129,11 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
     const revision = expectedRevision+1;
     const at = new Date(now()).toISOString();
     const agenda = {employeeId:actor,revision,...(row?.waitingForDirection && {waitingForDirection:row.waitingForDirection}),...snapshot,updatedAt:at};
-    const changes = [
+    const changes = reference => [
       {pk,sk:'current',expect:row?.version ?? null,value:agenda},
-      {pk:'agenda-history#'+actor,sk:entryKey(revision),expect:null,value:{revision,at,...entry}},
+      {pk:'agenda-history#'+actor,sk:entryKey(revision),expect:null,value:{revision,at,...entry,...(reference && {source:reference})}},
       {pk:requests,sk:requestId,expect:null,value:{signature,agenda}},
-      ...eventRows('agenda.saved',{actor,employeeId:actor},requestId),
+      ...eventRows('agenda.saved',{actor,employeeId:actor,...reference},requestId),
     ];
     if (delivery) {
       try { await finishDelivery(actor,delivery,changes); }
@@ -143,7 +142,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
         if (raced) return raced;
         throw error;
       }
-    } else if (await records.transact(changes)) return {agenda};
+    } else if (await records.transact(changes())) return {agenda};
     const committed = await replay();
     if (committed) return committed;
     throw problem(409,'Agenda or delivery changed. Read the latest agenda before retrying.');

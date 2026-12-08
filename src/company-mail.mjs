@@ -206,7 +206,12 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
   function activeLease(row,token) {
     if(!row || typeof token!=='string' || token!==row.token || row.until<=now()) throw failMail(409,'Mail delivery lease is no longer current.');
   }
-  async function work(actor,op,input,{checkpoint=[],durable=false,source}={}) {
+  async function deliveryMessage(actor,delivery) {
+    const msg=await records.get('mail-messages',delivery.messageId);
+    if(!msg||msg.recipient!==actor) throw failMail(409,'Inconsistent mail delivery.');
+    return msg;
+  }
+  async function work(actor,op,input,{checkpoint,durable=false,source}={}) {
     if(actor==='owner') throw failMail(403,'Employee mail delivery requires a worker.');
     const pk='mail-inbox#'+actor;
     if(op==='mail.claim') {
@@ -215,8 +220,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       return mailRetry(async()=>{
         const d=source ? await records.get(pk,source.deliveryId) : (await records.list(pk,{limit:1})).items[0];
         if(!d || d.until>now()) return {delivery:null};
-        const msg=await records.get('mail-messages',d.messageId);
-        if(!msg||msg.recipient!==actor) throw failMail(409,'Inconsistent mail delivery.');
+        const msg=await deliveryMessage(actor,d);
         if(!durable && !d.durable && d.attempts>=3) {
           if(await records.transact([writeMail(pk,d.sk,null,d.version),writeMail('mail-failed#'+actor,d.sk,{messageId:msg.id})])) return {delivery:null};
           return;
@@ -230,7 +234,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     const d=await records.get(pk,input.deliveryId);
     if(!d) {
       const prior=await records.get('mail-finished#'+actor,input.deliveryId);
-      if(!checkpoint.length && prior?.token===input.token) return {ok:true};
+      if(!checkpoint && prior?.token===input.token) return {ok:true};
       throw failMail(409,'Mail delivery lease is no longer current.');
     }
     activeLease(d,input.token);
@@ -239,10 +243,11 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       if(!ok) throw failMail(409,'Mail delivery lease changed.');
       return {ok:true};
     }
-    const done=[writeMail(pk,d.sk,null,d.version),writeMail('mail-finished#'+actor,d.sk,{token:d.token}),...checkpoint];
+    const msg=checkpoint || input.replyText!==undefined ? await deliveryMessage(actor,d) : undefined;
+    const done=[writeMail(pk,d.sk,null,d.version),writeMail('mail-finished#'+actor,d.sk,{token:d.token}),
+      ...(checkpoint ? checkpoint({threadId:msg.threadId,messageId:msg.id}) : [])];
     if(input.replyText!==undefined) {
-      const msg=await records.get('mail-messages',d.messageId);
-      const result=await send(actor,'mail.reply',{threadId:msg.threadId,messageId:msg.id,text:input.replyText,requestId:'inbox-'+msg.id},{changes:done,expiresAt:d.until,agenda:checkpoint.length>0});
+      const result=await send(actor,'mail.reply',{threadId:msg.threadId,messageId:msg.id,text:input.replyText,requestId:'inbox-'+msg.id},{changes:done,expiresAt:d.until,agenda:Boolean(checkpoint)});
       return {ok:true,...result};
     }
     if(!await records.transact(done)) throw failMail(409,'Mail delivery lease changed.');
@@ -278,7 +283,12 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
   }
   return {receive,routesForReceipt,canUseSource,inspectMessage,
     claimForPulse:(actor,input,source)=>work(actor,'mail.claim',input,{durable:true,source}),
-    async checkLease(actor,source,token) { activeLease(await records.get('mail-inbox#'+actor,source.deliveryId),token); },
+    async checkLease(actor,source,token) {
+      const delivery=await records.get('mail-inbox#'+actor,source.deliveryId);
+      activeLease(delivery,token);
+      const msg=await deliveryMessage(actor,delivery);
+      return {threadId:msg.threadId,messageId:msg.id};
+    },
     finishWithAgenda:(actor,input,changes)=>work(actor,'mail.finish',input,{checkpoint:changes}),
     async execute(actor,op,input={}) {
     if(op==='mail.list') {

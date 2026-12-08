@@ -116,10 +116,16 @@ async function dashboard(token) {
 }
 
 function decisionContent(entry) {
+  const source=entry.source;
   return [
     el('time', { class: 'sub', datetime: entry.at }, date(entry.at)),
     el('h3', {}, entry.decision),
     el('p', {}, entry.reason),
+    source && btn(source.threadId ? 'Read source email' : 'Read source message', async () => {
+      const channel=source.threadId ? 'email' : 'chat';
+      const {message}=await api('communications.read',{channel,threadId:source.threadId || source.conversationId,messageId:source.messageId});
+      showDialog(channel==='email'?'Email':'Chat message',communicationCard(message,communicationPeople(message)));
+    }, {class:'link'}),
     entry.evidence?.length ? evidence(entry.evidence) : null,
   ];
 }

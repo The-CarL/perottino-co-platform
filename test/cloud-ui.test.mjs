@@ -129,6 +129,8 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   await page.getByLabel('Participant').selectOption('kai');
   await page.getByRole('button',{name:'Search',exact:true}).click();
   await page.waitForURL(/query=team/);
+  // Hash navigation finishes before the filtered transcript replaces the previous result.
+  await page.locator('.feed-body').filter({hasText:'Owner conversation'}).waitFor({state:'detached'});
   await page.locator('.feed-body').filter({hasText:'Private team discussion'}).waitFor();
   assert.equal(await page.locator('.feed-body').filter({hasText:'Owner conversation'}).count(),0);
   await page.getByRole('navigation',{name:'Message channels'}).getByRole('link',{name:'Email',exact:true}).click();

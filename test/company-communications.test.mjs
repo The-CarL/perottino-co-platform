@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {createCompanyService} from '../src/company-service.mjs';
 import {createCompanyMail} from '../src/company-mail.mjs';
@@ -22,6 +23,50 @@ function fixture(t) {
     chief='successor';people.push({id:chief,name:'Alex',handle:'alex',role:'CEO',desiredState:'active',createdAt:new Date(++at).toISOString()});
   },retire() {people.find(p=>p.id === chief).desiredState='fired';}};
 }
+
+test('mail turns link the exact incoming message from Activity and the agenda, including replies and a pre-upgrade staged delivery',async t=>{
+  const {execute,mail,records}=fixture(t);
+  const owner=(op,input)=>execute('owner',op,input);
+  const pulse=(id,decide)=>runCompanyPulse({actor:{id},workerId:'replacement-'+id,mode:'local',
+    execute:(op,input)=>execute(id,op,input),decide});
+  async function check(id,reference,body,started=true) {
+    const {events}=await owner('activity.timeline',{employeeId:id});
+    const saved=events.find(e=>e.kind==='agenda.saved');
+    const rows=(await owner('activity.timeline',{turnId:saved.turnId})).events;
+    const source={threadId:reference.threadId,messageId:reference.messageId};
+    for(const kind of started ? ['turn.started','agenda.saved'] : ['agenda.saved']) {
+      const row=rows.find(e=>e.kind===kind);
+      assert.deepEqual({threadId:row.threadId,messageId:row.messageId},source);
+      assert.doesNotMatch(JSON.stringify(row),/company\.test|example\.org|private subject|private body/);
+      const {message}=await owner('communications.read',{channel:'email',threadId:row.threadId,messageId:row.messageId});
+      assert.equal(message.text,body);
+    }
+    const {entry}=await owner('agenda.entry',{employeeId:id,revision:1});
+    assert.deepEqual(entry.source,source);
+    const feed=await owner('admin.communications',{channel:'email',threadId:source.threadId});
+    assert.ok(feed.messages.some(m=>m.id===source.messageId && m.text===body));
+  }
+  const original=await execute('ceo','mail.send',{to:'kai@company.test',subject:'private subject',text:'First private body.',requestId:'brief'});
+  await pulse('kai',()=>({op:'reply',input:{text:'Second private body.'}}));
+  await check('kai',original,'First private body.');
+  const {messages}=await execute('ceo','mail.get',{threadId:original.threadId});
+  assert.equal(messages.length,2);
+  await pulse('ceo',()=>({op:'pass',input:{}}));
+  await check('ceo',{threadId:original.threadId,messageId:messages[1].id},'Second private body.');
+
+  const received=await mail.receive({employeeId:'noor',providerId:'external-source',from:'reader@example.org',to:'noor@company.test',
+    subject:'private subject',text:'External private body.'});
+  const leased=await execute('noor','worker.pulse',{workerId:'original'});
+  const {id:deliveryId,token}=leased.mail.delivery;
+  // Old residents persisted only the local inbox key, then staged their decision.
+  const id=createHash('sha256').update(JSON.stringify(['employee-turn-v2','noor','mail',received.messageId])).digest('hex');
+  assert.ok(await records.transact([{pk:'agenda#noor',sk:'current',expect:null,
+    value:{...leased.agenda,activeTurn:{channel:'mail',deliveryId}}}]));
+  await execute('noor','journal.stage',{id,index:0,decision:{op:'pass',input:{},nextWakeAt:Date.now()+60_000}});
+  await execute('noor','mail.release',{deliveryId,token});
+  assert.equal(await pulse('noor',()=>assert.fail('The replacement must recover its staged decision.')),'worked');
+  await check('noor',received,'External private body.',false);
+});
 
 test('the audited owner feed shows complete correspondence while personal chats and mailbox actions stay membership-scoped', async t=>{
   const {execute,records,mail,tick}=fixture(t);

@@ -56,7 +56,8 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
   const agenda = createAgenda({records,employee,checkLease(actor,source,token) {
     return (source.channel === 'chat' ? conversations : mail).checkLease(actor,source,token);
   },finishDelivery(actor,delivery,changes) {
-    if (delivery.channel === 'chat') return conversations.finishWithAgenda(actor,delivery,changes);
+    if (delivery.channel === 'chat') return conversations.finishWithAgenda(actor,delivery,
+      changes({conversationId:delivery.conversationId,messageId:delivery.messageId}));
     return mail.finishWithAgenda(actor,{deliveryId:delivery.deliveryId,token:delivery.token,replyText:delivery.reply},changes);
   }});
   const work = createWork({ records, employee, ceoId, getRun,

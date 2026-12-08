@@ -361,6 +361,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     async checkLease(actor,source,token) {
       const {msg} = await deliverable(actor,source);
       activeLease(await records.get(inbox(actor),deliveryKey(msg.id)),token);
+      return {conversationId:source.conversationId,messageId:msg.id};
     },
     finishWithAgenda:(actor,input,changes) => finish(actor,input,'ack',changes),
   };
