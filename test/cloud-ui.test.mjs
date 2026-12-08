@@ -109,6 +109,7 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   await page.getByLabel('Event type').fill('native.shell');
   await page.getByLabel('Outcome').selectOption('succeeded');
   await page.getByRole('button',{name:'Apply filters'}).click();
+  await page.getByRole('link',{name:'Clear filters',exact:true}).waitFor();
   await page.getByText('Shell command',{exact:true}).waitFor();
   await page.getByText('Git commit',{exact:true}).waitFor();
   await page.getByText('Exit code 0',{exact:true}).waitFor();
