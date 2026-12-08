@@ -18,7 +18,7 @@ export function createSesMailTransport({client,GetEmailIdentityCommand,SendEmail
     checkAfter=now()+30_000;
     return verified;
   }
-  return {isReady,async send(m) {
+  return {isReady,async send(m,contents) {
     const headers=[];
     if(m.inReplyTo) headers.push({Name:'In-Reply-To',Value:m.inReplyTo});
     const references=[...m.references];
@@ -32,20 +32,26 @@ export function createSesMailTransport({client,GetEmailIdentityCommand,SendEmail
       if(identity?.address?.toLowerCase()===m.to && /^[a-z2-7]{52}$/.test(identity.token??''))
         replyTo='owner-'+identity.token+'@'+domain;
     }
+    const wireAttachments=m.attachments?.map((file,index)=>({
+      FileName:file.filename,ContentType:file.contentType,RawContent:contents[index],
+      ContentDisposition:'ATTACHMENT',ContentTransferEncoding:'BASE64',
+    }));
     const response=await client.send(new SendEmailCommand({FromEmailAddress:m.from,
       ...(identityArn && {FromEmailAddressIdentityArn:identityArn}),Destination:{ToAddresses:[m.to]},
       ...(replyTo&&{ReplyToAddresses:[replyTo]}),ConfigurationSetName:configurationSet,EmailTags:[{Name:'company-mail-id',Value:m.id}],Content:{Simple:{
-        Subject:{Data:m.subject,Charset:'UTF-8'},Body:{Text:{Data:m.text,Charset:'UTF-8'}},Headers:headers}}}),
+        Subject:{Data:m.subject,Charset:'UTF-8'},Body:{Text:{Data:m.text || '\r\n',Charset:'UTF-8'}},Headers:headers,...(wireAttachments?.length && {Attachments:wireAttachments})}}}),
       {abortSignal:AbortSignal.timeout(10000)});
     return {providerId:response.MessageId};
   }};
 }
 
-export function createMailSender({records,store,transport,domain,topicArn,configurationSet,claimRecordsFor}) {
-  return async event=>{
+export function createMailSender({records,store,transport,attachments,domain,topicArn,configurationSet,claimRecordsFor}) {
+  return async (event,context)=>{
     if(event?.operation==='dispatch' && !event.Records) {
       // EventBridge invokes this role-isolated function with a fixed payload once per minute.
-      for(let i=0;i<10;i++) if(!await dispatchCompanyMail({records,store,transport,domain,claimRecordsFor})) break;
+      const canStartSend=()=>!context?.getRemainingTimeInMillis || context.getRemainingTimeInMillis()>20000;
+      for(let i=0;i<10 && canStartSend();i++)
+        if(!await dispatchCompanyMail({records,store,transport,attachments,domain,claimRecordsFor,canStartSend})) break;
       return {ok:true};
     }
     if(!Array.isArray(event?.Records)||!event.Records.length) throw new Error('Unexpected outbound mail event.');
@@ -66,7 +72,7 @@ export function createMailSender({records,store,transport,domain,topicArn,config
   };
 }
 let run;
-async function sendEvent(event) {
+async function sendEvent(event,context) {
   if(!run) {
     const {SESv2Client,GetEmailIdentityCommand,SendEmailCommand}=await import('@aws-sdk/client-sesv2');
     const tableName=process.env.PEROTTINO_STATE_TABLE,domain=process.env.PEROTTINO_MAIL_DOMAIN,configurationSet=process.env.PEROTTINO_MAIL_CONFIGURATION_SET;
@@ -94,13 +100,19 @@ async function sendEvent(event) {
       }
       return scoped.get(label);
     }
-    run=createMailSender({records,store,transport,domain,configurationSet,topicArn:process.env.PEROTTINO_MAIL_EVENTS_TOPIC_ARN,claimRecordsFor});
+    let attachments;
+    if (process.env.PEROTTINO_FILES_BUCKET) {
+      const {createMailAttachments}=await import('./mail-attachments.mjs');
+      const {createCompanyFiles,s3Blobs}=await import('./company-files.mjs');
+      attachments=createMailAttachments(createCompanyFiles({records,blobs:s3Blobs(process.env.PEROTTINO_FILES_BUCKET)}));
+    }
+    run=createMailSender({records,store,transport,attachments,domain,configurationSet,topicArn:process.env.PEROTTINO_MAIL_EVENTS_TOPIC_ARN,claimRecordsFor});
   }
-  return run(event);
+  return run(event,context);
 }
 
-export async function handler(event) {
-  try { return await sendEvent(event); }
+export async function handler(event,context) {
+  try { return await sendEvent(event,context); }
   catch(error) {
     operationFailure(event?.operation==='dispatch'?'mail.dispatch':'mail.receipt',
       {reason:'failed',httpStatus:error?.status ?? error?.$metadata?.httpStatusCode});

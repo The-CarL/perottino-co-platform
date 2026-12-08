@@ -1019,6 +1019,15 @@ dialog::backdrop {
 #dialog-content .details button {
   width: auto;
 }
+.mail-attachments {
+  padding-inline-start: 1.2rem;
+  overflow-wrap: anywhere;
+}
+.mail-attachments .link {
+  white-space: normal;
+  text-align: start;
+}
+
 .mail-text {
   white-space: pre-wrap;
 }

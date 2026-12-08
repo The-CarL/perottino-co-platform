@@ -31,6 +31,10 @@ Parameters:
   StateTableName:
     Type: String
     AllowedPattern: '[a-zA-Z0-9_.-]{3,255}'
+  CorporateFilesBucketName:
+    Type: String
+    AllowedPattern: '[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]'
+    Description: CorporateFilesBucketName output from the hosted stack owning StateTableName.
   LambdaImage:
     Type: String
     AllowedPattern: '[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9._/-]+@sha256:[a-f0-9]{64}'
@@ -79,6 +83,52 @@ Resources:
             Condition:
               StringEquals:
                 aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn: !Sub
+                  - 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:receipt-rule-set/${ActiveReceiptRuleSet}:receipt-rule/${ReceiptName}'
+                  - ReceiptName: !If [PreserveExistingNames, !Sub 'co-${ProjectScope}-mail', !Sub '${ResourceNamePrefix}-mail-receipt']
+  RawMail:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !If
+        - FactoryNamespace
+        - !Sub
+          - 'factory-${ProjectScope}-r-mail${StackSuffix}'
+          - StackSuffix: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+        - !Sub
+          - '${ResourceNamePrefix}-mail-receipts-${StackSuffix}'
+          - StackSuffix: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+      Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-receipts'}, {Key: 'perottino:purpose', Value: mail-receipts}]
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true}
+      VersioningConfiguration: {Status: Enabled}
+      LifecycleConfiguration:
+        Rules:
+          - {Id: ExpireReceivedMail, Prefix: incoming/, Status: Enabled, ExpirationInDays: 30, NoncurrentVersionExpiration: {NoncurrentDays: 1}}
+          - {Id: RemoveExpiredMarkers, Prefix: incoming/, Status: Enabled, ExpiredObjectDeleteMarker: true}
+  RawMailPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref RawMail
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: RequireTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt RawMail.Arn, !Sub '${RawMail.Arn}/*']
+            Condition: {Bool: {'aws:SecureTransport': 'false'}}
+          - Sid: ReceiveFromCompanyRule
+            Effect: Allow
+            Principal: {Service: ses.amazonaws.com}
+            Action: s3:PutObject
+            Resource: !Sub '${RawMail.Arn}/incoming/*'
+            Condition:
+              StringEquals: {'aws:SourceAccount': !Ref 'AWS::AccountId'}
               ArnEquals:
                 aws:SourceArn: !Sub
                   - 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:receipt-rule-set/${ActiveReceiptRuleSet}:receipt-rule/${ReceiptName}'
@@ -135,14 +185,22 @@ Resources:
                 Condition:
                   'Null': {'dynamodb:LeadingKeys': 'false'}
                   ForAllValues:StringLike:
-                    dynamodb:LeadingKeys: [DIRECTORY, 'V2#mail-routing', 'V2#mail-threads', 'V2#mail-messages', 'V2#mail-references', 'V2#mail-provider', 'V2#mail-folder#*']
+                    dynamodb:LeadingKeys: [DIRECTORY, 'V2#mail-routing', 'V2#mail-threads', 'V2#mail-messages', 'V2#mail-references', 'V2#mail-provider', 'V2#mail-folder#*', 'V2#file-index', 'V2#file-publish', 'V2#file-parts#mail-ingress', 'V2#file-request#mail-ingress#*']
               - Effect: Allow
                 Action: [dynamodb:UpdateItem]
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${StateTableName}'
                 Condition:
                   'Null': {'dynamodb:LeadingKeys': 'false'}
                   ForAllValues:StringLike:
-                    dynamodb:LeadingKeys: ['V2#mail-routing', 'V2#mail-threads', 'V2#mail-messages', 'V2#mail-references', 'V2#mail-thread#*', 'V2#mail-folder#*', 'V2#mail-inbox#*', 'V2#event-id', 'V2#company-events']
+                    dynamodb:LeadingKeys: ['V2#mail-routing', 'V2#mail-threads', 'V2#mail-messages', 'V2#mail-references', 'V2#mail-thread#*', 'V2#mail-folder#*', 'V2#mail-inbox#*', 'V2#event-id', 'V2#company-events', 'V2#file-index', 'V2#file-publish', 'V2#file-history#mail/attachments/*', 'V2#file-parts#mail-ingress', 'V2#file-request#mail-ingress#*']
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${RawMail.Arn}/incoming/*'
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:s3:::${CorporateFilesBucketName}/objects/*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${CorporateFilesBucketName}/company/mail/attachments/*'
               - !If
                 - HasOwnerMail
                 - {Effect: Allow, Action: 'secretsmanager:GetSecretValue', Resource: !Ref OwnerMailSecretArn}
@@ -162,8 +220,8 @@ Resources:
       Code: {ImageUri: !Ref LambdaImage}
       ImageConfig: {Command: [src/email-ingress.handler]}
       Role: !GetAtt MailRole.Arn
-      Timeout: 45
-      MemorySize: 512
+      Timeout: 300
+      MemorySize: 1024
       Environment:
         Variables:
           PEROTTINO_TELEMETRY: logs
@@ -172,6 +230,9 @@ Resources:
           PEROTTINO_STATE_TABLE: !Ref StateTableName
           PEROTTINO_MAIL_DOMAIN: !Ref MailDomain
           PEROTTINO_MAIL_TOPIC_ARN: !Ref Topic
+          PEROTTINO_MAIL_RAW_BUCKET: !Ref RawMail
+          PEROTTINO_MAIL_RAW_PREFIX: incoming/
+          PEROTTINO_FILES_BUCKET: !Ref CorporateFilesBucketName
           PEROTTINO_RESIDENT: '1'
           PEROTTINO_MAIL_OWNER_SECRET_ARN: !Ref OwnerMailSecretArn
   DeliveryFailure:
@@ -199,7 +260,7 @@ Resources:
       RedrivePolicy: {deadLetterTargetArn: !GetAtt Failures.Arn}
   Receipt:
     Type: AWS::SES::ReceiptRule
-    DependsOn: [TopicPolicy, Subscription]
+    DependsOn: [RawMailPolicy, TopicPolicy, Subscription]
     Properties:
       RuleSetName: !Ref ActiveReceiptRuleSet
       Rule:
@@ -208,7 +269,7 @@ Resources:
         ScanEnabled: true
         Recipients: [!Ref MailDomain]
         Actions:
-          - SNSAction: {TopicArn: !Ref Topic, Encoding: Base64}
+          - S3Action: {BucketName: !Ref RawMail, ObjectKeyPrefix: incoming/, TopicArn: !Ref Topic}
   ConfigurationSet:
     Type: AWS::SES::ConfigurationSet
     Properties:
@@ -274,7 +335,7 @@ Resources:
                 Condition:
                   'Null': {'dynamodb:LeadingKeys': 'false'}
                   ForAllValues:StringLike:
-                    dynamodb:LeadingKeys: [DIRECTORY, 'COMPANY#GATE', 'V2#mail-outbox', 'V2#mail-attempts', 'V2#mail-provider', 'V2#mail-messages']
+                    dynamodb:LeadingKeys: [DIRECTORY, 'COMPANY#GATE', 'V2#mail-outbox', 'V2#mail-attempts', 'V2#mail-provider', 'V2#mail-messages', 'V2#file-history#*']
               - Effect: Allow
                 Action: [dynamodb:UpdateItem]
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${StateTableName}'
@@ -282,6 +343,9 @@ Resources:
                   'Null': {'dynamodb:LeadingKeys': 'false'}
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['V2#mail-outbox', 'V2#mail-attempts', 'V2#mail-provider', 'V2#mail-messages', 'V2#event-id', 'V2#company-events']
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${CorporateFilesBucketName}/objects/*'
               - Effect: Allow
                 Action: 'ses:GetEmailIdentity'
                 Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${MailDomain}'
@@ -332,6 +396,7 @@ Resources:
           PEROTTINO_MAIL_CONFIGURATION_SET: !Ref ConfigurationSet
           PEROTTINO_MAIL_IDENTITY_ARN: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${MailDomain}'
           PEROTTINO_MAIL_EVENTS_TOPIC_ARN: !Ref EventsTopic
+          PEROTTINO_FILES_BUCKET: !Ref CorporateFilesBucketName
           PEROTTINO_MAIL_OWNER_SECRET_ARN: !Ref OwnerMailSecretArn
   SenderFailure:
     Type: AWS::Lambda::EventInvokeConfig
@@ -374,6 +439,8 @@ Resources:
       Principal: events.amazonaws.com
       SourceArn: !GetAtt OutboxClock.Arn
 Outputs:
+  RawMailBucketName:
+    Value: !Ref RawMail
   InboundFunctionName:
     Value: !Ref MailFunction
   OutboundFunctionName:

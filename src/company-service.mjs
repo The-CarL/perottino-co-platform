@@ -14,6 +14,7 @@ import { createSettings } from './company-settings.mjs';
 import { createKnowledge } from './company-knowledge.mjs';
 import { createGovernance } from './company-governance.mjs';
 import { createCompanyMail } from './company-mail.mjs';
+import { createMailAttachments } from './mail-attachments.mjs';
 import { createPayments } from './company-payments.mjs';
 import { createProjects } from './company-projects.mjs';
 import { isChiefExecutive } from './executive.mjs';
@@ -52,7 +53,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
   const governance = createGovernance({records,store});
   const files = adapters.blobs && createCompanyFiles({records,blobs:adapters.blobs,employee});
   const settings = createSettings({records,employee,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
-  const mail = createCompanyMail({records,store,getRun,...adapters.mail,transport:adapters.mailTransport?.(records)});
+  const mail = createCompanyMail({records,store,getRun,attachments:files && createMailAttachments(files),...adapters.mail,transport:adapters.mailTransport?.(records)});
   const agenda = createAgenda({records,employee,checkLease(actor,source,token) {
     return (source.channel === 'chat' ? conversations : mail).checkLease(actor,source,token);
   },finishDelivery(actor,delivery,changes) {

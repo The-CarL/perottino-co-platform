@@ -16,7 +16,7 @@ const operations = new Set([
 const knownValues = new Set([
   'commented','merged','passed','sent','delivered','bounced','complained','received','ignored','uncertain',
   'invalid_request','invalid_source','invalid_public_files','invalid_module','build_failed','missing_tests','test_failed','time_limit','invalid_result',
-  'mail_filtered','invalid_sender','unknown_recipient','setup_notice','company_inactive','stale_receipt',
+  'mail_filtered','mail_too_large','attachment_limit','invalid_sender','unknown_recipient','setup_notice','company_inactive','stale_receipt',
   'review_required','reviewer_unconfigured','branch_blocked','sender_unready','sender_unavailable','provider_rejected','stale_attempt',
   'pulse', 'message', 'goal', 'task', 'review', 'blocker', 'owner', 'employee', 'system', 'ceo', 'factory', 'chat', 'inbox',
   'hire', 'fire', 'pause', 'resume', 'plan', 'create_goal', 'create_task', 'submit', 'progress', 'browse',
@@ -39,7 +39,7 @@ const commandNames = new Set([
   'task.block', 'task.wait', 'task.resume', 'journal.get', 'journal.stage', 'journal.confirm', 'journal.fail',
   'activity.timeline','activity.record','ask.manager','dm.send','group.create','group.send','reply','pass','browse','search','journal.inspect','communications.list', 'communications.read', 'admin.communications', 'admin.conversations', 'admin.messages', 'admin.events', 'admin.goals', 'admin.tasks',
   'directory.list', 'directory.get', 'directory.team', 'employee.hire', 'employee.pause', 'employee.resume', 'employee.fire',
-  'files.list','files.read','files.write','files.versions','files.part','files.commit','soul.get',
+  'files.list','files.read','files.write','files.versions','files.part','files.commit','files.fromWorkspace','files.toWorkspace','soul.get',
   'settings.preferences','settings.prefer','settings.summary','settings.applied','settings.effective','settings.get','settings.history','settings.update','settings.restore',
   'knowledge.list','knowledge.save','knowledge.forget','browser.list','browser.view','browser.start','browser.stop',
   'browser.takeover','browser.release','browser.profile.grant','browser.profile.revoke','browser.navigate','browser.input',

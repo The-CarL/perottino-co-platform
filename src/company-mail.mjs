@@ -15,8 +15,9 @@ const keyPattern = /^[a-f0-9]{64}$/;
 const domainPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const padded = n => String(n).padStart(13,'0');
 const receipt = (threadId, messageId, status) => ({ threadId, messageId, status });
-function requireText(value, max, header = false) {
-  if (typeof value !== 'string' || !value.trim() || value.length > max || !value.isWellFormed() ||
+function requireText(value, max, header = false, allowEmpty = false) {
+  if (allowEmpty && value === undefined) return '';
+  if (typeof value !== 'string' || (!allowEmpty && !value.trim()) || value.length > max || !value.isWellFormed() ||
       (header ? /[\x00-\x1f\x7f]/ : /[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]/).test(value)) throw failMail(400,'Invalid mail text.');
   return value.trim();
 }
@@ -46,10 +47,20 @@ export function rfcId(value) {
     !/[<>()\s]/.test(value.slice(1,-1)) ? value : null;
 }
 const publicThread = t => ({ id:t.id, subject:t.subject, members:t.members, contact:t.contact, createdAt:t.createdAt, updatedAt:t.updatedAt });
+function attachmentFields(message) {
+  return message.attachments?.length ? {attachments:message.attachments} : {};
+}
+function attachmentFingerprint(refs) {
+  if (refs === undefined) return [];
+  if (!Array.isArray(refs) || refs.some(ref => !ref || typeof ref !== 'object' || Array.isArray(ref)))
+    throw failMail(400,'Supply an array of attachment references.');
+  // Omitted attachments preserve the request hash of every pre-attachment message.
+  return refs.length ? [refs.map(ref => Object.keys(ref).sort().map(key => [key,ref[key]]))] : [];
+}
 function publicMessage(m) {
   const {id,subject,from,to,text,createdAt,direction,status,inReplyTo,trustedOwner}=m;
   return {id,subject,from,to,text,createdAt,direction,status,inReplyTo,trustedOwner:Boolean(trustedOwner),
-    ...(m.deliveryError && {deliveryError:m.deliveryError})};
+    ...attachmentFields(m),...(m.deliveryError && {deliveryError:m.deliveryError})};
 }
 function options(input) {
   const {limit=35,after}=input;
@@ -69,7 +80,7 @@ export async function mailRetry(fn) {
   throw failMail(503,'Mail changed concurrently. Retry the same request.');
 }
 
-export function createCompanyMail({records,store,getRun,domain='company.invalid',externalEnabled=false,transport,now=Date.now}) {
+export function createCompanyMail({records,store,getRun,domain='company.invalid',externalEnabled=false,transport,attachments,now=Date.now}) {
   if(!domainPattern.test(domain)) throw new TypeError('Invalid company mail domain.');
   const outbound=transport?.localCapture ? 'capture' : externalEnabled ? 'ses' : 'disabled';
   const people=()=>store.listEmployees ? store.listEmployees() : store.directory();
@@ -93,6 +104,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
   }
   async function append(args, completion) {
     const {id,requestHash,sender,recipient,to,from,subject,text,direction,contact,members}=args;
+    let pinned=args.attachments;
     return mailRetry(async()=>{
       const old=await records.get('mail-messages',id);
       if(old) {
@@ -100,6 +112,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
         if(completion?.agenda) throw failMail(409,'Mail reply has already been recorded.');
         return receipt(old.threadId,old.id,old.status);
       }
+      if (args.resolveAttachments && !pinned) pinned=await args.resolveAttachments();
       const when=now(),at=new Date(when).toISOString();
       const threadId=args.threadId??mailHash('thread',id);
       const current=await records.get('mail-threads',threadId);
@@ -116,7 +129,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
         createdAt:current?.createdAt??at,updatedAt:new Date(updated).toISOString()};
       const status=direction==='outbound'?'queued':direction==='inbound'?'received':'delivered';
       const msg={id,threadId,requestHash,seq,from,to,sender:sender??null,recipient:recipient??null,subject,text,direction,status,createdAt:at,
-        inReplyTo:args.inReplyTo??null,references:args.references??[],rfcMessageId:args.rfcMessageId??null,
+        ...(pinned?.length && {attachments:pinned}),inReplyTo:args.inReplyTo??null,references:args.references??[],rfcMessageId:args.rfcMessageId??null,
         trustedOwner:Boolean(args.trustedOwner),ownerReplyRoute:Boolean(args.ownerReplyRoute),canReply:args.canReply!==false};
       const changes=[writeMail('mail-messages',id,msg),writeMail('mail-threads',threadId,thread,current?.version??null),
         writeMail('mail-thread#'+threadId,sk,{id}),
@@ -161,7 +174,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     // Ingress already has the routing directory and can attribute the message
     // without granting the mail Lambda access to the factory control partition.
     const chief=roster.find(person=>person.desiredState!=='fired' && isChiefExecutive(person));
-    return append({id,runId:chief?.id,actor:input.trustedOwner===true?'owner':'external',requestHash:mailHash(input.providerId,employee.id,from,subject,text),...linked,from,to,subject,text,members:[employee.id],
+    return append({id,runId:chief?.id,actor:input.trustedOwner===true?'owner':'external',requestHash:mailHash(input.providerId,employee.id,from,subject,text),...attachmentFields(input),...linked,from,to,subject,text,members:[employee.id],
       recipient:employee.id,direction:'inbound',contact:from,rfcMessageId:rfcId(input.rfcMessageId),inReplyTo:refs.at(-1),references:refs,
       trustedOwner:input.trustedOwner===true,allowThreading:input.allowThreading!==false,canReply:input.canReply!==false,notify:input.notify!==false});
   }
@@ -171,7 +184,8 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     const user=await store.employee(employeeId);
     if(!user||user.desiredState!=='active') throw failMail(403,'Active employee required for sending mail.');
     const id=mailHash('sent',actor,employeeId,requestKey(input.requestId));
-    const text=requireText(input.text,16000),reply=op==='mail.reply';
+    const fingerprint=attachmentFingerprint(input.attachments);
+    const text=requireText(input.text,16000,false,fingerprint.length>0),reply=op==='mail.reply';
     let target,subject,thread,from=user.handle+'@'+domain,refs=[],anchor;
     if(reply) {
       thread=await threadFor(employeeId,input.threadId);
@@ -193,13 +207,17 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     const peer=internal?mailRoute(target,domain,await people()):null;
     if(internal&&(!peer||peer.id===employeeId||thread && !thread.members.includes(peer.id))) throw failMail(404,'Company recipient is unavailable.');
     if(!internal && outbound==='disabled') throw failMail(503,'External mail is disabled.');
-    const result=await append({id,actor,requestHash:mailHash(op,input.to??null,input.threadId??null,input.messageId??null,subject,text),
+    const resolveAttachments=fingerprint.length ? async () => {
+      if (!attachments) throw failMail(503,'Mail attachment storage is unavailable.');
+      return attachments.resolve(actor,input.attachments);
+    } : undefined;
+    const result=await append({id,actor,resolveAttachments,requestHash:mailHash(op,input.to??null,input.threadId??null,input.messageId??null,subject,text,...fingerprint),
       threadId:thread?.id,from,to:target,subject,text,members:peer?[employeeId,peer.id].sort():[employeeId],
       sender:employeeId,recipient:peer?.id,direction:peer?'internal':'outbound',contact:peer?null:target,references:refs,inReplyTo:refs.at(-1),
       notify:!completion || completion.agenda,ownerReplyRoute:!peer && isChiefExecutive(user) && (anchor?.trustedOwner || anchor?.ownerReplyRoute),rfcMessageId:peer?'<'+id+'@'+domain+'>':null},completion);
     if(!peer && transport?.localCapture) {
       const {dispatchCompanyMail}=await import('./company-mail-outbox.mjs');
-      await dispatchCompanyMail({records,store,domain,transport,now});
+      await dispatchCompanyMail({records,store,domain,transport,attachments,now});
     }
     return result;
   }
@@ -227,7 +245,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
         }
         const token=randomUUID(),expires=now()+lease;
         if(await records.transact([writeMail(pk,d.sk,{...mailValue(d),until:expires,token,attempts:d.attempts+1,...(durable && {durable:true})},d.version)]))
-          return {delivery:{id:d.sk,token,threadId:msg.threadId,messageId:msg.id,from:msg.from,to:msg.to,subject:msg.subject,text:msg.text,
+          return {delivery:{id:d.sk,token,threadId:msg.threadId,messageId:msg.id,from:msg.from,to:msg.to,subject:msg.subject,text:msg.text,...attachmentFields(msg),
             senderId:msg.sender,external:msg.direction==='inbound',trustedOwner:msg.trustedOwner,canReply:msg.canReply && (msg.direction!=='inbound'||outbound!=='disabled')}};
       });
     }
@@ -278,7 +296,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     const msg=await records.get('mail-messages',event.messageId);
     if (!msg || msg.threadId!==thread.id) throw failMail(404,'Mail message not found.');
     if (!inCompanyRun(run,msg.createdAt)) return null;
-    return {channel:'email',id:msg.id,at:event.at ?? msg.createdAt,text:msg.text,senderId:msg.sender,members:thread.members,
+    return {channel:'email',id:msg.id,at:event.at ?? msg.createdAt,text:msg.text,...attachmentFields(msg),senderId:msg.sender,members:thread.members,
       threadId:thread.id,subject:msg.subject,from:msg.from,to:msg.to,direction:msg.direction,status:msg.status};
   }
   return {receive,routesForReceipt,canUseSource,inspectMessage,

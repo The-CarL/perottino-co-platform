@@ -66,6 +66,42 @@ async function mailPage(token, inspect = false) {
   await load();
 }
 
+function attachmentPicker() {
+  const input = el('input', {type:'file', multiple:true});
+  const selected = new WeakMap();
+  const fieldNode = field('Attachments', input);
+  fieldNode.append(sectionNote('Up to 10 files, 10 MiB total. Selected files are saved in the shared company drive.'));
+  async function upload() {
+    const files = Array.from(input.files);
+    if (files.length > 10 || files.reduce((sum,file)=>sum+file.size,0) > 10 * 1024 * 1024)
+      throw Error('Choose up to 10 files totaling 10 MiB or less.');
+    const attachments = [];
+    for (const file of files) {
+      let entry = selected.get(file);
+      if (!entry) {
+        entry = {path:'mail/outgoing/' + crypto.randomUUID() + '/attachment'};
+        selected.set(file,entry);
+      }
+      if (!entry.reference) {
+        const {file:stored} = await uploadBlob(entry.path,file,0);
+        entry.reference = {path:stored.path,version:stored.version,filename:file.name,...(file.type && {contentType:file.type})};
+      }
+      attachments.push(entry.reference);
+    }
+    return attachments.length ? {attachments} : {};
+  }
+  return {field:fieldNode,upload};
+}
+
+function mailAttachmentList(attachments) {
+  if (!attachments?.length) return null;
+  return el('ul', {'aria-label':'Email attachments',class:'mail-attachments'}, attachments.map(attachment=>
+    el('li', {}, btn('Download ' + attachment.filename, async () => {
+      const {file} = await api('files.read',{path:attachment.path,version:attachment.version});
+      await downloadFile(file,attachment.filename);
+    },{class:'link'}), ' · ' + attachment.size.toLocaleString() + ' bytes')));
+}
+
 async function composeEmail(preselected) {
   const senders = activeEmployees().filter(a => a.desiredState === 'active');
   const selected = senders.find(a => a.id === preselected) || senders[0];
@@ -73,7 +109,8 @@ async function composeEmail(preselected) {
   const { domain, outbound } = await api('mail.list', {employeeId:selected.id, limit:1});
   const sender = optionSelect('employeeId', senders.map(a => [a.id, a.name + ' · ' + a.role]), selected.id);
   const to = textControl('to', '', { type: 'email' });
-  const body = textControl('text', '', { multiline: true, rows: 7 });
+  const body = textControl('text', '', { multiline: true, rows: 7, required:false });
+  const attachments = attachmentPicker();
   const files = fileLinkPicker(body);
   files.hidden = true;
   to.addEventListener('input', () => {
@@ -90,11 +127,12 @@ async function composeEmail(preselected) {
       field('To', to),
       field('Subject', textControl('subject', '', { max: 200 })),
       field('Email message', body),
+      attachments.field,
       files,
     ],
     'Send email',
     async (data) => {
-      const result = await change('mail.send', Object.fromEntries(data));
+      const result = await change('mail.send', {...Object.fromEntries(data), ...await attachments.upload()});
       await render();
       await mailThread(result.threadId);
     },
@@ -121,6 +159,7 @@ async function mailThread(threadId, inspect = false) {
           sectionNote('To ' + m.to),
           sectionNote([date(m.createdAt), label(m.direction), label(m.status)].filter(Boolean).join(' · ')),
           el('p', { class: 'mail-text' }, protectedMessageText(m.text)),
+          mailAttachmentList(m.attachments),
           !inspect && senders.length ? btn('Reply to this message', () => reply(m), { class: 'link' }) : null,
         ),
       );
@@ -130,18 +169,20 @@ async function mailThread(threadId, inspect = false) {
       'employeeId',
       senders.map((a) => [a.id, a.name + ' · ' + a.role]),
     );
-    const body = textControl('text', '', { multiline: true, rows: 7 });
+    const body = textControl('text', '', { multiline: true, rows: 7, required:false });
+    const attachments = attachmentPicker();
     form(
       'Reply to email',
       [
         sectionNote(thread.subject + ' · ' + mailModeLabel(result.outbound)),
         field('Reply as', sender),
         field('Email reply', body),
+        attachments.field,
         thread.contact ? null : fileLinkPicker(body),
       ],
       'Send reply',
       async (data) => {
-        await change('mail.reply', { threadId, messageId: m.id, ...Object.fromEntries(data) });
+        await change('mail.reply', { threadId, messageId: m.id, ...Object.fromEntries(data), ...await attachments.upload() });
         await mailThread(threadId);
       },
     );

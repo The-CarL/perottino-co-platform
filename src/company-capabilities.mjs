@@ -1,5 +1,6 @@
 import {interactiveResource} from './browser.mjs';
 import {isChiefExecutive} from './executive.mjs';
+import {transferWorkspaceFile} from './mail-workspace.mjs';
 // The runtime supplies the actor, lease and idempotency keys. Decisions
 // describe business inputs only; no decision can call a generic broker command.
 export const capabilityFields = {
@@ -12,6 +13,7 @@ export const capabilityFields = {
   'communications.read':{channel:'string',threadId:'string',messageId:'string',offset:'?integer'},
   'messages.receipts':{peerId:'?string',conversationId:'?string',messageId:'?string',expectedText:'?string',beforeSeq:'?integer'},
   'files.list':{prefix:'?string',after:'?string'}, 'files.read':{path:'string',version:'?integer',offset:'?integer'},
+  'files.fromWorkspace':{localPath:'string',path:'string'}, 'files.toWorkspace':{path:'string',version:'integer',localPath:'string'},
   'files.write':{path:'string',text:'string',expectedVersion:'?integer'}, 'files.versions':{path:'string'},
   'soul.get':{}, 'settings.effective':{}, 'settings.summary':{employeeId:'string'}, 'settings.preferences':{},
   'settings.prefer':{expectedVersion:'integer',field:'string',value:'?string'}, 'knowledge.list':{projectId:'?string'},
@@ -21,8 +23,8 @@ export const capabilityFields = {
   'browser.input':{sessionId:'string',kind:'inputKind',x:'?integer',y:'?integer',key:'?string',text:'?string'},
   'browser.download':{sessionId:'string',url:'string',path:'string'},'browser.screenshot':{sessionId:'string',path:'string'},
   'browser.stop':{sessionId:'string',saveProfile:'?boolean'},
-  'mail.send':{to:'string',subject:'string',text:'string'},
-  'mail.reply':{threadId:'string',messageId:'string',text:'string'}, 'mail.list':{}, 'mail.get':{threadId:'string'},
+  'mail.send':{to:'string',subject:'string',text:'?mailBody',attachments:'?attachments'},
+  'mail.reply':{threadId:'string',messageId:'string',text:'?mailBody',attachments:'?attachments'}, 'mail.list':{}, 'mail.get':{threadId:'string'},
   'promotion.list':{after:'?string'}, 'governance.get':{employeeId:'?string'}, 'promotion.propose':{employeeId:'string',evidenceTaskIds:'?array',evidenceAgendaRevisions:'?integerArray',
     firstHireCase:'string',projectId:'string',roles:'array',maxDirectReports:'integer'},
   'promotion.approve':{proposalId:'string'}, 'grant.revoke':{employeeId:'string'},
@@ -48,6 +50,7 @@ export function capabilitiesFor(ctx) {
   if (isExternalMail(ctx)) return [];
   if (ctx.kind === 'blocker') return ['files.list','files.read','task.resume'];
   const ops = [...read,...write,'messages.receipts','project.create','project.handoff','project.review','project.merge.confirm'];
+  if (ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess === true) ops.push('files.fromWorkspace','files.toWorkspace');
   if (ctx.canReadAwsCosts === true) ops.push('cost.report');
   if (isChiefExecutive(ctx.agent)) ops.push('promotion.approve','grant.revoke');
   // Historical work records can still be resumed by their original callers.
@@ -95,6 +98,10 @@ function journalReferences(value = {}) {
 
 export async function useCapability(op,input,{ctx,unit,execute,call,browse,signal}) {
   if (!Object.hasOwn(capabilityFields,op)) throw new Error('Unknown employee capability.');
+  if (op === 'files.fromWorkspace' || op === 'files.toWorkspace') {
+    if (!capabilitiesFor(ctx).includes(op)) throw new Error('This turn has no native employee workspace.');
+    return small(await transferWorkspaceFile(op,input,{execute,call,workspace:process.env.PEROTTINO_WORKSPACE,actorId:ctx.agent.id}));
+  }
   if (op === 'journal.inspect') {
     const {entry}=await execute('journal.get',{id:input.turnId});
     return small({turnId:input.turnId,steps:entry.steps.map(({decision,result},index)=>{
@@ -190,7 +197,7 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   }
   if(op==='mail.get') {
     const result=await execute(op,input);
-    return small({thread:result.thread,messages:result.messages?.map(({id,subject,text,from,createdAt})=>({id,subject,text,from,createdAt}))});
+    return small({thread:result.thread,messages:result.messages?.map(({id,subject,text,from,createdAt,attachments})=>({id,subject,from,createdAt,...(attachments?.length && {attachments}),text}))});
   }
   if(op==='files.read') {
     const { offset = 0, ...selector } = input;

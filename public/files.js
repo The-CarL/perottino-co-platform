@@ -196,9 +196,9 @@ async function fileBlob(file) {
   }
   return new Blob(chunks, { type: 'application/octet-stream' });
 }
-async function downloadFile(file) {
+async function downloadFile(file, filename = file.path.split('/').at(-1)) {
   const url = URL.createObjectURL(await fileBlob(file));
-  const a = el('a', { href: url, download: file.path.split('/').at(-1) });
+  const a = el('a', { href: url, download: filename });
   document.body.append(a);
   a.click();
   a.remove();

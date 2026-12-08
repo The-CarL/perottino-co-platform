@@ -189,17 +189,86 @@ test('an in-flight SES routing write cannot outlive the enrolled chief',async()=
   assert.deepEqual(await receive(event(current)),{delivered:0,ignored:1});
   assert.equal(checked,1);
 });
+test('SES S3 receipts load only their exact object and expose attachments after a current recipient is established',async()=>{
+  const blob=Buffer.alloc(180*1024,0x92);
+  const bytes=Buffer.from([
+    'From: founder@example.net','To: mara@'+domain,'Subject: New diagram','MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="example-test"','','--example-test','Content-Type: text/plain','','See attached.',
+    '--example-test','Content-Type: application/pdf','Content-Disposition: attachment; filename="diagram.pdf"',
+    'Content-Transfer-Encoding: base64','',blob.toString('base64'),'--example-test--',''
+  ].join('\r\n'));
+  const m=fixture(['ceo@'+domain]);
+  delete m.content;
+  const rawBucket='private-mail';
+  m.receipt.action={type:'S3',bucketName:rawBucket,objectKey:'incoming/'+m.mail.messageId};
+  let reads=0,publication=0;
+  let chief=employees[0];
+  const delivered=[];
+  let storeError;
+  const descriptor={path:'mail/test/1',version:1,filename:'diagram.pdf',contentType:'application/pdf',size:blob.length};
+  const receive=createEmailIngress({store:{listEmployees:async()=>[chief]},domain,topicArn,rawBucket,
+    getRawMail:async key=>{assert.equal(key,'incoming/receipt-123');reads++;return bytes;},
+    attachments:{async storeInbound(id,parts) {
+      publication++;
+      if(storeError) throw storeError;
+      assert.equal(id,'receipt-123');assert.equal(parts.length,1);
+      assert.equal(parts[0].filename,'diagram.pdf');assert.deepEqual(Buffer.from(parts[0].content),blob);
+      return [descriptor];
+    }},mail:{receive:async row=>{delivered.push(row);return {};}}});
+  assert.deepEqual(await receive(event(m)),{delivered:1,ignored:0});
+  assert.deepEqual(delivered[0].attachments,[descriptor]);assert.equal(delivered[0].text.trim(),'See attached.');
+  for(const changed of [{bucketName:'other'},{objectKey:'incoming/other'},{objectKey:'secret/document'}]) {
+    const invalid=structuredClone(m);
+    Object.assign(invalid.receipt.action,changed);
+    await assert.rejects(receive(event(invalid)),/object location/);
+  }
+  assert.equal(reads,1);assert.equal(publication,1);
+  const unknown=structuredClone(m);unknown.receipt.recipients=['unknown@'+domain];
+  assert.deepEqual(await receive(event(unknown)),{delivered:0,ignored:1});
+  assert.equal(publication,1);
+  storeError=Object.assign(new Error('Attachment limit'),{status:413});
+  assert.deepEqual(await receive(event(m)),{delivered:1,ignored:0});
+  assert.match(delivered[1].text,/See attached.[\s\S]*Attachments omitted/);
+  assert.equal(delivered[1].attachments,undefined);
+  storeError=Object.assign(new Error('Retired'),{code:'FOUNDATION_GUARD_DENIED'});
+  assert.deepEqual(await receive(event(m)),{delivered:0,ignored:1});
+  const before=reads;
+  chief={...employees[0],createdAt:'2099-01-01T00:00:00.000Z'};
+  assert.deepEqual(await receive(event(m)),{delivered:0,ignored:1});
+  assert.equal(reads,before);
+});
+
 test('optional receiving and sending roles isolate SES, event origins and foundation writes',()=>{
   const stack=new Stack(new App(),'Mail');new CfnInclude(stack,'Records',{templateFile:fileURLToPath(new URL('../infra/inbound-email.yaml',import.meta.url))});
   const {Resources:r,Parameters,Conditions,Rules}=Template.fromStack(stack).toJSON();
   assert.deepEqual(r.Receipt.Properties.Rule.Recipients,[{Ref:'MailDomain'}]);
-  assert.equal(r.Receipt.Properties.Rule.Actions[0].SNSAction.Encoding,'Base64');assert.equal(r.Receipt.Properties.Rule.ScanEnabled,true);
+  assert.deepEqual(r.Receipt.Properties.Rule.Actions,[{
+    S3Action:{BucketName:{Ref:'RawMail'},ObjectKeyPrefix:'incoming/',TopicArn:{Ref:'Topic'}},
+  }]);
+  assert.equal(r.Receipt.Properties.Rule.ScanEnabled,true);
+  const rawBucket=r.RawMail.Properties;
+  const [namespace,scoped,portable]=rawBucket.BucketName['Fn::If'];
+  assert.equal(namespace,'FactoryNamespace');
+  assert.equal(scoped['Fn::Sub'][0],'factory-${ProjectScope}-r-mail${StackSuffix}');
+  assert.equal(portable['Fn::Sub'][0],'${ResourceNamePrefix}-mail-receipts-${StackSuffix}');
+  assert.equal(rawBucket.VersioningConfiguration.Status,'Enabled');
+  assert.ok(Object.values(rawBucket.PublicAccessBlockConfiguration).every(value=>value===true));
+  assert.ok(rawBucket.LifecycleConfiguration.Rules.some(rule=>rule.Prefix==='incoming/' && rule.ExpirationInDays===30));
+  const sesWrite=r.RawMailPolicy.Properties.PolicyDocument.Statement.find(statement=>statement.Sid==='ReceiveFromCompanyRule');
+  assert.deepEqual(sesWrite.Principal,{Service:'ses.amazonaws.com'});
+  assert.equal(sesWrite.Action,'s3:PutObject');
+  assert.deepEqual(sesWrite.Condition,r.TopicPolicy.Properties.PolicyDocument.Statement[0].Condition);
+  assert.deepEqual(sesWrite.Resource,{'Fn::Sub':'${RawMail.Arn}/incoming/*'});
+  assert.ok(r.Receipt.DependsOn.includes('RawMailPolicy'));
+  assert.deepEqual(r.MailFunction.Properties.Environment.Variables.PEROTTINO_MAIL_RAW_BUCKET,{Ref:'RawMail'});
+  assert.equal(r.MailFunction.Properties.Environment.Variables.PEROTTINO_MAIL_RAW_PREFIX,'incoming/');
   assert.deepEqual(r.InvokePermission.Properties.SourceArn,{Ref:'Topic'});assert.deepEqual(r.EventPermission.Properties.SourceArn,{Ref:'EventsTopic'});
   assert.equal([r.ClockPermission.Properties.SourceArn['Fn::GetAtt']].flat().join('.'),'OutboxClock.Arn');
   for(const [fn,service] of [[r.MailFunction,'mail-in'],[r.Sender,'mail-out']]) {
     const env=fn.Properties.Environment.Variables;
     assert.equal(env.PEROTTINO_TELEMETRY,'logs');
     assert.equal(env.PEROTTINO_SERVICE,service);
+    assert.deepEqual(env.PEROTTINO_FILES_BUCKET,{Ref:'CorporateFilesBucketName'});
     assert.deepEqual(env.PEROTTINO_SCOPE,{Ref:'ProjectScope'});
   }
   assert.equal(Parameters.ExistingDeployment.Default, undefined);
@@ -219,7 +288,12 @@ test('optional receiving and sending roles isolate SES, event origins and founda
   assert.deepEqual(r.Sender.Properties.LoggingConfig.LogGroup, {Ref:'SenderLogs'});
   const inbound=JSON.stringify(r.MailRole.Properties.Policies);
   assert.match(inbound,/V2#mail-/);assert.doesNotMatch(inbound,/ses:Send|ses:GetEmailIdentity|ecs:RunTask|FACTORY#CONTROL|mail-outbox/);
+  assert.match(inbound,/V2#file-history#mail\/attachments\/\*/);
+  assert.match(inbound,/V2#file-parts#mail-ingress/);
   const sender=JSON.stringify(r.SenderRole.Properties.Policies);
+  assert.doesNotMatch(sender,/RawMail|s3:PutObject|s3:ListBucket|s3:DeleteObject/);
+  assert.match(sender,/V2#file-history#/);
+  assert.match(sender,/s3:GetObject/);
   assert.match(sender,/ses:SendEmail/);assert.match(sender,/ses:FromAddress/);assert.doesNotMatch(sender,/SendRawEmail|FACTORY#CONTROL/);
   const identityGrants=r.SenderRole.Properties.Policies[0].PolicyDocument.Statement
     .filter(s=>[s.Action].flat().includes('ses:GetEmailIdentity'));

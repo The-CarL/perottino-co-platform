@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Codex } from '@openai/codex-sdk';
-import { companySdkDecision } from '../src/company-decisions.mjs';
+import { checkCompanyDecision, companySdkDecision } from '../src/company-decisions.mjs';
 import { capabilitiesFor, useCapability } from '../src/company-capabilities.mjs';
 
 function configure(t, values) {
@@ -93,6 +93,27 @@ test('employees can hand off and review a PR from a pulse without a work ID',asy
     }
   }
   assert.deepEqual(capabilitiesFor({...context('mail'),externalMail:true,trustedOwner:false}),[]);
+});
+
+test('employee mail tools carry pinned references without exposing file content in decision history', async () => {
+  const attachment = {path:'projects/bulletin.pdf',version:1,filename:'Bulletin.pdf',contentType:'application/pdf'};
+  const decision = {op:'mail.send',input:{to:'reader@example.net',subject:'Bulletin',text:'See attachment.',attachments:[attachment]}};
+  assert.deepEqual(checkCompanyDecision(decision),decision);
+  const attachmentOnly = {...decision,input:{...decision.input,text:''}};
+  assert.deepEqual(checkCompanyDecision(attachmentOnly),attachmentOnly);
+  assert.throws(()=>checkCompanyDecision({...decision,input:{...decision.input,text:' ',attachments:[]}}),/email text or an attachment/);
+  assert.throws(()=>checkCompanyDecision({...decision,input:{...decision.input,attachments:[{...attachment,contentBase64:'bGFrZQ=='}]}}));
+  const ref = {path:attachment.path,version:null,filename:null,contentType:null};
+  assert.deepEqual(checkCompanyDecision({...decision,input:{...decision.input,attachments:[ref]}}).input.attachments,[{path:attachment.path}]);
+  const result = await useCapability('mail.get',{threadId:'thread'},{
+    ctx:context(),execute:async()=>({thread:{id:'thread'},messages:[{id:'letter',text:'See attachment.',attachments:[{...attachment,size:4,contentBase64:'bGFrZQ=='}]}]}),
+  });
+  assert.deepEqual(result.messages[0].attachments,[{...attachment,size:4}]);
+  for (const op of ['files.fromWorkspace','files.toWorkspace']) {
+    assert.ok(capabilitiesFor(context()).includes(op));
+    assert.ok(!capabilitiesFor({...context(),nativeWorkspace:false}).includes(op));
+    assert.ok(!capabilitiesFor({...context('mail'),externalMail:true,trustedOwner:false}).includes(op));
+  }
 });
 
 test('an employee can page through past decisions and recover evidence by revision',async()=>{

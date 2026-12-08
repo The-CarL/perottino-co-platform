@@ -75,6 +75,14 @@ class Assessment(Retirement):
             require(record["ResourceType"]==kind, "Missing expected stack-owned resource.")
             return record["PhysicalResourceId"]
         self.bucket = physical(hosted,"CorporateFiles","AWS::S3::Bucket")
+        self.raw_bucket = physical(mailing,"RawMail","AWS::S3::Bucket") if "RawMail" in mailing else None
+        self.receipt = None
+        if self.raw_bucket:
+            rule_name = ("co-"+params["ProjectScope"]+"-mail" if params["ExistingDeployment"]=="true"
+                         else params["ResourceNamePrefix"]+"-mail-receipt")
+            self.receipt = {"set":params["ActiveReceiptRuleSet"], "name":rule_name, "domain":params["MailDomain"],
+                            "action":{"S3Action":{"BucketName":self.raw_bucket, "ObjectKeyPrefix":"incoming/",
+                                                 "TopicArn":physical(mailing,"Topic","AWS::SNS::Topic")}}}
         self.queue = physical(mailing,"Failures","AWS::SQS::Queue")
         clock = physical(mailing,"OutboxClock","AWS::Events::Rule")
         sender = physical(mailing,"Sender","AWS::Lambda::Function")
@@ -92,8 +100,12 @@ class Assessment(Retirement):
                         "mail":self.mail_stack, "table":self.table, "cluster":self.cluster,
                         "files":self.bucket,"mailDlq":self.queue,"functions":self.functions,
                         "tableId":self.aws("dynamodb","describe-table","--table-name",self.table)["Table"]["TableId"]}
-        require(self.aws("s3api","get-bucket-versioning","--bucket",self.bucket,
-                         "--expected-bucket-owner",self.account).get("Status")=="Enabled", "Versioning must be enabled.")
+        if self.raw_bucket:
+            self.binding.update(rawMail=self.raw_bucket, receipt=self.receipt)
+        for bucket in (self.bucket, self.raw_bucket):
+            if bucket:
+                require(self.aws("s3api","get-bucket-versioning","--bucket",bucket,
+                                 "--expected-bucket-owner",self.account).get("Status")=="Enabled", "Versioning must be enabled.")
 
     def enumerate_table(self):
         rows=[]
@@ -110,12 +122,19 @@ class Assessment(Retirement):
             start=page.get("LastEvaluatedKey")
             if not start: return sorted(rows)
 
-    def inventory(self):
-        versioned=self.aws("s3api","list-object-versions","--bucket",self.bucket,"--expected-bucket-owner",self.account)
-        uploads=self.aws("s3api","list-multipart-uploads","--bucket",self.bucket,"--expected-bucket-owner",self.account)
+    def bucket_inventory(self,bucket):
+        versioned=self.aws("s3api","list-object-versions","--bucket",bucket,"--expected-bucket-owner",self.account)
+        uploads=self.aws("s3api","list-multipart-uploads","--bucket",bucket,"--expected-bucket-owner",self.account)
         versions=sorted([o["Key"],o["VersionId"],kind] for kind in ("Versions","DeleteMarkers") for o in versioned.get(kind) or [])
         parts=sorted([o["Key"],o["UploadId"]] for o in uploads.get("Uploads") or [])
-        return {"tableRows": self.enumerate_table(), "versions":versions, "uploads":parts}
+        return versions,parts
+
+    def inventory(self):
+        versions,uploads = self.bucket_inventory(self.bucket)
+        items = {"tableRows":self.enumerate_table(), "versions":versions, "uploads":uploads}
+        if self.raw_bucket:
+            items["rawMailVersions"],items["rawMailUploads"] = self.bucket_inventory(self.raw_bucket)
+        return items
 
     def queue_size(self):
         names=["ApproximateNumberOfMessages","ApproximateNumberOfMessagesNotVisible","ApproximateNumberOfMessagesDelayed"]
@@ -149,12 +168,32 @@ class Assessment(Retirement):
             time.sleep(2)
         raise RuntimeError("Mail outbox clock state change was not confirmed.")
 
+    def receipt_rule(self):
+        binding=self.receipt
+        rule=self.aws("ses","describe-receipt-rule","--rule-set-name",binding["set"],"--rule-name",binding["name"]).get("Rule",{})
+        require(rule.get("Name")==binding["name"] and rule.get("Recipients")==[binding["domain"]]
+                and rule.get("Actions")==[binding["action"]] and rule.get("ScanEnabled") is True
+                and isinstance(rule.get("Enabled"),bool), "Mail receipt rule or destination changed.")
+        return rule
+
+    def set_receiving(self,original,enabled):
+        rule=self.receipt_rule()
+        require({**rule,"Enabled":original["Enabled"]}==original,"Mail receipt rule changed since planning.")
+        if rule["Enabled"]==enabled: return
+        require(original["Enabled"],"Mail receipt rule was enabled independently.")
+        self.aws("ses","update-receipt-rule","--rule-set-name",self.receipt["set"],"--rule",json.dumps({**rule,"Enabled":enabled}))
+        for _ in range(15):
+            if self.receipt_rule()=={**original,"Enabled":enabled}: return
+            time.sleep(2)
+        raise RuntimeError("Mail receipt rule state change was not confirmed.")
+
     def plan(self):
         company=self.item(CONTROL,"COMPANY","stackId,suspended,#v",{"#v":"version"})
         require(company.get("stackId",{}).get("S")==self.stack,"Company ownership mismatch.")
         return {"schema":2, "binding":self.binding,"companyVersion":company["version"],
                 "suspended":company.get("suspended",{}).get("BOOL",False),
                 "outboxClock":{**self.clock,"state":self.clock_state()},
+                **({"receiptRule":self.receipt_rule()} if self.receipt else {}),
                 "concurrency":{name:self.concurrency(name) for name in self.functions},
                 "inventory":self.inventory(),"mailDlq":self.queue_size()}
 
@@ -165,6 +204,10 @@ class Assessment(Retirement):
             saved = plan.get("outboxClock",{})
             require(saved.get("state") in ("ENABLED","DISABLED") and saved=={**self.clock,"state":saved["state"]},
                     "Mail outbox rule binding changed.")
+        if self.receipt:
+            rule = plan.get("receiptRule",{})
+            require(isinstance(rule.get("Enabled"),bool)
+                    and {**self.receipt_rule(),"Enabled":rule["Enabled"]}==rule, "Mail receipt rule binding changed.")
         require(set(plan["concurrency"])==set(self.functions),"Writer inventory changed.")
         require(plan["suspended"],"This was an online estimate. Pause the company and save a fresh plan.")
         self.drained()
@@ -182,6 +225,7 @@ class Assessment(Retirement):
             require(fresh["companyVersion"]==self.version,"Company changed during preparation.")
             fresh["concurrency"]=plan["concurrency"]
             fresh["outboxClock"]=plan["outboxClock"]
+            if self.receipt: fresh["receiptRule"]=plan["receiptRule"]
             private_file(path,fresh)
         except BaseException:
             self.restore(plan)
@@ -207,8 +251,10 @@ class Assessment(Retirement):
             if state!=original:
                 require(original=="ENABLED","Mail outbox clock was enabled independently.")
                 self.set_clock("ENABLED")
+        if self.receipt: self.set_receiving(plan["receiptRule"],plan["receiptRule"]["Enabled"])
 
     def freeze(self,plan):
+        if self.receipt: self.set_receiving(plan["receiptRule"],False)
         state = self.clock_state()
         if plan["schema"]==1:
             require(state=="DISABLED","Resuming a legacy deletion requires its operator to hold the mail outbox clock disabled.")
@@ -233,16 +279,21 @@ class Assessment(Retirement):
         time.sleep(timeout+5)
 
     def delete_objects(self,items):
-        for i in range(0,len(items["versions"]),500):
-            objects=[{"Key":k,"VersionId":v} for k,v,_kind in items["versions"][i:i+500]]
+        self.delete_bucket_objects(self.bucket,items["versions"],items["uploads"])
+        if self.raw_bucket:
+            self.delete_bucket_objects(self.raw_bucket,items["rawMailVersions"],items["rawMailUploads"])
+
+    def delete_bucket_objects(self,bucket,versions,uploads):
+        for i in range(0,len(versions),500):
+            objects=[{"Key":k,"VersionId":v} for k,v,_kind in versions[i:i+500]]
             # Pass an exact version on every deletion, including explicit delete markers.
             with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8") as batch:
                 json.dump({"Objects":objects,"Quiet":True},batch);batch.flush()
-                response=self.aws("s3api","delete-objects","--bucket",self.bucket,"--expected-bucket-owner",self.account,
+                response=self.aws("s3api","delete-objects","--bucket",bucket,"--expected-bucket-owner",self.account,
                                   "--delete","file://"+batch.name)
             require(not response.get("Errors"),"One or more object versions could not be deleted.")
-        for name,uid in items["uploads"]:
-            self.aws("s3api","abort-multipart-upload","--bucket",self.bucket,"--expected-bucket-owner",self.account,
+        for name,uid in uploads:
+            self.aws("s3api","abort-multipart-upload","--bucket",bucket,"--expected-bucket-owner",self.account,
                      "--key",name,"--upload-id",uid)
 
     def apply(self,plan,approval):

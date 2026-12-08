@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { filePartBytes, maxMailAttachmentBytes } from '../src/file-limits.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { createCompanyMail } from '../src/company-mail.mjs';
 import { createLocalMailTransport,dispatchCompanyMail,recordMailReceipt } from '../src/company-mail-outbox.mjs';
 import { createSesMailTransport,createMailSender } from '../src/company-mail-ses.mjs';
+import { createMailAttachments } from '../src/mail-attachments.mjs';
+import { createCompanyFiles } from '../src/company-files.mjs';
 import { createWork } from '../src/company-work.mjs';
 import { deliverNextGoalNotice } from '../src/company-notifications.mjs';
 
@@ -15,10 +19,16 @@ function fixture(t,options={}) {
   const store={employee:async id=>persons.find(p=>p.id===id),listEmployees:async()=>persons};
   let time=Date.now();const now=()=>time;
   const transport=options.capture?createLocalMailTransport({records}):undefined;
-  const mail=createCompanyMail({records,store,domain,transport,externalEnabled:true,now});
+  const bytes=new Map();
+  const files=createCompanyFiles({records,employee:store.employee,blobs:{
+    put:async (key,body)=>bytes.set(key,body), get:async key=>bytes.get(key),
+  }});
+  const attachments=createMailAttachments(files);
+  const mail=createCompanyMail({records,store,domain,transport,attachments,externalEnabled:true,now});
   const inbound=(more={})=>mail.receive({employeeId:'ceo',to:'ceo@'+domain,from:'customer@example.net',subject:'Preview',text:'First question.',
     rfcMessageId:'<a@example.net>',providerId:'receipt-1',...more});
-  return {records,store,persons,now,mail,inbound,advance:ms=>{time+=ms;},dispatch:transport=>dispatchCompanyMail({records,store,domain,now,transport})};
+  return {records,store,persons,files,attachments,now,mail,inbound,advance:ms=>{time+=ms;},
+    dispatch:transport=>dispatchCompanyMail({records,store,domain,now,transport,attachments})};
 }
 test('same external thread survives ingress replay and provider-ID routing; bystanders cannot read or splice it',async t=>{
   const {mail,records,inbound}=fixture(t,{capture:true});
@@ -319,4 +329,114 @@ test('an unavailable audit write blocks storing a message, issuing a send, and a
   await assert.rejects(audited.execute('owner','mail.list',{employeeId:'ceo'}),{status:503});
   await assert.rejects(audited.execute('eng','mail.get',{threadId:first.threadId}),{status:404});
   assert.equal((await audited.execute('ceo','mail.get',{threadId:first.threadId})).messages.length,2);
+});
+
+
+test('thread reads, the company feed and the employee inbox expose the same pinned attachment',async t=>{
+  const {mail,records,files}=fixture(t);
+  const path='projects/review/brief.txt';
+  await files.execute('ceo','files.write',{path,text:'First edition.',requestId:'first-edition'});
+  const input={to:'engineer@'+domain,subject:'Please review',requestId:'with-file',
+    attachments:[{path,filename:'Brief.txt',contentType:'text/plain'}]};
+  const sent=await mail.execute('ceo','mail.send',input);
+  await files.execute('ceo','files.write',{path,text:'Updated.',requestId:'second-edition'});
+  await mail.execute('ceo','mail.send',{...input,attachments:[{contentType:'text/plain',filename:'Brief.txt',path}]});
+  await assert.rejects(mail.execute('ceo','mail.send',{...input,attachments:[{path,version:2}]}),{status:409});
+  await assert.rejects(mail.execute('ceo','mail.send',{...input,text:'Changed text',attachments:[]}),{status:409});
+  await assert.rejects(mail.execute('ceo','mail.send',{...input,requestId:'empty-message',attachments:[]}),{status:400});
+  assert.equal((await records.list('mail-messages')).items.length,1);
+  const thread=await mail.execute('eng','mail.get',{threadId:sent.threadId});
+  const {delivery}=await mail.execute('eng','mail.claim',{});
+  const feed=await mail.inspectMessage({threadId:sent.threadId,messageId:sent.messageId},{id:'ceo'},(_id,fn)=>fn());
+  const expected=[{path,version:1,filename:'Brief.txt',contentType:'text/plain',size:14}];
+  for (const m of [thread.messages[0],delivery,feed]) {
+    assert.deepEqual(m.attachments,expected);
+    assert.equal(m.text,'');
+  }
+  await mail.execute('eng','mail.reply',{threadId:sent.threadId,messageId:sent.messageId,text:'  ',
+    attachments:[{path}],requestId:'reply-with-file'});
+  assert.equal((await mail.execute('ceo','mail.claim',{})).delivery.attachments[0].version,2);
+  const newest=(await mail.execute('owner','mail.get',{threadId:sent.threadId})).messages.at(-1);
+  assert.equal(newest.attachments[0].filename,'brief.txt');
+});
+
+test('scheduled SES delivery retries a read and sends the pinned 10 MiB multipart file with the installed SDK',async t=>{
+  const {mail,files,attachments,records,store,now,advance}=fixture(t);
+  const path='projects/output/picture.png';
+  const original=Buffer.alloc(maxMailAttachmentBytes);
+  const parts=[];
+  for (let start=0;start<original.length;start+=filePartBytes) {
+    const slab=original.subarray(start,start+filePartBytes);
+    slab.fill(parts.length & 255);
+    const {sha256}=await files.execute('ceo','files.part',{contentBase64:slab.toString('base64')});
+    parts.push(sha256);
+  }
+  await files.execute('ceo','files.commit',{path,parts,requestId:'image-one'});
+  const input={to:'recipient@example.net',subject:'Output',requestId:'external-file',
+    attachments:[{path,contentType:'image/png'}]};
+  const out=await mail.execute('ceo','mail.send',input);
+  await files.execute('ceo','files.write',{path,text:'Changed after queuing',requestId:'image-two'});
+  assert.deepEqual(await mail.execute('ceo','mail.send',input),out);
+  const {SESv2Client,SendEmailCommand,GetEmailIdentityCommand}=await import('@aws-sdk/client-sesv2');
+  const requests=[];
+  const client=new SESv2Client({region:'us-east-1',credentials:{accessKeyId:'test',secretAccessKey:'test'},
+    requestHandler:{async handle(request){
+      if(request.method==='POST') requests.push(JSON.parse(new TextDecoder().decode(request.body)));
+      const result=request.method==='POST' ? {MessageId:'attached-email'} : {VerifiedForSendingStatus:true};
+      return {response:{statusCode:200,headers:{'content-type':'application/json'},body:Buffer.from(JSON.stringify(result))}};
+    }}});
+  const transport=createSesMailTransport({domain,configurationSet:'test',SendEmailCommand,GetEmailIdentityCommand,client});
+  let unavailable=true;
+  const dispatch=()=>dispatchCompanyMail({records,store,domain,now,transport,attachments:{load:async item=>{
+    if (unavailable) throw Error('connection failure');
+    return attachments.load(item);
+  }}});
+  await dispatch();
+  assert.equal(requests.length,0);
+  const delayed=await records.get('mail-messages',out.messageId);
+  assert.equal(delayed.status,'queued');
+  assert.equal(delayed.deliveryError.code,'AttachmentReadFailed');
+  unavailable=false;advance(61000);
+  await dispatch();await dispatch();
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].Content.Simple.Body.Text.Data.trim(),'');
+  assert.equal(requests[0].Content.Simple.Attachments.length,1);
+  const {RawContent,...metadata}=requests[0].Content.Simple.Attachments[0];
+  assert.deepEqual(metadata,{FileName:'picture.png',ContentType:'image/png',ContentDisposition:'ATTACHMENT',ContentTransferEncoding:'BASE64'});
+  const received=Buffer.from(RawContent,'base64');
+  assert.equal(received.length,maxMailAttachmentBytes);
+  const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+  assert.equal(digest(received),digest(original));
+  assert.equal((await records.get('mail-messages',out.messageId)).status,'sent');
+});
+
+
+test('time spent reading attachments and a concurrent pause leave the mail queued until a later active drain',async t=>{
+  const {mail,files,attachments,records,store}=fixture(t);
+  const path='projects/review/note.txt';
+  await files.execute('eng','files.write',{path,text:'Draft',requestId:'note'});
+  const sent=await mail.execute('eng','mail.send',{to:'client@example.net',subject:'Draft',text:'Attached.',
+    attachments:[{path}],requestId:'draft'});
+  let remaining=120000,slowRead=true,paused=true,reads=0,writes=0;
+  const sender=createMailSender({records,store,domain,attachments:{async load(ref){
+    reads++;
+    if(slowRead) remaining=5000;
+    return attachments.load(ref);
+  }},claimRecordsFor:()=>({...records,transact:changes=>{
+    if(paused) throw Object.assign(Error('paused'),{code:'FOUNDATION_GUARD_DENIED'});
+    return records.transact(changes);
+  }}),transport:{async send(){writes++;return {providerId:'resumed-email'};}}});
+  const tick=()=>sender({operation:'dispatch'},{getRemainingTimeInMillis:()=>remaining});
+  await tick();
+  assert.equal(reads,1);
+  assert.equal((await records.get('mail-messages',sent.messageId)).status,'queued');
+  remaining=120000;slowRead=false;
+  await tick();
+  assert.equal(reads,2);
+  assert.equal(writes,0);
+  assert.equal((await records.list('mail-attempts')).items.length,0);
+  paused=false;
+  await tick();await tick();
+  assert.equal(writes,1);
+  assert.equal((await records.get('mail-messages',sent.messageId)).status,'sent');
 });

@@ -7,7 +7,8 @@ import { eventRows } from './company-events.mjs';
 import { requestId as fileRequest } from './request-id.mjs';
 export { fileRequest };
 
-export const filePartBytes = 60 * 1024;
+import { filePartBytes } from './file-limits.mjs';
+export { filePartBytes };
 const maxParts = 256;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -49,17 +50,20 @@ export function s3Blobs(bucket, client = new S3Client({maxAttempts:3})) {
     },
     async publish(row,read) {
       const Key='company/'+row.path;
-      let head;
-      try {head=await client.send(new HeadObjectCommand({Bucket:bucket,Key}));}
-      catch(error){if(error.$metadata?.httpStatusCode!==404)throw error;}
-      if(Number(head?.Metadata?.revision ?? 0)>=row.revision) return;
       const body=Buffer.concat(await Promise.all(row.parts.map(read)));
       if(hash(body)!==row.sha256) fail(503,'File checksum mismatch.');
-      try {
-        await client.send(new PutObjectCommand({Bucket:bucket,Key,Body:body,
-          ContentType:row.encoding==='utf8'?'text/plain; charset=utf-8':'application/octet-stream',
-          Metadata:{revision:String(row.revision),sha256:row.sha256},...(head?{IfMatch:head.ETag}:{IfNoneMatch:'*'})}));
-      } catch(error) {if([409,412].includes(error.$metadata?.httpStatusCode)) return false;throw error;}
+      const object={Bucket:bucket,Key,Body:body,ContentType:row.encoding==='utf8'?'text/plain; charset=utf-8':'application/octet-stream',
+        Metadata:{revision:String(row.revision),sha256:row.sha256}};
+      // Creating first lets prefix-scoped writers publish new files without bucket listing permissions.
+      try {await client.send(new PutObjectCommand({...object,IfNoneMatch:'*'}));return true;}
+      catch(error) {
+        if(error.$metadata?.httpStatusCode===409) return false;
+        if(error.$metadata?.httpStatusCode!==412) throw error;
+      }
+      const head=await client.send(new HeadObjectCommand({Bucket:bucket,Key}));
+      if(Number(head.Metadata?.revision ?? 0)>=row.revision) return;
+      try {await client.send(new PutObjectCommand({...object,IfMatch:head.ETag}));}
+      catch(error) {if([409,412].includes(error.$metadata?.httpStatusCode)) return false;throw error;}
       return true;
     },
     async get(key) {

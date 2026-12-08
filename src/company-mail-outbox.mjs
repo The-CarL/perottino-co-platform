@@ -45,7 +45,7 @@ function deliveryError(error,message) {
 export function createLocalMailTransport({records}) {
   return {localCapture:true,async send(message) {
     const id='capture-'+message.id;
-    const copy={from:message.from,to:message.to,subject:message.subject,text:message.text,references:message.references,inReplyTo:message.inReplyTo};
+    const copy={from:message.from,to:message.to,subject:message.subject,text:message.text,...(message.attachments?.length && {attachments:message.attachments}),references:message.references,inReplyTo:message.inReplyTo};
     if(!await records.get('mail-capture',id)) await records.transact([writeMail('mail-capture',id,copy)]);
     return {providerId:id};
   }};
@@ -78,7 +78,7 @@ async function finishAttempt(records,id,kind,now,diagnostic,reason=kind,httpStat
     if(m?.status!=='sending') return true;
     const attempt=await records.get('mail-attempts',m.attemptKey);
     if(!attempt) return false;
-    const retry=kind==='throttled' && m.attempts<4;
+    const retry=(kind==='throttled' || kind==='attachment_read') && m.attempts<4;
     const status=retry?'queued':kind==='uncertain'?'uncertain':'failed';
     const changes=[drop(attempt),rowFor(m,{status,deliveryError:diagnostic??null}),
       ...mailActivity('mail.status',m,'mail-sender',m.sender,status,diagnostic?.cause??diagnostic?.code)];
@@ -93,7 +93,7 @@ async function finishAttempt(records,id,kind,now,diagnostic,reason=kind,httpStat
   });
 }
 
-export async function dispatchCompanyMail({records,store,domain,transport,now=Date.now,claimRecordsFor}) {
+export async function dispatchCompanyMail({records,store,domain,transport,attachments,now=Date.now,claimRecordsFor,canStartSend}) {
   const {items:[stale]}=await records.list('mail-attempts',{limit:1});
   if(stale && stale.deadline<=now()) await finishAttempt(records,stale.id,'uncertain',now,undefined,'stale_attempt');
   const {items:[q]}=await records.list('mail-outbox',{limit:1});
@@ -115,11 +115,24 @@ export async function dispatchCompanyMail({records,store,domain,transport,now=Da
     operationEvent('mail.dispatch',{...ids,outcome:'blocked',status:'queued',reason:'sender_unready'});
     return false;
   }
+  // Read the immutable file versions before the final company and employee lifecycle check.
+  let contents;
+  if (m.attachments?.length) {
+    try {
+      contents=[];
+      // Each file reader already fetches its chunks in parallel. Bound account traffic across files.
+      for (const file of m.attachments) contents.push(await attachments.load(file));
+    } catch {
+      contents=undefined;
+    }
+  }
   // A reassigned office alias must never send on behalf of its previous holder.
   const directory=await store.listEmployees();
   const from=mailRoute(m.from,domain,directory)?.id===person.id ? m.from : person.handle+'@'+domain;
   const deadline=now()+300000,attemptKey=key(deadline,m.id);
   const claimed={...mailValue(m),from,status:'sending',attempts:q.attempts+1,attemptKey};
+  // Leave this row queued for the next drain if file reads used up the send window.
+  if (canStartSend && !canStartSend()) return false;
   const guarded=claimRecordsFor?claimRecordsFor(person):records;
   let acquired;
   try { acquired=await guarded.transact([drop(q),writeMail(m.pk,m.sk,claimed,m.version),
@@ -131,8 +144,12 @@ export async function dispatchCompanyMail({records,store,domain,transport,now=Da
     return false;
   }
   if(!acquired) return true;
+  if (claimed.attachments?.length && !contents) {
+    await finishAttempt(records,m.id,'attachment_read',now,{code:'AttachmentReadFailed'},'store');
+    return true;
+  }
   let result;
-  try { result=await transport.send(claimed); }
+  try { result=await transport.send(claimed,contents); }
   catch(error) {
     // Only explicit provider rejection permits a new transmission. A timeout, crash or 5xx
     // can follow provider acceptance; keep the intent for tagged event reconciliation.

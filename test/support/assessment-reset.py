@@ -22,6 +22,7 @@ class Fake(Assessment):
     def __init__(self):
         self.version={"N":"4"}
         self.table,self.stack="synthetic","example-stack"
+        self.raw_bucket=self.receipt=None
         self.functions=["web","sender"]
         self.binding={"hosted":self.stack,"functions":self.functions}
         self.limits={"web":None,"sender":2}
@@ -36,6 +37,14 @@ class Fake(Assessment):
         self.fail_delete=False
         self.suspended=True
 
+    def enable_raw_mail(self,bucket):
+        self.raw_bucket=bucket
+        self.receipt={"set":"receiving","name":"company","domain":"example.test","action":{"S3Action":{
+            "BucketName":bucket,"ObjectKeyPrefix":"incoming/","TopicArn":"arn:aws:sns:us-east-1:123456789012:inbound"}}}
+        self.binding.update(rawMail=bucket,receipt=self.receipt)
+        self.receipt_config={"Name":"company","Enabled":True,"ScanEnabled":True,"TlsPolicy":"Optional",
+                             "Recipients":["example.test"],"Actions":[copy.deepcopy(self.receipt["action"])]}
+        self.items.update(rawMailVersions=[["incoming/msg","original","Versions"]],rawMailUploads=[])
     def item(self,pk,sk,projection,names=None):
         if sk=="COMPANY":return {"version":self.version,"stackId":{"S":self.stack},"suspended":{"BOOL":self.suspended}}
         return self.state
@@ -46,6 +55,15 @@ class Fake(Assessment):
     def concurrency(self,n):return self.limits[n]
     def aws(self,*a):
         service,op=a[:2]
+        if service=="ses":
+            assert a[2:4]==("--rule-set-name","receiving")
+            if op=="describe-receipt-rule":
+                assert a[4:]==("--rule-name","company")
+                return {"Rule":copy.deepcopy(self.receipt_config)}
+            assert op=="update-receipt-rule" and a[4]=="--rule"
+            self.receipt_config=json.loads(a[5])
+            self.mutations.append((op,self.receipt_config["Enabled"]))
+            return {}
         if service=="events":
             assert a[3]=="outbox" and a[4:]==("--event-bus-name","default")
             if op=="describe-rule":return dict(self.rule)
@@ -64,6 +82,7 @@ class Fake(Assessment):
     def delete_objects(self,items):
         self.items["versions"].clear()
         if self.fail_delete:raise RuntimeError("operation interrupted")
+        if self.raw_bucket: self.items["rawMailVersions"].clear()
     def checked(self,actions):
         self.drained()
         for op in actions:
@@ -182,6 +201,32 @@ def clocks():
         assert op.apply(legacy,proof)["verified"] and op.apply(legacy,proof)["alreadyCompleted"]
         assert op.rule["State"]=="DISABLED" and not any(action.endswith("-rule") for action,_ in op.mutations)
 
+def raw_mail():
+    with patch("time.sleep"), tempfile.TemporaryDirectory() as private:
+        op=Fake();op.enable_raw_mail("raw")
+        plan=op.plan()
+        stable=op.prepare(plan,digest(plan),pathlib.Path(private)/"stable.json")
+        assert op.mutations[0]==("update-receipt-rule",False) and stable["receiptRule"]==plan["receiptRule"]
+        assert not op.receipt_config["Enabled"]
+        op.fail_delete=True
+        refusal(lambda:op.apply(stable,digest(stable)))
+        assert not op.receipt_config["Enabled"] and op.state["status"]=={"S":"deleting"}
+        # Arrivals or replacements absent from the sealed plan are never erased on retry.
+        op.items["rawMailVersions"].append(["incoming/msg","new","Versions"])
+        op.fail_delete=False
+        refusal(lambda:op.apply(stable,digest(stable)))
+        op.items["rawMailVersions"].pop()
+        assert op.apply(stable,digest(stable))["verified"] and not op.items["rawMailVersions"]
+        assert op.mutations[-1]==("update-receipt-rule",True) and op.receipt_config==plan["receiptRule"]
+
+        op=Fake();op.enable_raw_mail("raw");op.receipt_config["Enabled"]=False;plan=op.plan()
+        assert op.apply(plan,digest(plan))["verified"] and not op.receipt_config["Enabled"]
+        assert not any(mutation=="update-receipt-rule" for mutation,_value in op.mutations)
+        op=Fake();op.enable_raw_mail("raw");plan=op.plan()
+        op.receipt_config["Recipients"].append("other.test")
+        refusal(lambda:op.prepare(plan,digest(plan),pathlib.Path(private)/"drifted.json"))
+        assert not op.mutations
+
 def integration():
     ddb,s3=os.environ["PEROTTINO_DDB_TEST_ENDPOINT"],os.environ["S3_TEST_ENDPOINT"]
     import urllib.parse
@@ -194,7 +239,7 @@ def integration():
             super().__init__();self.table="Reset"+uuid.uuid4().hex
             self.bucket="qa-reset-"+uuid.uuid4().hex;self.account="123456789012"
         def aws(self,*args):
-            if args[0] in ("lambda","events"):return super().aws(*args)
+            if args[0] in ("lambda","events","ses"):return super().aws(*args)
             port={"dynamodb":ddb,"s3api":s3}[args[0]]
             out=subprocess.run([aws,"--output","json","--no-cli-pager","--endpoint-url",port,*args],capture_output=True,text=True,env=env,timeout=30)
             if out.returncode:raise RuntimeError(out.stderr)
@@ -205,10 +250,12 @@ def integration():
         item=mod["Retirement"].item
         checked=mod["Retirement"].checked
     op=Local()
+    op.enable_raw_mail(op.bucket+"-mail")
     op.aws("dynamodb","create-table","--table-name",op.table,"--attribute-definitions","AttributeName=pk,AttributeType=S","AttributeName=sk,AttributeType=S","--key-schema","AttributeName=pk,KeyType=HASH","AttributeName=sk,KeyType=RANGE","--billing-mode","PAY_PER_REQUEST")
-    op.aws("s3api","create-bucket","--bucket",op.bucket)
+    for bucket in [op.bucket,op.raw_bucket]: op.aws("s3api","create-bucket","--bucket",bucket)
     try:
-        op.aws("s3api","put-bucket-versioning","--bucket",op.bucket,"--versioning-configuration","Status=Enabled")
+        for bucket in [op.bucket,op.raw_bucket]:
+            op.aws("s3api","put-bucket-versioning","--bucket",bucket,"--versioning-configuration","Status=Enabled")
         def write(pk,sk,**fields):op.aws("dynamodb","put-item","--table-name",op.table,"--item",json.dumps({**key(pk,sk),**fields}))
         write("FACTORY#CONTROL","COMPANY",stackId={"S":op.stack},version=op.version,suspended={"BOOL":True})
         write("COMPANY#GATE","STATE",running={"BOOL":False},version=op.version)
@@ -218,7 +265,10 @@ def integration():
         for _ in range(2):op.aws("s3api","put-object","--bucket",op.bucket,"--key","company/plan.md")
         op.aws("s3api","delete-object","--bucket",op.bucket,"--key","company/plan.md")
         op.aws("s3api","create-multipart-upload","--bucket",op.bucket,"--key","company/pending")
+        op.aws("s3api","put-object","--bucket",op.raw_bucket,"--key","incoming/receipt")
+        op.aws("s3api","delete-object","--bucket",op.raw_bucket,"--key","incoming/receipt")
         before=op.plan()
+        assert len(before["inventory"]["rawMailVersions"])==2
         assert len(before["inventory"]["versions"])==3 and len(before["inventory"]["uploads"])==1
         assert len(before["inventory"]["tableRows"])==2
         with patch("time.sleep"):assert op.apply(before,digest(before))["verified"]
@@ -227,13 +277,10 @@ def integration():
         assert op.item("FACTORY#CONTROL","WORKFORCE_RETIRED","planDigest")["planDigest"]["S"]==digest(before)
     finally:
         op.aws("dynamodb","delete-table","--table-name",op.table)
-        objects=op.aws("s3api","list-object-versions","--bucket",op.bucket)
-        uploads=op.aws("s3api","list-multipart-uploads","--bucket",op.bucket)
-        op.delete_objects({
-            "versions":[[v["Key"],v["VersionId"],kind] for kind in ("Versions","DeleteMarkers") for v in objects.get(kind,[])],
-            "uploads":[[u["Key"],u["UploadId"]] for u in uploads.get("Uploads",[])],
-        })
-        op.aws("s3api","delete-bucket","--bucket",op.bucket)
+        for bucket in [op.bucket,op.raw_bucket]:
+            versions,uploads=op.bucket_inventory(bucket)
+            op.delete_bucket_objects(bucket,versions,uploads)
+            op.aws("s3api","delete-bucket","--bucket",bucket)
 
 if __name__=="__main__":
-    {"guards":guards,"clocks":clocks,"integration":integration}[sys.argv[1]]()
+    {"guards":guards,"clocks":clocks,"raw_mail":raw_mail,"integration":integration}[sys.argv[1]]()

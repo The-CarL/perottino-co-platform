@@ -33,7 +33,7 @@ function communicationCard(message, people) {
   return el('article', {class:'feed-message', 'data-feed-id':message.id},
     meta, who, group, address,
     email ? el('h3', {class:'feed-subject'}, message.subject || '(No subject)') : null,
-    el('p', {class:'feed-body'}, protectedMessageText(message.text)), delivery);
+    el('p', {class:'feed-body'}, protectedMessageText(message.text)), mailAttachmentList(message.attachments), delivery);
 }
 
 async function communicationsPage(token) {

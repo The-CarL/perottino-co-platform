@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createProjects } from '../src/company-projects.mjs';
@@ -134,10 +134,18 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
   await page.getByLabel('To', { exact: true }).fill('reader@example.test');
   await page.getByLabel('Subject', { exact: true }).fill('Bulletin review');
   await page.getByLabel('Email message').fill('The bulletin is ready for review.');
+  const bulletin = {name:'Bulletin.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.5\n%\xff\xfe\x00\n%%EOF','latin1')};
+  await dialog(page).getByLabel('Attachments',{exact:true}).setInputFiles(bulletin);
   await button(page, 'Send email').click();
   await dialog(page).getByText('The bulletin is ready for review.', { exact: true }).waitFor();
+  const downloadPromise = page.waitForEvent('download');
+  await button(page, 'Download Bulletin.pdf').click();
+  const download = await downloadPromise;
+  assert.equal(download.suggestedFilename(),bulletin.name);
+  assert.deepEqual(await readFile(await download.path()),bulletin.buffer);
   await button(page, 'Reply to this message').click();
   await page.getByLabel('Email reply').fill('The follow-up stays in this thread.');
+  await dialog(page).getByLabel('Attachments',{exact:true}).setInputFiles({name:'Changes.txt',mimeType:'text/plain',buffer:Buffer.from('Updated bulletin.')});
   await button(page, 'Send reply').click();
   await dialog(page).getByText('The follow-up stays in this thread.', { exact: true }).waitFor();
   await dialog(page)

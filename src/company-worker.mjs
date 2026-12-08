@@ -36,7 +36,7 @@ async function contextFor(actor,unit,execute,nativeWorkspace) {
   const externalMail = unit.kind === 'mail' && unit.mail.external !== false;
   if (externalMail && !unit.mail.trustedOwner) {
     const ctx = {kind:'mail',externalMail:true,trustedOwner:false,agent:employee(actor),
-      message:pick(unit.mail,['subject','text','canReply'])};
+      message:{...pick(unit.mail,['subject','text','canReply']),...(unit.mail.attachments?.length && {attachments:unit.mail.attachments.map(a=>pick(a,['filename','contentType','size']))})}};
     return {...ctx,allowed:permitted(ctx)};
   }
   const [directory,memory,history,soul] = await Promise.all([
@@ -52,7 +52,7 @@ async function contextFor(actor,unit,execute,nativeWorkspace) {
   if (unit.kind === 'mail') {
     ctx.trustedOwner=unit.mail.trustedOwner === true;
     ctx.externalMail=externalMail;
-    ctx.message=pick(unit.mail,['threadId','messageId','senderId','subject','text','canReply']);
+    ctx.message=pick(unit.mail,['threadId','messageId','senderId','subject','text','canReply','attachments']);
     const thread=await execute('mail.get',{threadId:unit.mail.threadId,throughMessageId:unit.mail.messageId,limit:24});
     ctx.history=(thread.messages ?? []).filter(m=>m.id!==unit.mail.messageId && (m.trustedOwner || ['internal','outbound'].includes(m.direction))).slice(-12)
       .map(m=>({id:m.id,text:m.text.slice(0,1800),from:m.from}));
