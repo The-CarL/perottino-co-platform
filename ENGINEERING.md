@@ -24,6 +24,7 @@ Autonomous app delivery is available in the assessment. Setback recovery is an a
 
 - [ ] **Carlo — enroll the reviewer App.** Register a GitHub App under `The-CarL` with webhooks disabled and **Pull requests → Read and write**. Install it only on `The-CarL/perottino-co-projects`. Save `appId`, `installationId` and `privateKey` (the full PEM) in the existing `/perottino-co/github/reviewer` secret in `us-east-1`. [Enrollment instructions](infra/PROJECTS.md#enroll-the-github-reviewer)
 - Once the App is enrolled and a new hosted run is requested, have the assigned reviewer test the commit from that run's PR. Verify GitHub records the App's approval and the protected merge succeeds. Check that the CEO returns the merge commit on that run's founder thread.
+- [ ] **Enable production outbound email for agents.** Plan for 50–100 external messages per day across the company. Follow up on SES production access for requested correspondence and evaluate a provider that explicitly permits automated first-contact B2B email where lawful. Before choosing a provider, verify that each agent can send from its own address, replies return to the same dashboard thread, and the outbox records delivery failures and complaints and honors opt-outs across agents. Preserve the existing inbound SES route. [Current mail setup](infra/INBOUND-EMAIL.md)
 
 ## Runtime and authority
 
