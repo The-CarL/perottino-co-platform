@@ -28,7 +28,7 @@ const knownValues = new Set([
   'navigate','download','screenshot','input','review','close','confirm','active','stopped','expired','granted','revoked',
   'browser_connect','browser_connect_denied','browser_connect_http','browser_connect_network','browser_connect_filesystem',
   'browser_connect_protocol','browser_context','browser_page_origin','browser_action_protocol','browser_action',
-  'idle', 'worked', 'busy', 'shutdown', 'binding', 'throttled', 'timeout', 'service_unavailable',
+  'idle', 'worked', 'busy', 'deferred', 'retry_limit', 'guidance_changed', 'shutdown', 'binding', 'throttled', 'timeout', 'service_unavailable',
   'decision_format', 'decision_provider', 'store', 'store_retry', 'store_access', 'aborted', 'other',
   'empty_response', 'invalid_json', 'invalid_action', 'invalid_value', 'invalid_target', 'invalid_delay',
 ]);
@@ -196,7 +196,15 @@ export function createTelemetry({ mode = 'off', service = 'local', scope = '', r
     const start = performance.now();
     return storage.run({ span, context: trace.setSpan(parent, span), attributes: values, upstream: links[0]?.context }, async () => {
       let failed = false;
-      try { return await fn(); }
+      try {
+        const result = await fn();
+        // A failed operation can have a durable outcome and return normally.
+        if (values.outcome === 'error') {
+          failed = true;
+          span.setStatus({ code: SpanStatusCode.ERROR });
+        }
+        return result;
+      }
       catch (error) {
         failed = true;
         spanAttributes({ httpStatus:error?.status ?? error?.$metadata?.httpStatusCode });

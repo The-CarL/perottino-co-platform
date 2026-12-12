@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { makeSqliteRecords } from './foundation-records.mjs';
 import { generatedIdentity } from './employee-identity.mjs';
 import { employmentWrites, governanceChanged } from './company-governance.mjs';
-import { isValidEmployeeLimit, maxCompanyEmployees } from './headcount.mjs';
+import { isValidEmployeeLimit, maxCompanyEmployees, retirementTeam } from './headcount.mjs';
 
 function ownerMessage(turn) {
   return { id: turn.id, author: turn.sender_agent_id ? 'employee' : 'owner', text: turn.text, createdAt: turn.created_at,
@@ -200,7 +200,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
         return { goal: insertGoal(agentId, text, requestId), conflict: false };
       });
     },
-    setEmployeeState({ agentId, operation, requestId, callerId, generation, governancePermit }) {
+    setEmployeeState({ agentId, operation, requestId, callerId, generation, governancePermit, expectedEmployeeIds }) {
       return transaction(() => {
         const current = employee(agentId);
         if (callerId) {
@@ -214,20 +214,23 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
         const next = { pause: 'paused', resume: 'active', fire: 'fired' }[operation];
         if (!next) return { ok: false, status: 400 };
         if (current.desiredState === 'fired' && next !== 'fired') return { ok: false, status: 409 };
-        if (operation === 'fire' && (callerId || governancePermit)) commitGovernance(governancePermit,callerId ?? 'owner','employee.fire',agentId);
-        if (current.desiredState !== next) {
-          db.prepare('UPDATE employment SET desired_state=?,generation=generation+1 WHERE agent_id=?').run(next, agentId);
+        const affected = operation === 'fire' ? retirementTeam(db.prepare(roster).all(),agentId,expectedEmployeeIds)
+          : current.desiredState === next ? [] : [agentId];
+        if (operation === 'fire' && (callerId || governancePermit))
+          commitGovernance(governancePermit,callerId ?? 'owner','employee.fire',agentId,{affected});
+        for (const id of affected) {
+          db.prepare('UPDATE employment SET desired_state=?,generation=generation+1 WHERE agent_id=?').run(next, id);
           if (next === 'paused') db.prepare(`UPDATE turn SET state='queued',attempts=MAX(attempts-1,0),token=NULL,lease_until=NULL
-            WHERE agent_id=? AND state='working'`).run(agentId);
+            WHERE agent_id=? AND state='working'`).run(id);
           if (next === 'fired') {
             db.prepare(`UPDATE goal SET blocked=1,checkpoint=?,updated_at=? WHERE agent_id=? AND turn_id IN
               (SELECT id FROM turn WHERE agent_id=? AND state IN ('queued','working'))`)
-              .run('Employment ended before this goal was completed.', new Date().toISOString(), agentId, agentId);
-            db.prepare("UPDATE turn SET state='error',token=NULL,lease_until=NULL WHERE agent_id=? AND state IN ('queued','working')").run(agentId);
+              .run('Employment ended before this goal was completed.', new Date().toISOString(), id, id);
+            db.prepare("UPDATE turn SET state='error',token=NULL,lease_until=NULL WHERE agent_id=? AND state IN ('queued','working')").run(id);
           }
         }
         db.prepare('INSERT INTO employment_action(agent_id,request_id,operation) VALUES(?,?,?)').run(agentId, requestId, operation);
-        return { ok: true, employee: employee(agentId) };
+        return { ok: true, employee: employee(agentId), affected };
       });
     },
     hireCompanyEmployee(callerId, generation, input, governancePermit) {

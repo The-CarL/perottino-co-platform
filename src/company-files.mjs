@@ -90,8 +90,20 @@ export function createCompanyFiles({records,blobs,employee,listEmployees}) {
   }
   async function repair() {
     if(!blobs.publish) return;
-    const page=await records.list('file-publish',{limit:12});
-    await Promise.all(page.items.map(row=>publish(row.sk)));
+    const pk='file-publish-control',sk='cursor';
+    const cursor=await records.get(pk,sk);
+    const page=await records.list('file-publish',{limit:12,after:cursor?.after});
+    // Advance before I/O so repeated failures and timeouts cannot monopolize
+    // the first page. Each pending row stays until its own publish succeeds.
+    if ((page.next || cursor) && !await records.transact([{pk,sk,expect:cursor?.version ?? null,
+      value:page.next ? {after:page.next} : null}])) return;
+    let failed=0;
+    // A publication can assemble 256 parts. Bound concurrent buffers in Lambda.
+    for(let i=0;i<page.items.length;i+=2) {
+      const results=await Promise.allSettled(page.items.slice(i,i+2).map(row=>publish(row.sk)));
+      failed+=results.filter(result=>result.status==='rejected').length;
+    }
+    if(failed) throw new Error('File publication needs retry for '+failed+' file(s).');
   }
   async function write(actor,input,multipart) {
     const path = pathName(input.path);
@@ -188,6 +200,7 @@ export function createCompanyFiles({records,blobs,employee,listEmployees}) {
     fail(409,'SOUL.md changed concurrently. Retry.');
   }
   const ensureSoul = async person => (await soulRevision(person)).path;
+  const currentSoulVersion = async person => (await records.get('file-index','agents/'+person.handle+'/SOUL.md'))?.revision;
   async function execute(actor,op,input) {
     if(op === 'soul.get') return read(await soulRevision(await employee(input.employeeId ?? actor)));
     if(op === 'files.write' || op === 'files.commit') return write(actor,input,op === 'files.commit');
@@ -221,5 +234,5 @@ export function createCompanyFiles({records,blobs,employee,listEmployees}) {
     if(hash(body)!==r.parts[i]) fail(503,'File checksum mismatch.');
     return {file:{...file,...(r.encoding==='utf8' && part === undefined ? {text:body.toString()} : {contentBase64:body.toString('base64')})}};
   }
-  return {execute,ensureSoul,repair};
+  return {execute,ensureSoul,currentSoulVersion,repair};
 }

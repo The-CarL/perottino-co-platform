@@ -6,6 +6,7 @@ import { createCloudHandler } from '../src/cloud-api.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { createWork } from '../src/company-work.mjs';
 import { createCompanyService } from '../src/company-service.mjs';
+import { runCompanyPulse } from '../src/company-worker.mjs';
 import { eventRows } from '../src/company-events.mjs';
 
 test('shipping Gateway handler scopes My chats to the owner and audits inspection of employee communications',async t => {
@@ -23,6 +24,12 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   const mara = (await command('owner','conversations.dm',{peerId:'ceo'})).conversation;
   const kai = (await command('ceo','conversations.dm',{peerId:'kai'})).conversation;
   await command('owner','messages.post',{conversationId:mara.id,text:'Owner conversation',requestId:'own'});
+  // A terminal employee failure must be inspectable from the actual source chat.
+  let time=Date.now();
+  const fail=()=>runCompanyPulse({actor:people[0],mode:'local',now:()=>time,
+    execute:(op,input)=>command('ceo',op,input),decide:()=>{throw new Error('Synthetic failure');}});
+  for(let i=0;i<2;i++) {await assert.rejects(fail(),/Synthetic failure/);time+=60_000;}
+  assert.equal(await fail(),'deferred');
   const message = (await command('ceo','messages.post',{conversationId:kai.id,text:'Private team discussion',requestId:'private'})).message;
   await command('kai','memory.save',{conversationId:kai.id,sourceMessageId:message.id,text:'Team context',requestId:'remember'});
   await assert.rejects(command('owner','memory.list',{conversationId:kai.id,employeeId:'kai'}),{status:404});
@@ -120,6 +127,13 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   await page.locator('#nav-messages').click();
   await page.locator('#timeline').getByText('Owner conversation',{exact:true}).waitFor();
   assert.equal(await page.getByText('Private team discussion').count(),0);
+  await page.getByRole('button',{name:'Delivery',exact:true}).click();
+  await page.locator('#dialog').getByText('Deferred · 3 attempts · Retry limit').waitFor();
+  await page.locator('#dialog').getByRole('link',{name:'View turn'}).click();
+  await page.getByText('Turn deferred',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Recovery note'}).click();
+  await page.locator('#dialog').getByText(/Inspect the receipts/).waitFor();
+  await page.locator('#dialog-close').click();
   await page.goto(origin+'/chat');
   await page.getByRole('heading',{name:'Team communications',exact:true}).waitFor();
   await page.locator('.feed-body').filter({hasText:'Private team discussion'}).waitFor();

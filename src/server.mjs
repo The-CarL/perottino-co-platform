@@ -117,7 +117,7 @@ export function createApp({ dataDir, username, passwordHash, publicOrigin, runne
     : createWorker(store, runner, browser, turnTimeoutMs, mode);
   const ownerControl = action => {
     const result = store.setEmployeeState(action);
-    if (result.ok && result.employee.desiredState !== 'active') worker.suspend(action.agentId);
+    if (result.ok && result.employee.desiredState !== 'active') for (const id of result.affected ?? [action.agentId]) worker.suspend(id);
     if (result.ok && result.employee.desiredState === 'active') setImmediate(worker.wake);
     return result;
   };

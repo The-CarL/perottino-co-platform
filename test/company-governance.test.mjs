@@ -192,3 +192,46 @@ test('a freshly commissioned executive can delegate a bounded hire without inher
   assert.equal(await service.canHire(chief),true);
   assert.equal((await records.get('governance:grants',old)).version,1);
 });
+
+test('SQLite firing retires exactly the confirmed subtree, including paused descendants, and preserves history',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'manager-retirement-')), store=createStore(dir);
+  const records=makeSqliteRecords({filename:join(dir,'company.sqlite')});
+  t.after(()=>{ records.close(); store.close(); rmSync(dir,{recursive:true,force:true}); });
+  const service=createGovernance({records,store});
+  const hire=async (actor,role)=>{
+    const input={requestId:'hire-'+role,role,projectId:'demo'};
+    return (await service.hire(actor,input,permit=>({employee:store.hireCompanyEmployee(actor,1,input,permit)}))).employee;
+  };
+  const promote=async (actor,role)=>{
+    const task='accepted-'+actor;
+    await records.transact([{pk:'work:tasks',sk:task,expect:null,value:{id:task,assigneeId:actor,status:'done',review:{decision:'accept'},evidence:['test']}}]);
+    const {proposal}=await service.execute(actor,'promotion.propose',{employeeId:actor,requestId:'propose',projectId:'demo',
+      roles:[role],maxDirectReports:1,evidenceTaskIds:[task],firstHireCase:'Need a second reader.'});
+    await service.execute('owner','promotion.approve',{requestId:'approve-'+actor,proposalId:proposal.id});
+  };
+  const head=await hire('ceo','Editor'), peer=await hire('ceo','Designer');
+  await promote(head.id,'Lead');
+  const lead=await hire(head.id,'Lead');
+  await promote(lead.id,'Reader');
+  const last=await hire(lead.id,'Reader');
+  store.setEmployeeState({agentId:lead.id,requestId:'pause',operation:'pause'});
+  const end=async (actor,ids)=>{
+    const input={agentId:head.id,requestId:'end',expectedEmployeeIds:ids};
+    return service.fire(actor,input,permit=>store.setEmployeeState({...input,operation:'fire',
+      ...(actor!=='owner' && {callerId:actor,generation:1}),governancePermit:permit}));
+  };
+  const ids=[head.id,lead.id,last.id];
+  await assert.rejects(end(peer.id,ids),{status:403});
+  await assert.rejects(end('owner',ids.slice(0,2)),{status:409});
+  assert.equal(store.employee(head.id).desiredState,'active');
+  assert.equal(store.employee(lead.id).desiredState,'paused');
+  await end('owner',ids);
+  await end('owner',ids);
+  assert.deepEqual(ids.map(id=>store.employee(id).generation),[2,3,2]);
+  assert.ok(ids.every(id=>store.employee(id).desiredState==='fired'));
+  assert.equal(store.employee(last.id).managerId,lead.id);
+  assert.equal(store.employee(peer.id).desiredState,'active');
+  assert.equal(store.employee('ceo').desiredState,'active');
+  assert.equal(store.setEmployeeState({agentId:last.id,requestId:'revive',operation:'resume'}).status,409);
+  await assert.rejects(hire(head.id,'Replacement'),{status:404});
+});

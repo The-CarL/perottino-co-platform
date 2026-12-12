@@ -199,12 +199,15 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     const result=await execute(op,input);
     return small({thread:result.thread,messages:result.messages?.map(({id,subject,text,from,createdAt,attachments})=>({id,subject,from,createdAt,...(attachments?.length && {attachments}),text}))});
   }
-  if(op==='files.read') {
+  // SOUL is also a versioned text file. Continue a long tool response with
+  // files.read so the next portion stays pinned to the same revision.
+  if(op==='files.read' || op==='soul.get') {
     const { offset = 0, ...selector } = input;
     if (!Number.isSafeInteger(offset) || offset < 0 || (offset > 0 && !selector.version))
       return {error:'Continue with the file version and byte offset supplied in next.'};
     const {file} = await execute(op,selector);
-    const metadata = small({path:file.path,version:file.version,sha256:file.sha256,size:file.size});
+    const metadata = small({path:file.path,version:file.version,sha256:file.sha256,size:file.size,
+      ...(op==='soul.get' && {authorId:file.authorId,updatedAt:file.updatedAt,encoding:file.encoding,parts:file.parts})});
     if (typeof file.text !== 'string') {
       if (offset) return {error:'Byte offsets apply to text files.'};
       return {file:{...metadata, ...((file.encoding === 'base64' || file.contentBase64) && {encoding:'binary'})}};

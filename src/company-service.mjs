@@ -60,7 +60,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
   },finishDelivery(actor,delivery,changes) {
     if (delivery.channel === 'chat') return conversations.finishWithAgenda(actor,delivery,
       changes({conversationId:delivery.conversationId,messageId:delivery.messageId}));
-    return mail.finishWithAgenda(actor,{deliveryId:delivery.deliveryId,token:delivery.token,replyText:delivery.reply},changes);
+    return mail.finishWithAgenda(actor,{deliveryId:delivery.deliveryId,token:delivery.token,replyText:delivery.reply,deferral:delivery.deferral},changes);
   }});
   const work = createWork({ records, employee, ceoId, getRun, listEmployees, canReadSource, canUseMailSource:mail.canUseSource });
   const projects = createProjects({records,store,work,getRun,git:adapters.git,nativeAuthoring:adapters.nativeAuthoring});
@@ -69,7 +69,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
   const browser = adapters.browser?.({records,employee,ceoId,files});
   async function directoryProfile(row) {
     const person=profile(row);
-    return {...person,canHire:await governance.canHire(person.id),soulPath:'agents/'+person.handle+'/SOUL.md',
+    return {...person,canHire:person.desiredState !== 'fired' && await governance.canHire(person.id),soulPath:'agents/'+person.handle+'/SOUL.md',
       email:person.handle+'@'+(adapters.mail?.domain ?? 'company.invalid')};
   }
   const journal = makeCompanyJournal({ records });
@@ -82,7 +82,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
           const pulse = await store.getPulse(row.id);
           if (pulse?.generation === row.generation && Number.isFinite(pulse.at)) {
             agents[i+j].lastPulseAt = new Date(pulse.at).toISOString();
-            agents[i+j].pulseState = ['idle','worked','busy'].includes(pulse.summary) ? pulse.summary : 'unknown';
+            agents[i+j].pulseState = ['idle','worked','busy','deferred'].includes(pulse.summary) ? pulse.summary : 'unknown';
           }
         }));
       }
@@ -132,7 +132,8 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
     if (!input || typeof input !== 'object' || Array.isArray(input) || typeof op !== 'string' ||
         ['actor','callerId','capability','binding','__proto__','constructor','prototype'].some(key => Object.hasOwn(input,key)))
       throw problem(400,'Invalid company command.');
-    if (actor !== 'owner' && (await employee(actor))?.desiredState !== 'active') throw problem(403,'Employee access denied.');
+    const caller=actor==='owner' ? null : await employee(actor);
+    if (actor !== 'owner' && caller?.desiredState !== 'active') throw problem(403,'Employee access denied.');
     if (op === 'telemetry.links') {
       requireOwner(actor);
       return {links:adapters.observability ?? null};
@@ -187,17 +188,36 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
       uniqueRequest(input.requestId);
       if (op === 'employee.pause' || op === 'employee.resume') requireOwner(actor);
       const perform=permit=>control(actor,op,input,permit);
-      const { employee: affected } = op==='employee.hire' ? await governance.hire(actor,input,perform) :
+      const { employee: affected, affected: team } = op==='employee.hire' ? await governance.hire(actor,input,perform) :
         op==='employee.fire' ? await governance.fire(actor,input,perform) : await perform();
       if(op==='employee.hire' && files) await files.ensureSoul(await employee(affected.id));
       const kind = {hire:'hired',fire:'fired',pause:'paused',resume:'resumed'}[op.slice(9)];
-      const rows = eventRows('employee.'+kind,{actor,employeeId:affected.id,status:affected.desiredState},input.requestId);
-      if (!await records.transact(rows) && !await records.get(rows[0].pk,rows[0].sk)) throw problem(503,'Retry the employee action.');
+      // The employment receipt pins the affected IDs even across a lost response.
+      // Each batch of activity entries commits together and can be replayed safely.
+      const ids = op==='employee.fire' && team?.length ? team : [affected.id];
+      for (let i=0;i<ids.length;i+=20) {
+        const rows = ids.slice(i,i+20).flatMap(employeeId=>{
+          const report=employeeId!==affected.id;
+          return eventRows('employee.'+kind,{actor,employeeId,status:affected.desiredState,
+            ...(report && {resourceId:affected.id})},report ? [input.requestId,employeeId] : input.requestId);
+        });
+        if (!await records.transact(rows) && !await records.get(rows[0].pk,rows[0].sk)) throw problem(503,'Retry the employee action.');
+      }
       return { employee:await directoryProfile(affected) };
     }
     if (op.startsWith('memory.')) return memory(actor,op,input);
     if (op.startsWith('journal.')) {
       requireAgent(actor);
+      // A native model turn can run for several minutes. Check the owner's
+      // revisions again before accepting a choice from that earlier context.
+      if (op === 'journal.stage' && input.guidance) {
+        const [ownerVersion,soulVersion]=await Promise.all([
+          settings.currentOwnerVersion(caller),
+          input.guidance.soulVersion===null ? null : files?.currentSoulVersion(caller),
+        ]);
+        if (input.guidance.ownerVersion!==ownerVersion || input.guidance.soulVersion!==soulVersion)
+          return {stale:true};
+      }
       if (op === 'journal.get' && input.source !== undefined) {
         if (!/^[a-f0-9]{64}$/.test(input.id ?? '')) throw problem(400,'Invalid journal ID.');
         await agenda.begin(actor,input);
@@ -214,19 +234,20 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
       const {workerId,leaseMs=150000} = input;
       if (typeof workerId !== 'string' || !workerId.trim() || workerId.length > 512 ||
           !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 300000) throw problem(400,'Invalid worker pulse.');
-      const [{agenda:snapshot,activeTurn},runtimeSettings] = await Promise.all([agenda.state(actor),settings.effective(actor,{})]);
+      const [{agenda:snapshot,activeTurn,pollOrder},runtimeSettings] = await Promise.all([agenda.state(actor),settings.effective(actor,{})]);
       const options = {workerId,leaseMs};
       if (activeTurn) {
         if (activeTurn.channel === 'timer') return {agenda:snapshot,runtimeSettings,resume:true};
         const channel = activeTurn.channel === 'chat' ? 'inbox' : 'mail';
         const delivery = await (channel === 'inbox' ? conversations : mail).claimForPulse(actor,options,activeTurn);
-        return {agenda:snapshot,runtimeSettings,...(delivery.delivery ? {[channel]:delivery} : {waitingForDelivery:true})};
+        return {agenda:snapshot,runtimeSettings,...(delivery.delivery ? {[channel]:delivery,resume:true} : {waitingForDelivery:true})};
       }
-      // An employee's explicit reminder gets one turn even under sustained inbound traffic.
-      if (snapshot.nextWakeAt !== null && snapshot.nextWakeAt <= Date.now()) return {agenda:snapshot,runtimeSettings};
-      // Alternate the preferred channel as the employee commits turns, to avoid
-      // starving either mailbox. Claim at most one input per pulse.
-      for (const channel of snapshot.revision % 2 ? ['mail','inbox'] : ['inbox','mail']) {
+      // Give a due reminder a turn, then check for inbound work before another timer.
+      // Timer checkpoints must not advance the rotation between chat and mail.
+      if (!pollOrder?.lastWasTimer && snapshot.nextWakeAt !== null && snapshot.nextWakeAt <= Date.now())
+        return {agenda:snapshot,runtimeSettings};
+      const mailFirst = pollOrder?.lastInbound ? pollOrder.lastInbound === 'chat' : snapshot.revision % 2 === 1;
+      for (const channel of mailFirst ? ['mail','inbox'] : ['inbox','mail']) {
         const incoming = channel === 'inbox' ? await conversations.claimForPulse(actor,options) : await mail.claimForPulse(actor,options);
         if (incoming.delivery) return {agenda:snapshot,runtimeSettings,[channel]:incoming};
       }
@@ -234,7 +255,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
     }
     if (op === 'worker.heartbeat') {
       requireAgent(actor);
-      if (!['idle','worked','busy'].includes(input.summary) || !Number.isSafeInteger(input.nextPulseAt) || input.nextPulseAt < 0)
+      if (!['idle','worked','busy','deferred'].includes(input.summary) || !Number.isSafeInteger(input.nextPulseAt) || input.nextPulseAt < 0)
         throw problem(400,'Invalid heartbeat.');
       return { active: heartbeat ? await heartbeat({summary:input.summary,nextPulseAt:input.nextPulseAt}) : true };
     }

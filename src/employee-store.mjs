@@ -3,7 +3,7 @@ import { QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { dynamoRecordWrites } from './foundation-records.mjs';
 import { generatedIdentity } from './employee-identity.mjs';
 import { employmentWrites, governanceChanged } from './company-governance.mjs';
-import { isValidEmployeeLimit, maxCompanyEmployees } from './headcount.mjs';
+import { isValidEmployeeLimit, maxCompanyEmployees, retirementTeam } from './headcount.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const pkFor = id => 'AGENT#' + id;
@@ -81,7 +81,8 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
     const receipt = await get(key);
     if (!receipt) return null;
     if (receipt.signature !== signature) throw problem(409, 'Request id belongs to a different operation.');
-    return employee(receipt.employeeId);
+    const person = await employee(receipt.employeeId);
+    return receipt.affected ? {...person,affected:receipt.affected} : person;
   }
   function goalItems(agentId, requestId, content, checkpoint = '', nextRunAt = now(), source = 'owner') {
     const id = digest(JSON.stringify([agentId, source, requestId]));
@@ -147,6 +148,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
       if (manager?.desiredState !== 'active' || (callerId !== 'owner' && ((!governancePermit && !manager.canHire) || !sameBinding(manager, binding)))) throw forbidden();
       const [byHandle, byName, count] = await Promise.all([get(alias(handle)), get(givenName(name)), get(roster)]);
       const reserved = byHandle || byName;
+      if (count?.pendingFire) { await finishRetirement(); return; }
       if (!count) throw problem(409, 'The company must be bootstrapped first.');
       if (reserved || count.headcount >= maxEmployees) {
         const raced = await replay(receipt, signature);
@@ -156,7 +158,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
       const row = { ...profile(id), id, name, handle, role, managerId, canHire: false, desiredState: 'active', generation: 1, createdAt: iso(now()) };
       const actions = [insert(row), insert({ ...meta(id), lastSequence: 0, memoryRevision: 0 }),
         insert({ ...alias(handle), employeeId: id }), insert({ ...givenName(name), employeeId: id }), insert({ ...receipt, signature, employeeId: id }),
-        update(roster, { UpdateExpression: 'ADD headcount :one', ConditionExpression: 'headcount < :cap', ExpressionAttributeValues: { ':cap': maxEmployees, ':one': 1 } }),
+        update(roster, { UpdateExpression: 'ADD headcount :one, rosterVersion :one', ConditionExpression: 'headcount < :cap AND attribute_not_exists(pendingFire)', ExpressionAttributeValues: { ':cap': maxEmployees, ':one': 1 } }),
         ...(callerId === 'owner' ? [] : gateChecks(companyGate,companyVersion)),
         callerId === 'owner' ? check(profile(managerId), 'desiredState=:active', { ':active': 'active' }) : bindingCheck(binding, governancePermit ? '' : ' AND canHire=:yes'),
         ...dynamoRecordWrites(tableName,employmentWrites(governancePermit,callerId,'employee.hire',id,{role,requestId},chiefId))];
@@ -167,9 +169,36 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
     });
   }
 
-  async function setEmployeeState({ callerId, agentId, desiredState, requestId, binding, companyGate, companyVersion, governancePermit }) {
+  function retire(id, root, at) {
+    return update(profile(id), {
+      UpdateExpression:'SET desiredState=:f, updatedAt=:at, retiredWith=:root REMOVE runtimeStatus ADD generation :one',
+      ConditionExpression:'attribute_exists(pk) AND desiredState<>:f',
+      ExpressionAttributeValues:{':f':'fired',':at':at,':root':root,':one':1}
+    });
+  }
+
+  // A whole installation can have 100 people. DynamoDB allows 100 items per
+  // transaction including receipts, conditions and audit records. In a split
+  // retirement the remaining managers are committed together before any hire
+  // can change the roster. Replays and the scheduled sweep resume this write.
+  async function finishRetirement() {
+    return optimistic(async () => {
+      const count = await get(roster);
+      const pending = count?.pendingFire;
+      if (!pending) return true;
+      const {ids,root,at} = pending;
+      if (await write([...ids.map(id=>retire(id,root,at)),update(roster,{
+        UpdateExpression:'REMOVE pendingFire ADD headcount :delta, rosterVersion :one',
+        ConditionExpression:'rosterVersion=:v AND attribute_exists(pendingFire) AND headcount>=:n',
+        ExpressionAttributeValues:{':v':count.rosterVersion,':delta':-ids.length,':n':ids.length,':one':1}
+      })])) return true;
+    });
+  }
+
+  async function setEmployeeState({ callerId, agentId, desiredState, requestId, binding, companyGate, companyVersion, governancePermit, expectedEmployeeIds }) {
     if (!['active','paused','fired'].includes(desiredState)) throw problem(400, 'Invalid desired employee state.');
     if (callerId !== 'owner' && binding?.agentId !== callerId) throw forbidden();
+    if (desiredState === 'fired') await finishRetirement();
     const receipt = receiptFor('state', callerId, requestId);
     const signature = digest(JSON.stringify([agentId, desiredState]));
     return optimistic(async () => {
@@ -182,18 +211,42 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
         if (target.managerId !== callerId || (!governancePermit && !manager?.canHire) || !sameBinding(manager, binding)) throw forbidden();
       }
       if (target.desiredState === 'fired' && desiredState !== 'fired') throw firedError();
-      const changed = target.desiredState !== desiredState;
-      const next = target.generation + Number(changed);
-      const actions = [insert({ ...receipt, signature, employeeId: agentId }),
-        update(profile(agentId), { UpdateExpression: 'SET desiredState=:d, generation=:n, updatedAt=:at' + (changed ? ' REMOVE runtimeStatus' : ''),
-          ConditionExpression: 'generation=:g AND desiredState=:s', ExpressionAttributeValues: { ':d': desiredState, ':n': next,
-            ':g': target.generation, ':s': target.desiredState, ':at': iso(now()) } })];
-      if (callerId !== 'owner') actions.push(...gateChecks(companyGate,companyVersion),bindingCheck(binding, governancePermit ? '' : ' AND canHire=:yes'));
-      if (desiredState === 'fired' && (callerId !== 'owner' || governancePermit))
-        actions.push(...dynamoRecordWrites(tableName,employmentWrites(governancePermit,callerId,'employee.fire',agentId,undefined,await ceoId())));
-      if (changed && desiredState === 'fired') actions.push(update(roster, { UpdateExpression: 'ADD headcount :minus',
-        ConditionExpression: 'headcount > :zero', ExpressionAttributeValues: { ':minus': -1, ':zero': 0 } }));
-      if (await write(actions)) return employee(agentId);
+      const actions = callerId === 'owner' ? [] : [...gateChecks(companyGate,companyVersion),
+        bindingCheck(binding, governancePermit ? '' : ' AND canHire=:yes')];
+      if (desiredState === 'fired') {
+        // Read the membership version before walking the strongly consistent
+        // directory. A concurrent hire or fire invalidates the whole snapshot.
+        const count = await get(roster);
+        if (count?.pendingFire) { await finishRetirement(); return; }
+        const affected = retirementTeam(await query('DIRECTORY','AGENT#'),agentId,expectedEmployeeIds);
+        if (callerId !== 'owner' || governancePermit) actions.push(...dynamoRecordWrites(tableName,
+          employmentWrites(governancePermit,callerId,'employee.fire',agentId,{affected},await ceoId())));
+        actions.push(insert({...receipt,signature,employeeId:agentId,affected}));
+        const limit = 100 - actions.length - 1;
+        const batch = affected.slice(0,limit), remaining = affected.slice(limit), at = iso(now());
+        if (batch.length) {
+          const previous = count?.rosterVersion;
+          actions.push(...batch.map(id=>retire(id,agentId,at)),update(roster,{
+            UpdateExpression:(remaining.length ? 'SET pendingFire=:pending ' : '') + 'ADD headcount :delta, rosterVersion :one',
+            ConditionExpression:'attribute_not_exists(pendingFire) AND headcount>=:n AND ' +
+              (previous===undefined?'attribute_not_exists(rosterVersion)':'rosterVersion=:v'),
+            ExpressionAttributeValues:{':n':affected.length,':delta':-batch.length,':one':1,
+              ...(previous!==undefined && {':v':previous}),
+              ...(remaining.length && {':pending':{ids:remaining,root:agentId,at}})}
+          }));
+        }
+        if (await write(actions)) {
+          if (remaining.length) await finishRetirement();
+          return {...await employee(agentId),affected};
+        }
+      } else {
+        const changed = target.desiredState !== desiredState;
+        actions.push(insert({ ...receipt, signature, employeeId: agentId }),
+          update(profile(agentId), { UpdateExpression: 'SET desiredState=:d, generation=:n, updatedAt=:at' + (changed ? ' REMOVE runtimeStatus' : ''),
+            ConditionExpression: 'generation=:g AND desiredState=:s', ExpressionAttributeValues: { ':d': desiredState, ':n': target.generation+Number(changed),
+              ':g': target.generation, ':s': target.desiredState, ':at': iso(now()) } }));
+        if (await write(actions)) return employee(agentId);
+      }
       if (governancePermit) throw governanceChanged();
       if (callerId !== 'owner' && await get({pk:'V2#governance:policy',sk:'company'})) throw forbidden();
     });
@@ -287,7 +340,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
   }
 
   return { accepting, bindingCheck, gateChecks, lockWork, unlockWork, goalItems, claimGoal, checkpointGoal,
-    employee, ceoId, ensureCEO, hireEmployee, setEmployeeState, bindEmployeeTask, recordPlacementStatus, clearEmployeeTask, assignGoal,
+    employee, ceoId, ensureCEO, hireEmployee, setEmployeeState, finishRetirement, bindEmployeeTask, recordPlacementStatus, clearEmployeeTask, assignGoal,
     async getGoal(id,gid) { return goalView(await get(goalKey(id,gid))); },
     async listGoals(id) {
       const markers = (await query(pkFor(id), 'RECENT_GOAL#', { recent:20 })).reverse();

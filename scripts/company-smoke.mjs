@@ -400,7 +400,32 @@ export async function runCompanySmoke() {
     await mobile.locator('#dialog').waitFor({ state: 'hidden' });
     await mobile.locator('#directory-search').fill(engineer.name);
     await mobile.getByRole('button', { name: 'Profile', exact: true }).click();
+    // Simulate a team hired since this page loaded, then a concurrent roster change.
+    const report = {id:'qa', name:'Jo Garcia', role:'QA', desiredState:'paused', managerId:engineer.id};
+    const nested = {id:'analyst', name:'Lee Shah', role:'Analyst', desiredState:'active', managerId:report.id};
+    const previous = {...report, id:'former', name:'Former report', desiredState:'fired'};
+    const sibling = {...report, id:'finance', name:'Unrelated peer', managerId:chief.id};
+    await mobile.route('**/api/company/directory', route => route.fulfill({
+      json: {agents:[chief, engineer, nested, sibling, report, previous]},
+    }), {times: 2});
+    let attemptedTeam;
+    await mobile.route('**/api/company/employee.fire', route => {
+      attemptedTeam = route.request().postDataJSON();
+      return route.fulfill({status:409, json:{error:'Team changed. Review the affected employees and try again.'}});
+    }, {times: 1});
     await mobile.getByRole('button', { name: 'Fire employee', exact: true }).click();
+    const firing = mobile.locator('#dialog');
+    await firing.getByText(/will also fire 2 employees/).waitFor();
+    assert.deepEqual(await firing.getByRole('list', {name:'Affected reports'}).getByRole('listitem').allTextContents(),
+      ['Jo Garcia · QA (paused)', 'Lee Shah · Analyst']);
+    const confirmTeam = firing.getByRole('button', {name:'Fire all 3 employees'});
+    await confirmTeam.click();
+    await firing.getByRole('alert').filter({hasText:/Team changed/}).waitFor();
+    assert.equal(attemptedTeam.agentId, engineer.id);
+    assert.deepEqual(attemptedTeam.expectedEmployeeIds, [engineer.id, report.id, nested.id].sort());
+    await confirmTeam.click();
+    await firing.getByText(/The team changed/).waitFor();
+    await firing.getByRole('button', {name:'Confirm firing'}).waitFor();
     await mobile.getByRole('button', { name: 'Cancel', exact: true }).click();
     await mobile.getByRole('button', { name: 'Profile', exact: true }).click();
     await mobile.getByRole('button', { name: 'Fire employee', exact: true }).click();

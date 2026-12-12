@@ -9,7 +9,7 @@ export function withEmployeeTurn(employeeId,turnId,fn) {
 }
 export const activeEmployeeTurn = () => turnContext.getStore();
 
-const fields = ['runId','actor','threadId','browserSessionId','browserProfileId','resourceId','managerId','proposalId','reservationId','purpose','amountKind','amountCents', 'projectId', 'commitSha', 'mergeSha', 'prNumber', 'jobId', 'buildId', 'grantId', 'fundingGrantId', 'policyVersion', 'conversationId', 'messageId', 'goalId', 'taskId', 'employeeId', 'assigneeId', 'reviewerId', 'accountableId', 'status', 'reasonCode', 'turnId', 'itemId', 'action', 'exitCode', 'fileCount', 'fileSha256', 'fileVersion'];
+const fields = ['runId','actor','threadId','browserSessionId','browserProfileId','resourceId','managerId','proposalId','reservationId','purpose','amountKind','amountCents', 'projectId', 'commitSha', 'mergeSha', 'prNumber', 'jobId', 'buildId', 'grantId', 'fundingGrantId', 'policyVersion', 'conversationId', 'messageId', 'goalId', 'taskId', 'employeeId', 'assigneeId', 'reviewerId', 'accountableId', 'status', 'reasonCode', 'turnId', 'agendaRevision', 'itemId', 'action', 'exitCode', 'fileCount', 'fileSha256', 'fileVersion'];
 
 // This allowlist is the public audit schema. Business content belongs in its
 // access-controlled record, never inside a company activity row.
@@ -22,7 +22,7 @@ export function eventRows(kind, attributes, eventId) {
   for (const key of fields) {
     const item = attributes[key];
     if (key==='exitCode' && Number.isSafeInteger(item) && item>=-255 && item<=255) value[key]=item;
-    else if (['amountCents','policyVersion','prNumber','fileCount','fileVersion'].includes(key) && Number.isSafeInteger(item) && item>=0) value[key]=item;
+    else if (['amountCents','policyVersion','prNumber','fileCount','fileVersion','agendaRevision'].includes(key) && Number.isSafeInteger(item) && item>=0) value[key]=item;
     else if (typeof item === 'string' && /^[A-Za-z0-9_.:/#-]{1,180}$/.test(item)) value[key] = item;
   }
   const traceId = traceCarrier()?.traceparent?.split('-')[1];
@@ -32,6 +32,6 @@ export function eventRows(kind, attributes, eventId) {
     { pk: 'event-id', sk: id, expect: null, value: { id } },
     { pk: 'company-events', sk, expect: null, value },
     ...(value.turnId ? [{pk:'activity-turn#'+value.turnId,sk,expect:null,value}] : []),
-    ...(/^(?:agenda|goal|task|employee|project|build|delivery|infra|payment|promotion|budget|grant|policy|settings)\./.test(kind) ? [{ pk: 'work-events', sk, expect: null, value }] : []),
+    ...(kind==='turn.deferred' || /^(?:agenda|goal|task|employee|project|build|delivery|infra|payment|promotion|budget|grant|policy|settings)\./.test(kind) ? [{ pk: 'work-events', sk, expect: null, value }] : []),
   ];
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
+import { SpanStatusCode } from '@opentelemetry/api';
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace';
 import { createTelemetry, createXRayExporter } from '../src/telemetry.mjs';
 
@@ -62,6 +63,23 @@ test('AWS exporter sends OTel spans to X-Ray and emits only approved attributes 
   assert.match(work.trace_id, /^1-[a-f0-9]{8}-[a-f0-9]{24}$/);
   assert.equal(work.metadata.perottino.work_id, opaque);
   await t.shutdown();
+});
+
+test('a deferred process reports an error even when the worker commits a recovery note',async () => {
+  const exporter = new InMemorySpanExporter(), logs = [];
+  const telemetry = createTelemetry({mode:'test',exporter,write:raw=>logs.push(JSON.parse(raw))});
+  const result = await telemetry.withSpan('work.process',{},async()=>{
+    telemetry.spanAttributes({outcome:'error',status:'deferred',reason:'retry_limit'});
+    return 'deferred';
+  });
+  await telemetry.flushTelemetry();
+  assert.equal(result,'deferred');
+  assert.equal(logs[0].outcome,'error');
+  assert.equal(logs[0].reason,'retry_limit');
+  assert.equal(logs[0].status,'deferred');
+  assert.equal(logs[0].Failures,1);
+  assert.equal(exporter.getFinishedSpans()[0].status.code,SpanStatusCode.ERROR);
+  await telemetry.shutdown();
 });
 
 test('idle operations, unexpected names and disabled local telemetry produce no telemetry', async () => {

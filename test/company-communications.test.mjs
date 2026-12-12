@@ -29,12 +29,12 @@ test('mail turns link the exact incoming message from Activity and the agenda, i
   const owner=(op,input)=>execute('owner',op,input);
   const pulse=(id,decide)=>runCompanyPulse({actor:{id},workerId:'replacement-'+id,mode:'local',
     execute:(op,input)=>execute(id,op,input),decide});
-  async function check(id,reference,body,started=true) {
+  async function check(id,reference,body,legacy=false) {
     const {events}=await owner('activity.timeline',{employeeId:id});
-    const saved=events.find(e=>e.kind==='agenda.saved');
+    const saved=events.find(e=>e.kind===(legacy?'turn.deferred':'agenda.saved'));
     const rows=(await owner('activity.timeline',{turnId:saved.turnId})).events;
     const source={threadId:reference.threadId,messageId:reference.messageId};
-    for(const kind of started ? ['turn.started','agenda.saved'] : ['agenda.saved']) {
+    for(const kind of legacy ? ['turn.deferred'] : ['turn.started','agenda.saved']) {
       const row=rows.find(e=>e.kind===kind);
       assert.deepEqual({threadId:row.threadId,messageId:row.messageId},source);
       assert.doesNotMatch(JSON.stringify(row),/company\.test|example\.org|private subject|private body/);
@@ -43,6 +43,7 @@ test('mail turns link the exact incoming message from Activity and the agenda, i
     }
     const {entry}=await owner('agenda.entry',{employeeId:id,revision:1});
     assert.deepEqual(entry.source,source);
+    if (legacy) assert.equal(entry.deferral.reasonCode,'guidance_changed');
     const feed=await owner('admin.communications',{channel:'email',threadId:source.threadId});
     assert.ok(feed.messages.some(m=>m.id===source.messageId && m.text===body));
   }
@@ -64,8 +65,10 @@ test('mail turns link the exact incoming message from Activity and the agenda, i
     value:{...leased.agenda,activeTurn:{channel:'mail',deliveryId}}}]));
   await execute('noor','journal.stage',{id,index:0,decision:{op:'pass',input:{},nextWakeAt:Date.now()+60_000}});
   await execute('noor','mail.release',{deliveryId,token});
-  assert.equal(await pulse('noor',()=>assert.fail('The replacement must recover its staged decision.')),'worked');
-  await check('noor',received,'External private body.',false);
+  // The source still resolves, but the old resident never recorded which
+  // owner instructions that unconfirmed decision was made under.
+  assert.equal(await pulse('noor',()=>assert.fail('Preserve the original decision for reconciliation.')),'deferred');
+  await check('noor',received,'External private body.',true);
 });
 
 test('the audited owner feed shows complete correspondence while personal chats and mailbox actions stay membership-scoped', async t=>{

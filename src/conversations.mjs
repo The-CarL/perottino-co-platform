@@ -261,7 +261,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       const pk = inbox(actor), key = deliveryKey(schedule.messageId);
       const row = await records.get(pk, key);
       if (row?.status === 'working' && row.expiresAt > now()) return { delivery: null };
-      if (row?.status === 'done' || row?.status === 'failed') return;
+      if (['done','failed','deferred'].includes(row?.status)) return;
       const { conv, msg } = await deliverable(actor, schedule);
       if (!durable && row && !row.durable && row.attempts >= 3) {
         await records.transact([...endRows(schedule, row, 'failed'), ...eventRows('delivery.failed',
@@ -297,6 +297,9 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       if (operation === 'stage') {
         if (row.plan !== undefined) return { plan: row.plan };
         if (await records.transact([update(row, { ...strip(row), plan })])) return { plan };
+      } else if (operation === 'ack' && checkpoint.length && input.deferral) {
+        // The agenda and turn.deferred event commit with consuming this delivery.
+        if (await records.transact([...endRows(schedule,row,'deferred',input.deferral), ...checkpoint])) return {ok:true};
       } else if (operation === 'ack') {
         // Deliver a personal reply back to the colleague who actually sent the
         // message. An informational message can be consumed without replying.
@@ -321,7 +324,8 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     const conv = await conversation(actor, input.conversationId), msg = await message(conv, input.messageId);
     const deliveries = await Promise.all(msg.responders.map(async recipientId => {
       const row = await records.get(inbox(recipientId), deliveryKey(msg.id));
-      return { recipientId, status: row?.status ?? 'queued', attempts: row?.attempts ?? 0 };
+      return { recipientId, status: row?.status ?? 'queued', attempts: row?.attempts ?? 0,
+        ...(row?.status === 'deferred' && {turnId:row.turnId,reasonCode:row.reasonCode}) };
     }));
     return { deliveries };
   }

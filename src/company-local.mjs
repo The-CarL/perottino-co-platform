@@ -25,11 +25,11 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
         return { employee };
       }
       if (actor !== 'owner' && (!binding || binding.id !== actor || operation !== 'fire')) throw denied();
-      const result = store.setEmployeeState({ governancePermit:permit, agentId: input.agentId, operation,
+      const result = store.setEmployeeState({ governancePermit:permit, agentId: input.agentId, operation, expectedEmployeeIds:input.expectedEmployeeIds,
         requestId: 'company/' + actor + '/' + input.requestId,
         ...(actor !== 'owner' && { callerId: actor, generation: binding.generation }) });
       if (!result.ok) throw Object.assign(new Error('Employment change declined.'), { status: result.status });
-      if (result.employee.desiredState !== 'active') suspend(result.employee.id);
+      if (result.employee.desiredState !== 'active') for (const id of result.affected ?? [result.employee.id]) suspend(id);
       wake();
       return { employee: result.employee };
     };
@@ -65,10 +65,10 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(turnTimeoutMs)]);
       const done = Promise.resolve().then(() => pulse(person, signal)).then(state => {
         const prior = store.getPulse(id);
-        if (state === 'worked' || prior?.generation !== person.generation || Date.now() - prior.at >= 120_000) {
+        if (state !== 'idle' || prior?.generation !== person.generation || Date.now() - prior.at >= 120_000) {
           store.recordLocalPulse(id, person.generation, state);
         }
-        if (state === 'worked') wake();
+        if (state !== 'idle') wake();
       }).catch(() => {
         // Back off until the next poll. Durable leases and journals retain interrupted work.
         if (!stopping && !controller.signal.aborted) console.error('Local company employee pulse failed.');

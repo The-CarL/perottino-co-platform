@@ -33,7 +33,7 @@ export async function getAgendaEntry(records, employeeId, revision) {
 }
 function current(row, employeeId) {
   if (!row) return {employeeId,revision:0,focus:'',goals:[],tasks:[],nextWakeAt:null,updatedAt:null};
-  const {activeTurn,...snapshot} = fields(row);
+  const {activeTurn,pollOrder,...snapshot} = fields(row);
   return snapshot;
 }
 function turnSource(input) {
@@ -62,7 +62,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
   }
   async function state(id) {
     const row = await records.get('agenda#'+id,'current');
-    return {agenda:current(row,id),activeTurn:row?.activeTurn};
+    return {agenda:current(row,id),activeTurn:row?.activeTurn,pollOrder:row?.pollOrder};
   }
   // Pin the selected source before any inference or externally visible effect.
   // Replacement workers recover this private reference even if new mail arrives.
@@ -81,7 +81,8 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
         return;
       }
       const events=eventRows('turn.started',{actor,employeeId:actor,turnId:input.id,status:'started',...reference},input.id);
-      if (await records.transact([{pk,sk:'current',expect:row?.version ?? null,value:{...agenda,activeTurn:source}},...events])) return;
+      const pinned = {...agenda,...(row?.pollOrder && {pollOrder:row.pollOrder}),activeTurn:source};
+      if (await records.transact([{pk,sk:'current',expect:row?.version ?? null,value:pinned},...events])) return;
     }
     throw problem(409,'The agenda changed concurrently.');
   }
@@ -100,6 +101,13 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
       ...(input.waitingForDirection !== undefined && {waitingForDirection:directionWait(input.waitingForDirection)})};
     const entry = {decision:text(input.decision,2000,'decision'), reason:text(input.reason,2000,'reason'),
       evidence:list(input.evidence ?? [],16,'evidence')};
+    if (input.deferral !== undefined) {
+      const {turnId,reasonCode} = input.deferral ?? {};
+      if (typeof turnId !== 'string' || !/^[a-f0-9]{64}$/.test(turnId) ||
+          !['retry_limit','guidance_changed'].includes(reasonCode) || input.delivery?.reply !== undefined)
+        throw problem(400,'Invalid deferred turn.');
+      entry.deferral = {turnId,reasonCode};
+    }
     // Plan and journal are independent records. A full personal plan must still allow
     // a subsequent failure receipt and a new reminder without losing existing work.
     if (Buffer.byteLength(JSON.stringify([snapshot.focus,snapshot.goals,snapshot.tasks])) > 24576 ||
@@ -129,14 +137,21 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
     const revision = expectedRevision+1;
     const at = new Date(now()).toISOString();
     const agenda = {employeeId:actor,revision,...(row?.waitingForDirection && {waitingForDirection:row.waitingForDirection}),...snapshot,updatedAt:at};
+    // Advance the private cursor only when the turn and any delivery commit together.
+    const pollOrder = {
+      lastInbound:delivery?.channel ?? row?.pollOrder?.lastInbound ?? null,
+      lastWasTimer:row?.activeTurn?.channel === 'timer',
+    };
     const changes = reference => [
-      {pk,sk:'current',expect:row?.version ?? null,value:agenda},
+      {pk,sk:'current',expect:row?.version ?? null,value:{...agenda,pollOrder}},
       {pk:'agenda-history#'+actor,sk:entryKey(revision),expect:null,value:{revision,at,...entry,...(reference && {source:reference})}},
       {pk:requests,sk:requestId,expect:null,value:{signature,agenda}},
-      ...eventRows('agenda.saved',{actor,employeeId:actor,...reference},requestId),
+      ...eventRows(entry.deferral ? 'turn.deferred' : 'agenda.saved', {
+        actor,employeeId:actor,...reference,...(entry.deferral && {...entry.deferral,status:'failed',agendaRevision:revision}),
+      },requestId),
     ];
     if (delivery) {
-      try { await finishDelivery(actor,delivery,changes); }
+      try { await finishDelivery(actor,{...delivery,deferral:entry.deferral},changes); }
       catch (error) {
         const raced = await replay();
         if (raced) return raced;

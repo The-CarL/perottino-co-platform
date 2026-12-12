@@ -442,7 +442,7 @@ test('a repeatedly failing timer records its unresolved effect and releases a su
   for (let attempt=1;attempt<=3;attempt++) {
     const act=()=>pulse('ceo',decide,{execute,now:()=>time});
     if(attempt<3)await assert.rejects(act(),/outcome unknown/);
-    else assert.equal(await act(),'worked');
+    else assert.equal(await act(),'deferred');
     if(attempt===1)await send('Please confirm you received my message.');
     time+=60_000;
   }
@@ -459,8 +459,92 @@ test('a repeatedly failing timer records its unresolved effect and releases a su
   const {entry}=await exec('ceo','journal.get',{id:turnId});
   assert.equal(entry.steps[0].decision.op,'employee.hire');
   assert.equal(entry.steps[0].result,undefined);
+  const {events}=await exec('owner','activity.timeline',{turnId,status:'failed'});
+  assert.ok(events.some(e=>e.kind==='turn.deferred' && e.reasonCode==='retry_limit'));
   assert.equal(writes,3);
 });
+
+for (const channel of ['chat','mail']) {
+  test('a deferred '+channel+' turn reports failure once and releases the next message',async t=>{
+    const {pulse,exec,send,staff}=fixture(t);
+    staff.set('peer',{id:'peer',name:'Peer',handle:'peer',role:'Reviewer',desiredState:'active'});
+    let source;
+    if (channel==='chat') {
+      const conversation=await send('Private request');
+      const {messages}=await exec('owner','messages.list',{conversationId:conversation.id});
+      source={conversationId:conversation.id,messageId:messages[0].id};
+    } else {
+      const {threadId,messageId}=await exec('peer','mail.send',{
+        requestId:'mail-1',to:'mara@company.invalid',subject:'Private subject',text:'Private request',
+      });
+      source={threadId,messageId};
+    }
+    let time=Date.now(),checkpoint;
+    const execute=(op,input)=>{
+      if (op==='agenda.save') checkpoint=input;
+      return exec('ceo',op,input);
+    };
+    const fail=()=>pulse('ceo',()=>{throw new Error('Private failure');},{execute,now:()=>time});
+    for (let i=0;i<2;i++) {
+      await assert.rejects(fail(),/Private failure/);
+      time+=60_000;
+    }
+    await send('Next message');
+    assert.equal(await fail(),'deferred');
+    const {turnId,reasonCode}=checkpoint.deferral;
+    assert.equal(reasonCode,'retry_limit');
+    const {entries}=await exec('owner','agenda.history',{employeeId:'ceo'});
+    assert.deepEqual(entries[0].deferral,checkpoint.deferral);
+    assert.deepEqual(entries[0].source,source);
+    assert.match(entries[0].reason,/Inspect the receipts/);
+    await exec('ceo','agenda.save',checkpoint);
+    const {events}=await exec('owner','activity.timeline',{turnId,status:'failed'});
+    assert.equal(events.length,1);
+    assert.equal(events[0].kind,'turn.deferred');
+    assert.equal(events[0].messageId,source.messageId);
+    const {entry}=await exec('owner','agenda.entry',{employeeId:'ceo',revision:events[0].agendaRevision});
+    assert.deepEqual(entry,entries[0]);
+    assert.doesNotMatch(JSON.stringify(events),/Private/);
+    if (channel==='chat') {
+      const {deliveries}=await exec('owner','messages.status',source);
+      assert.deepEqual(deliveries,[{recipientId:'ceo',status:'deferred',attempts:3,turnId,reasonCode}]);
+      const completed=await exec('owner','activity.timeline',{turnId,kind:'delivery.completed'});
+      assert.deepEqual(completed.events,[]);
+    } else {
+      const {messages}=await exec('owner','mail.get',{threadId:source.threadId});
+      assert.equal(messages.length,1);
+      assert.equal(messages[0].status,'delivered');
+      assert.equal(messages[0].processingStatus,'deferred');
+      const {message}=await exec('owner','communications.read',{channel:'email',...source});
+      assert.equal(message.processingStatus,'deferred');
+    }
+    await pulse('ceo',ctx=>{
+      assert.equal(ctx.message.text,'Next message');
+      return choice('pass');
+    },{now:()=>time});
+  });
+}
+test('a replacement records the third failure after an interrupted checkpoint without inferring again',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const {pulse,exec,send}=fixture(t);
+  await send('Retry this message');
+  const execute=(op,input)=>{
+    if(op==='agenda.save' && input.deferral) throw new Error('Interrupted checkpoint');
+    return exec('ceo',op,input);
+  };
+  for(let i=0;i<3;i++) {
+    await assert.rejects(pulse('ceo',()=>{throw new Error('Bad decision');},{execute}),
+      i===2 ? /Interrupted checkpoint/ : /Bad decision/);
+    t.mock.timers.tick(60_000);
+  }
+  const failures=()=>exec('owner','activity.timeline',{kind:'turn.deferred',status:'failed'});
+  assert.deepEqual((await failures()).events,[]);
+  t.mock.timers.tick(300_000);
+  assert.equal(await pulse('ceo',()=>assert.fail('Do not repeat failed inference.'),{workerId:'replacement'}),'deferred');
+  assert.equal((await failures()).events.length,1);
+  assert.equal((await exec('ceo','worker.heartbeat',{summary:'deferred',nextPulseAt:Date.now()+1000})).active,true);
+});
+
 test('a peer receives a direct FYI and can file it without an acknowledgment loop',async t=>{
   const {pulse,exec,staff}=fixture(t);
   staff.set('peer',{id:'peer',name:'Peer',handle:'peer',role:'Reviewer',desiredState:'active'});

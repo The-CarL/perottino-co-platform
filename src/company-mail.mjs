@@ -60,7 +60,8 @@ function attachmentFingerprint(refs) {
 function publicMessage(m) {
   const {id,subject,from,to,text,createdAt,direction,status,inReplyTo,trustedOwner}=m;
   return {id,subject,from,to,text,createdAt,direction,status,inReplyTo,trustedOwner:Boolean(trustedOwner),
-    ...attachmentFields(m),...(m.deliveryError && {deliveryError:m.deliveryError})};
+    ...attachmentFields(m),...(m.deliveryError && {deliveryError:m.deliveryError}),
+    ...(m.processingStatus && {processingStatus:m.processingStatus})};
 }
 function options(input) {
   const {limit=35,after}=input;
@@ -262,6 +263,17 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       return {ok:true};
     }
     const msg=checkpoint || input.replyText!==undefined ? await deliveryMessage(actor,d) : undefined;
+    if (checkpoint && input.deferral) {
+      // Receiving a message and processing it are distinct outcomes.
+      const changes = [
+        writeMail(pk,d.sk,null,d.version),
+        writeMail('mail-failed#'+actor,d.sk,{messageId:msg.id,...input.deferral}),
+        writeMail(msg.pk,msg.sk,{...mailValue(msg),processingStatus:'deferred'},msg.version),
+        ...checkpoint({threadId:msg.threadId,messageId:msg.id}),
+      ];
+      if (!await records.transact(changes)) throw failMail(409,'Mail delivery lease changed.');
+      return {ok:true};
+    }
     const done=[writeMail(pk,d.sk,null,d.version),writeMail('mail-finished#'+actor,d.sk,{token:d.token}),
       ...(checkpoint ? checkpoint({threadId:msg.threadId,messageId:msg.id}) : [])];
     if(input.replyText!==undefined) {
@@ -297,7 +309,8 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     if (!msg || msg.threadId!==thread.id) throw failMail(404,'Mail message not found.');
     if (!inCompanyRun(run,msg.createdAt)) return null;
     return {channel:'email',id:msg.id,at:event.at ?? msg.createdAt,text:msg.text,...attachmentFields(msg),senderId:msg.sender,members:thread.members,
-      threadId:thread.id,subject:msg.subject,from:msg.from,to:msg.to,direction:msg.direction,status:msg.status};
+      threadId:thread.id,subject:msg.subject,from:msg.from,to:msg.to,direction:msg.direction,status:msg.status,
+      ...(msg.processingStatus && {processingStatus:msg.processingStatus})};
   }
   return {receive,routesForReceipt,canUseSource,inspectMessage,
     claimForPulse:(actor,input,source)=>work(actor,'mail.claim',input,{durable:true,source}),

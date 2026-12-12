@@ -207,23 +207,42 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     const deadline = Date.now() + budgetMs;
     const company = await state.company();
     if (!company) return;
-    if(adapters?.blobs && recordsFor) {
-      await createCompanyFiles({records:recordsFor(),blobs:adapters.blobs,employee:id=>store.employee(id)}).repair();
-    }
-    let cursor = company.cursor;
-    do {
-      const page = await store.employeePage({ cursor, limit: maxPage });
-      for (const employee of page.employees) {
-        if (Date.now() >= deadline) {
-          await state.advance(company, cursor);
-          return;
+    let failed = 0;
+    async function repairEmployees() {
+      try { await store.finishRetirement?.(); }
+      catch { failed++; operationFailure('factory.reconcile',{action:'retry'}); }
+      let cursor = company.cursor;
+      do {
+        const page = await store.employeePage({ cursor, limit: maxPage });
+        for (const employee of page.employees) {
+          if (Date.now() >= deadline) {
+            await state.advance(company, cursor);
+            return;
+          }
+          try {
+            await reconcile(employee.id);
+          } catch (error) {
+            failed++;
+            operationFailure('factory.reconcile', { agentId: employee.id, action: 'retry',
+              httpStatus: error?.$metadata?.httpStatusCode });
+          }
+          // Resume after the last attempt, even on error. The next sweep wraps
+          // back to failed IDs with their original durable launch intents.
+          cursor = 'AGENT#' + employee.id;
         }
-        await reconcile(employee.id);
-        cursor = 'AGENT#'+employee.id;
-      }
-      cursor = page.cursor;
-      await state.advance(company, cursor);
-    } while (cursor);
+        cursor = page.cursor;
+        await state.advance(company, cursor);
+      } while (cursor);
+    }
+    async function repairFiles() {
+      if (!adapters?.blobs || !recordsFor) return;
+      await createCompanyFiles({ records: recordsFor(), blobs: adapters.blobs, employee: id => store.employee(id) }).repair();
+    }
+    // Publishing readable S3 copies is independent of the employee lifecycle.
+    const [employees, files] = await Promise.allSettled([repairEmployees(), repairFiles()]);
+    if (files.status === 'rejected') operationFailure('factory.reconcile', { action: 'retry', reason: 'store' });
+    if (employees.status === 'rejected') throw employees.reason;
+    if (failed) throw new Error('Employee reconciliation needs retry for ' + failed + ' employee(s).');
   }
 
   // Use live cluster inventory to drain even when there are many historical fired
@@ -335,9 +354,20 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     } else {
       const desiredState = { pause:'paused', resume:'active', fire:'fired' }[op];
       if (!desiredState || !idFormat.test(input.agentId ?? '')) reject(400,'INVALID_EMPLOYEE');
-      employee = await store.setEmployeeState({ ...common, requestId:input.requestId, agentId:input.agentId, desiredState });
+      employee = await store.setEmployeeState({ ...common, requestId:input.requestId, agentId:input.agentId, desiredState, expectedEmployeeIds:input.expectedEmployeeIds });
     }
-    const placement = await reconcile(employee.id);
+    // All directory writes have committed before stopping any task. Schedule
+    // every affected employee even when another stop fails or is already busy.
+    const placement = op === 'fire' ? undefined : await reconcile(employee.id);
+    if (op === 'fire') {
+      const ids = employee.affected ?? [employee.id];
+      for (let i=0;i<ids.length;i+=8) {
+        await Promise.all(ids.slice(i,i+8).map(async id=>{
+          try { await reconcile(id); }
+          catch { operationFailure('factory.reconcile',{agentId:id,action:'retry'}); }
+        }));
+      }
+    }
     const result = publicEmployee(employee);
     if (employee.desiredState === 'active') {
       if (placement === 'starting' || placement === 'running') result.runtimeStatus = 'Task registered';
@@ -358,8 +388,8 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       control: async (_actor, command, args, permit) => {
         if (!allowed(company) && command === 'employee.hire') reject(409,'COMPANY_SUSPENDED');
         // Managers send instructions directly to the new employee after hiring.
-        const {role,agentId,requestId} = args;
-        return lifecycle(actor,command.slice(9),{role,agentId,requestId},{...common,governancePermit:permit},company);
+        const {role,agentId,requestId,expectedEmployeeIds} = args;
+        return lifecycle(actor,command.slice(9),{role,agentId,requestId,expectedEmployeeIds},{...common,governancePermit:permit},company);
       } });
     const run = () => withEmployeeTurn(actor,event.turnId,()=>service.execute(actor,op,input));
     const quiet = ['worker.pulse','worker.poll','worker.heartbeat','directory','directory.self','company.overview','journal.get'].includes(op) ||

@@ -199,3 +199,71 @@ test('the default headcount includes the CEO, admits employee 100 and rejects em
     assert.equal(roster.filter(employee=>employee.id === ceo.id).length,1);
     assert.equal(roster.filter(employee=>employee.managerId === ceo.id).length,99);
   }));
+
+test('large retirement finishes after interruption at the DynamoDB transaction boundary', {skip:!endpoint}, async()=>{
+  await withTable(async ({tableName,client})=>{
+    const {GetCommand,UpdateCommand,BatchWriteCommand}=await import('@aws-sdk/lib-dynamodb');
+    const key={pk:'FACTORY#ROSTER',sk:'COUNT'};
+    const count=async()=>(await client.send(new GetCommand({TableName:tableName,Key:key,ConsistentRead:true}))).Item;
+    const sizes=[];
+    let interrupt=false;
+    const store=createCloudStore({tableName,client:{send:async command=>{
+      const items=command.input.TransactItems;
+      if(items) {
+        sizes.push(items.length);
+        if (interrupt && items.some(a=>a.Update?.UpdateExpression.startsWith('REMOVE pendingFire'))) {
+          interrupt=false;
+          throw new Error('process interrupted');
+        }
+      }
+      return client.send(command);
+    }}});
+    await store.ensureCEO();
+    const team=Array.from({length:99},(_,i)=>({
+      pk:'DIRECTORY',sk:'AGENT#e-'+i,id:'e-'+i,managerId:i?'e-'+(i-1):'ceo',
+      name:'Person '+i,handle:'person-'+i,role:'Contributor',desiredState:i===40?'paused':'active',generation:1,
+    }));
+    for (let i=0;i<team.length;i+=25) await client.send(new BatchWriteCommand({RequestItems:{
+      [tableName]:team.slice(i,i+25).map(Item=>({PutRequest:{Item}})),
+    }}));
+    await client.send(new UpdateCommand({TableName:tableName,Key:key,UpdateExpression:'SET headcount=:n',ExpressionAttributeValues:{':n':100}}));
+    const fire={callerId:'owner',agentId:'ceo',desiredState:'fired',requestId:'whole-tree',
+      expectedEmployeeIds:['ceo',...team.map(p=>p.id)]};
+    interrupt=true;
+    await assert.rejects(store.setEmployeeState(fire),/process interrupted/);
+    const partial=await count();
+    assert.ok(partial.pendingFire.ids.includes('ceo'));
+    const surviving=(await store.listEmployees()).filter(p=>p.desiredState!=='fired');
+    assert.equal(surviving.length,partial.headcount);
+    for (const person of surviving) if(person.managerId) assert.ok(surviving.some(parent=>parent.id===person.managerId));
+    const replacement=createCloudStore({tableName,client});
+    await replacement.finishRetirement();
+    assert.equal((await store.setEmployeeState(fire)).desiredState,'fired');
+    assert.equal((await count()).headcount,0);
+    assert.equal((await count()).pendingFire,undefined);
+    const records=await store.listEmployees();
+    assert.equal(records.length,100);
+    assert.ok(records.every(p=>p.desiredState==='fired' && p.generation===2));
+    assert.equal(Math.max(...sizes),100);
+  });
+});
+
+test('an overlapping hire invalidates the confirmed team and never leaves a new hire orphaned',{skip:!endpoint},async()=>{
+  await withTable(async({tableName,client})=>{
+    const store=createCloudStore({tableName,client});
+    await store.ensureCEO();
+    let newcomer;
+    const racing=createCloudStore({tableName,client:{send:async command=>{
+      if(!newcomer && command.input.TransactItems?.some(a=>a.Update?.UpdateExpression.includes('retiredWith'))) {
+        newcomer=await store.hireEmployee({callerId:'owner',requestId:'new',name:'New',handle:'new',role:'Designer'});
+      }
+      return client.send(command);
+    }}});
+    const fire={callerId:'owner',agentId:'ceo',desiredState:'fired',requestId:'test',expectedEmployeeIds:['ceo']};
+    await assert.rejects(racing.setEmployeeState(fire),{status:409,message:/Team changed/});
+    assert.ok((await store.listEmployees()).every(p=>p.desiredState==='active'));
+    await store.setEmployeeState({...fire,expectedEmployeeIds:['ceo',newcomer.id]});
+    assert.equal((await store.employee(newcomer.id)).desiredState,'fired');
+    await assert.rejects(store.hireEmployee({callerId:'owner',requestId:'after',name:'Later',handle:'later',role:'Editor'}),{status:403});
+  });
+});

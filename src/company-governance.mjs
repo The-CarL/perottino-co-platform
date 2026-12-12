@@ -73,7 +73,7 @@ export function employmentWrites(permit,actor,op,employeeId,hire,chiefId = 'ceo'
   if (!data || data.actor !== actor || data.op !== op) deny();
   if (data.chiefId !== chiefId) throw governanceChanged();
   if (op === 'employee.hire' && (hire?.requestId !== data.requestId || hire?.role?.trim().toLowerCase() !== data.role)) deny();
-  return data.changes(employeeId);
+  return data.changes(employeeId,hire?.affected);
 }
 export function governanceChanged() {
   return error(409,'Concurrent governance change; retry with the original request ID.','GOVERNANCE_CHANGED');
@@ -253,7 +253,10 @@ export function createGovernance({records,store}) {
     }
     for (let i=0;i<10;i++) {
       const receipt = await actionReceipt(actor,op,input);
-      if (receipt.prior) return {employee:await store.employee(receipt.prior.result.employeeId)};
+      if (receipt.prior) {
+        if (op==='employee.fire') await store.finishRetirement?.();
+        return {employee:await store.employee(receipt.prior.result.employeeId),affected:receipt.prior.result.affected};
+      }
       const [p,g] = await Promise.all([get(policyKey),get(grantKey(managerId))]);
       const policy = policyFor(p);
       const grant = grantFor(managerId,g,policy,chiefId);
@@ -285,16 +288,16 @@ export function createGovernance({records,store}) {
       }
       Object.assign(audit,await auditTask(actor,input.taskId,audit.projectId));
       const permit = {};
-      permits.set(permit,{actor,op,chiefId,requestId:input.requestId,role:op === 'employee.hire' ? input.role.trim().toLowerCase() : undefined,changes(employeeId) {
+      permits.set(permit,{actor,op,chiefId,requestId:input.requestId,role:op === 'employee.hire' ? input.role.trim().toLowerCase() : undefined,changes(employeeId,affected) {
         if (op === 'employee.fire' && employeeId !== input.agentId) deny();
-        return [...changes,...receipt.resultWrites({employeeId},employeeId,audit)];
+        return [...changes,...receipt.resultWrites({employeeId,...(op==='employee.fire' && affected && {affected})},employeeId,audit)];
       }});
       try {
         const result = await perform(permit);
         // An earlier ungoverned hire cannot satisfy an audited hiring request.
         const committed = (await actionReceipt(actor,op,input)).prior;
         requireThat(committed && committed.result.employeeId === result.employee.id,409,'This employee request predates governance. Use a new request ID.');
-        return result;
+        return op==='employee.fire' ? {...result,affected:committed.result.affected} : result;
       }
       catch (err) { if (err.code !== 'GOVERNANCE_CHANGED') throw err; }
       finally { permits.delete(permit); }

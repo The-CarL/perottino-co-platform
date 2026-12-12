@@ -32,6 +32,7 @@ function communicationCard(message, people) {
     ? el('span', {class:'feed-delivery'}, 'Delivery · ' + label(message.status)) : null;
   return el('article', {class:'feed-message', 'data-feed-id':message.id},
     meta, who, group, address,
+    message.processingStatus==='deferred' ? el('span',{class:'feed-delivery'},'Processing deferred') : null,
     email ? el('h3', {class:'feed-subject'}, message.subject || '(No subject)') : null,
     el('p', {class:'feed-body'}, protectedMessageText(message.text)), mailAttachmentList(message.attachments), delivery);
 }

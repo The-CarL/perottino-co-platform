@@ -1,17 +1,70 @@
 'use strict';
 
-function directoryPage() {
-  const displayName = (employee) => employee.name || employee.handle || employee.id;
-  const byName = (a, b) => displayName(a).localeCompare(displayName(b)) || a.id.localeCompare(b.id);
-  const employees = [...roster].sort(byName);
-  const current = employees.filter((employee) => employee.desiredState !== 'fired');
-  const currentIds = new Set(current.map((employee) => employee.id));
+function reportsByManager(current) {
   const reports = new Map();
   for (const employee of current) {
     const siblings = reports.get(employee.managerId) || [];
     siblings.push(employee);
     reports.set(employee.managerId, siblings);
   }
+  return reports;
+}
+
+async function firingTeam(employeeId) {
+  const {agents} = await api('directory');
+  const current = agents.filter((employee) => employee.desiredState !== 'fired');
+  const manager = current.find((employee) => employee.id === employeeId);
+  if (!manager || isChiefExecutive(manager)) throw new Error('Refresh the directory to check this employee’s status.');
+  const reports = reportsByManager(agents);
+  const team = new Map([[manager.id, manager]]);
+  for (const member of team.values()) {
+    for (const report of reports.get(member.id) || []) {
+      if (!isChiefExecutive(report)) team.set(report.id, report);
+    }
+  }
+  for (const [id, person] of team) if (person.desiredState === 'fired') team.delete(id);
+  return team;
+}
+
+async function confirmFiring(employeeId) {
+  const loading = el('p', {role: 'status'}, 'Checking reporting lines…');
+  showDialog('Fire employee', loading);
+  try {
+    const team = await firingTeam(employeeId);
+    if (dialog.open && loading.isConnected) review(team, false);
+  } catch (error) {
+    loading.textContent = error.message;
+  }
+
+  function review(team, changed) {
+    const [manager, ...reports] = team.values();
+    const description = el('p', {}, reports.length
+      ? 'Firing ' + manager.name + ' will also fire ' + reports.length +
+        (reports.length === 1 ? ' employee' : ' employees') + ' reporting directly or indirectly to them. Everyone listed will lose access to company work.'
+      : 'End employment for ' + manager.name + '? This employee will lose access to company work.');
+    const fields = [description];
+    if (changed) fields.unshift(el('p', {class: 'error', role: 'alert'}, 'The team changed. Review the updated list before confirming.'));
+    if (reports.length) {
+      fields.push(el('ul', {'aria-label': 'Affected reports'}, reports.map((report) =>
+        el('li', {}, report.name + ' · ' + report.role, report.desiredState === 'paused' ? ' (paused)' : null))));
+    }
+    form('Fire employee', fields, reports.length ? 'Fire all ' + team.size + ' employees' : 'Confirm firing', async () => {
+      const latest = await firingTeam(employeeId);
+      if (!dialog.open || !description.isConnected) return;
+      if (latest.size !== team.size || [...latest.keys()].some(id => !team.has(id))) return review(latest, true);
+      await change('employee.fire', {agentId: employeeId, expectedEmployeeIds: [...team.keys()].sort()});
+      await render();
+    });
+  }
+}
+
+function directoryPage() {
+  const displayName = (employee) => employee.name || employee.handle || employee.id;
+  const byName = (a, b) => displayName(a).localeCompare(displayName(b)) || a.id.localeCompare(b.id);
+  const employees = [...roster].sort(byName);
+  const current = employees.filter((employee) => employee.desiredState !== 'fired');
+  const currentIds = new Set(current.map((employee) => employee.id));
+  const reports = reportsByManager(current);
 
   const search = el('input', {
     type: 'search', class: 'search', id: 'directory-search',

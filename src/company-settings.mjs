@@ -46,13 +46,22 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
     if(scope==='employee' && !await employee(target)) fail(404,'Employee not found.');
     return scope+'#'+(scope==='role'?target.trim().toLowerCase():target);
   }
+  const ownerScopes=person=>['company',...(person?['role#'+person.role.trim().toLowerCase(),'employee#'+person.id]:[])];
+  const revisions=(scopes,rows)=>scopes.map((scope,i)=>[scope,rows[i]?.revision ?? 0]);
+  // A permitted self-preference applies on the next pulse. Only owner changes
+  // can invalidate the employee's outstanding decisions within this pulse.
+  const ownerVersion=(scopes,rows)=>fingerprint([defaults,revisions(scopes,rows)]);
+  async function currentOwnerVersion(person) {
+    const scopes=ownerScopes(person);
+    return ownerVersion(scopes,await Promise.all(scopes.map(scope=>records.get('settings',scope))));
+  }
   async function resolve(actor,input,summary=false) {
     const id=input.employeeId ?? actor;
     if(actor!=='owner' && id!==actor && !summary) fail(403,'Cannot inspect another employee’s configuration.');
     if(typeof id!=='string' || !/^[\w-]{1,128}$/.test(id) || (id==='owner' && (summary || actor!=='owner'))) fail(400,'Invalid employee.');
     const person=id==='owner'?null:await employee(id);
     if(id!=='owner'&&!person) fail(404,'Employee not found.');
-    const scopes=['company',...(person?['role#'+person.role.trim().toLowerCase(),'employee#'+person.id]:[])];
+    const scopes=ownerScopes(person);
     const [rows,preferences,adoption]=await Promise.all([
       Promise.all(scopes.map(scope=>records.get('settings',scope))),
       person && records.get('settings','preferences#'+id),person && records.get('settings-applied',id),
@@ -71,10 +80,10 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
       // An owner-pinned employee override and a tightened company policy take effect immediately.
       if (preferenceKeys.includes(key) && valid[key](value) && permits(limits,key,value) && origins[key]!==scopes[2]) {settings[key]=value;origins[key]='preferences#'+id;}
     }
-    const version=fingerprint([settings,instructions,scopes.map((s,i)=>[s,rows[i]?.revision ?? 0]),preferences?.revision ?? 0]);
+    const version=fingerprint([settings,instructions,revisions(scopes,rows),preferences?.revision ?? 0]);
     const bound=sameBinding(adoption,person);
     const desiredAt=[...rows,preferences].map(row=>row?.at).filter(Boolean).sort().at(-1) ?? null;
-    const result={settings,origins,instructions,version,desiredVersion:version,desiredAt,appliedVersion:bound?adoption.appliedVersion:null,
+    const result={settings,origins,instructions,version,ownerVersion:ownerVersion(scopes,rows),desiredVersion:version,desiredAt,appliedVersion:bound?adoption.appliedVersion:null,
       appliedAt:bound?adoption.appliedAt:null,preferenceLimits:limits};
     return {person,result,adoption};
   }
@@ -157,5 +166,5 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
       ...eventRows(personal?'settings.preference_saved':'settings.published',{actor},requestId)])) return result;
     return (await replay()) ?? fail(409,'Retry after refreshing the settings.');
   }
-  return {execute,effective};
+  return {execute,effective,currentOwnerVersion};
 }

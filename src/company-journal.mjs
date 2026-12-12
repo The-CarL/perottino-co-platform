@@ -62,7 +62,15 @@ export function makeCompanyJournal({ records, now = Date.now }) {
           if (!input.decision || typeof input.decision.op !== 'string' || Buffer.byteLength(JSON.stringify(input.decision)) > 20_000) throw bad('Invalid decision.');
           const {op:action,input:details}=input.decision;
           const decision=action.startsWith('payment.') ? {op:action,input:paymentDecisionInput(action,details)} : input.decision;
-          next.steps.push({ decision });
+          const step={decision};
+          if (input.guidance) {
+            const {ownerVersion,soulVersion}=input.guidance;
+            if (!/^[a-f0-9]{64}$/.test(ownerVersion) ||
+                (soulVersion!==null && (!Number.isSafeInteger(soulVersion) || soulVersion<1)))
+              throw bad('Invalid decision guidance.');
+            step.guidance={ownerVersion,soulVersion};
+          }
+          next.steps.push(step);
           events.push(...toolEvent(id,sk,index,action,'started'));
         } else if (op === 'journal.confirm') {
           if (!entry.steps[index]) throw bad('Step has not been staged.', 409);

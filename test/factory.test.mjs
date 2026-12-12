@@ -333,6 +333,81 @@ test('a bound employee runs its own pulse, owns its agenda and loses tool access
   assert.equal((await invoke('directory.self')).code,'MANAGER_DENIED');
 });
 
+test('a promoted manager retires one reporting tree, stops its tasks and preserves correspondence on replay',
+  {skip:!endpoint},async t=>{
+    const f=await fixture(t,true,{employeeLimit:8});
+    assert.equal((await f.custom('Create')).Status,'SUCCESS');
+    const projectId='fixture-project';
+    const invoke=(actor,op,input={})=>{
+      const event={operation:'company',requestId:randomUUID(),command:{op,input}};
+      return actor==='owner' ? f.factory.owner(event) : f.factory.manager({...event,...actor.binding});
+    };
+    async function run(actor,op,input) {
+      const result=await invoke(actor,op,input);
+      assert.equal(result.ok,true,op+' '+result.status+' '+result.code);
+      return result.result;
+    }
+    async function hire(manager,role) {
+      const {employee:{id}}=await run(manager,'employee.hire',{role,projectId,requestId:randomUUID()});
+      const {generation,arn,capability}=await f.state.run(id);
+      return {id,task:f.tasks.get(arn),binding:{callerId:id,generation,taskArn:arn,capability}};
+    }
+    async function promote(person,roles) {
+      await run(person,'agenda.save',{requestId:randomUUID(),expectedRevision:0,focus:'Plan delivery',
+        goals:[],tasks:[],nextWakeAt:null,decision:'Completed the plan',reason:'Ready to build',evidence:['plan.md']});
+      const {proposal}=await run(person,'promotion.propose',{requestId:randomUUID(),employeeId:person.id,
+        projectId,roles,maxDirectReports:2,evidenceAgendaRevisions:[1],firstHireCase:'Implement the plan.'});
+      await run('owner','promotion.approve',{requestId:randomUUID(),proposalId:proposal.id});
+    }
+    const cto=await hire('owner','CTO');
+    await promote(cto,['Lead','Designer']);
+    const lead=await hire(cto,'Lead'),peer=await hire(cto,'Designer');
+    await promote(lead,['Engineer']);
+    const engineer=await hire(lead,'Engineer');
+    await promote(engineer,['QA']);
+    const qa=await hire(engineer,'QA');
+    const {conversation}=await run('owner','conversations.dm',{peerId:engineer.id});
+    const {message}=await run(engineer,'messages.post',{requestId:randomUUID(),conversationId:conversation.id,text:'Saved the plan.'});
+    await run('owner','employee.pause',{requestId:randomUUID(),agentId:qa.id});
+    await f.stopped(qa.task);
+    assert.equal((await f.store.employee(qa.id)).desiredState,'paused');
+    assert.equal((await invoke(cto,'employee.fire',{requestId:randomUUID(),agentId:engineer.id})).status,403);
+    const stale={requestId:randomUUID(),agentId:lead.id,expectedEmployeeIds:[lead.id,engineer.id]};
+    assert.equal((await invoke('owner','employee.fire',stale)).status,409);
+    assert.equal(lead.task.desiredStatus,'RUNNING');
+    assert.equal(engineer.task.desiredStatus,'RUNNING');
+
+    const request={requestId:randomUUID(),agentId:lead.id};
+    const launches=f.launches.length;
+    const team=[lead,engineer,qa];
+    const before=await Promise.all(team.map(person=>f.store.employee(person.id)));
+    for(let attempt=0;attempt<2;attempt++) {
+      const result=await run(cto,'employee.fire',request);
+      assert.equal(result.employee.desiredState,'fired');
+      for(const [index,person] of team.entries()) {
+        const row=await f.store.employee(person.id);
+        assert.equal(row.desiredState,'fired');
+        assert.equal(row.generation,before[index].generation+1);
+        // The manager command must initiate stops before the next scheduled sweep.
+        assert.equal(person.task.desiredStatus,'STOPPED');
+        assert.equal((await invoke(person,'directory.self')).code,'MANAGER_DENIED');
+      }
+    }
+    const {events}=await run('owner','activity.timeline',{kind:'employee.fired'});
+    assert.deepEqual(events.filter(e=>e.kind==='employee.fired').map(e=>e.employeeId).sort(),team.map(p=>p.id).sort());
+    await f.stopped(engineer.task);
+    await f.stopped(lead.task);
+    await f.factory.handler(scheduled);
+    assert.equal(f.launches.length,launches);
+    for(const person of [cto,peer]) {
+      assert.equal(person.task.desiredStatus,'RUNNING');
+      assert.equal((await run(person,'directory.self')).employee.desiredState,'active');
+    }
+    const thread=await run('owner','messages.list',{conversationId:conversation.id});
+    assert.deepEqual(thread.messages,[message]);
+    assert.equal((await run('owner','agenda.get',{employeeId:engineer.id})).agenda.focus,'Plan delivery');
+  });
+
 test('all five active employees launch dedicated tasks under the company headcount limit',
   {skip:!endpoint}, async t=>{
     const f=await fixture(t,true,{employeeLimit:100});

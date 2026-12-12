@@ -121,6 +121,8 @@ function decisionContent(entry) {
     el('time', { class: 'sub', datetime: entry.at }, date(entry.at)),
     el('h3', {}, entry.decision),
     el('p', {}, entry.reason),
+    entry.deferral && entry.deferral.turnId!==routeOption('turnId')
+      ? el('a',{href:routeTo('activity',{turnId:entry.deferral.turnId})},'View deferred turn') : null,
     source && btn(source.threadId ? 'Read source email' : 'Read source message', async () => {
       const channel=source.threadId ? 'email' : 'chat';
       const {message}=await api('communications.read',{channel,threadId:source.threadId || source.conversationId,messageId:source.messageId});
@@ -195,7 +197,7 @@ async function agendaPage(token) {
         ...(current.waitingForDirection ? [directionWait(current)] : []),
         facts([
           ['Role', person.role],
-          ['Last pulse', person.lastPulseAt && date(person.lastPulseAt)],
+          ['Last pulse', person.lastPulseAt && [date(person.lastPulseAt), label(person.pulseState)].filter(Boolean).join(' · ')],
           ['Agenda updated', current.updatedAt && date(current.updatedAt)],
           ['Next initiative', current.waitingForDirection ? null : current.nextWakeAt ? date(current.nextWakeAt) : 'None scheduled'],
         ]));
