@@ -99,6 +99,7 @@ try {
   const noDirectStore = ['--env','AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:1'];
   const broker = start('company-broker',[...companyEnv,...lambdaLimits,...factoryEnv,'--env','PEROTTINO_SERVICE=factory',
     '--env','PEROTTINO_STATE_TABLE=CompanySmoke','--env','AWS_ENDPOINT_URL_DYNAMODB=http://127.0.0.1:8000',
+    '--env','PEROTTINO_FILES_BUCKET=company-smoke','--env','AWS_ENDPOINT_URL_S3=http://127.0.0.1:8098',
     '--env','PEROTTINO_COMPANY_GATE=1','--entrypoint','node',lambda,'--input-type=module','-e',companyProbe,'broker']);
   const web = start('company-api',[...companyEnv,...lambdaLimits,...noDirectStore,'--env','PEROTTINO_SERVICE=api',
     '--env','PEROTTINO_OWNER_SECRET_ARN=synthetic-owner',

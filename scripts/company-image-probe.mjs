@@ -12,6 +12,7 @@ const password = 'synthetic-company-image-verifier';
 const answer = 'Packaged broker verified this employee reply.';
 const focus = 'Verify my next independent pulse.';
 const instruction = 'Ask the founder to choose a delivery audience if it is unclear.';
+const guidance = 'Keep the founder informed of release decisions.';
 const question = 'Should this package go to the internal group or the public site?';
 const direction = 'Use the internal group.';
 
@@ -59,6 +60,7 @@ async function broker() {
       decision:'Scheduled my next check.',reason:'My previous turn is complete.'});
   } finally { records.close(); }
   const verifier = {username:'owner',passwordHash:await hashPassword(password)};
+  const objects = new Map();
   const segments = [];
   function traceResult() {
     const work = segments.find(s => s.annotations.operation === 'work.process' && s.metadata.perottino.work_kind === 'message');
@@ -67,11 +69,24 @@ async function broker() {
       producer: Boolean(link && segments.some(s => s.name === 'factory' && s.id === link.span_id && s.trace_id === link.trace_id)),
       consumer: Boolean(work && segments.some(s => s.name === 'factory' && s.trace_id === work.trace_id && s.parent_id)),
       timer: segments.some(s => s.annotations.operation === 'work.process' && s.metadata.perottino.work_kind === 'pulse'),
-      privateText: [answer,focus,'Reply to the packaged smoke.',capability,password].some(value => JSON.stringify(segments).includes(value)) };
+      privateText: [answer,focus,guidance,'Reply to the packaged smoke.',capability,password].some(value => JSON.stringify(segments).includes(value)) };
   }
   createServer(async (req,res) => {
     let data, status = 200;
     try {
+      if (req.url.startsWith('/company-smoke/')) {
+        assert.match(req.headers.authorization ?? '', /\/s3\/aws4_request/);
+        const key = req.url.split('?')[0];
+        if (req.method === 'PUT') {
+          const chunks = [];
+          for await (const bytes of req) chunks.push(bytes);
+          if (objects.has(key) && req.headers['if-none-match'] === '*') return res.writeHead(412).end();
+          objects.set(key,Buffer.concat(chunks));
+          return res.writeHead(200).end();
+        }
+        assert.equal(req.method,'GET');
+        return objects.has(key) ? res.end(objects.get(key)) : res.writeHead(404).end();
+      }
       if (req.url === '/test-telemetry') data = traceResult();
       else if (req.url === '/TraceSegments') {
         assert.match(req.headers.authorization ?? '', /\/xray\/aws4_request/);
@@ -131,6 +146,7 @@ async function apply(phase) {
       now:independent ? ()=>agenda.nextWakeAt+1 : Date.now,
       decide:async ctx => {
         assert.equal(ctx.agenda.focus,focus);
+        assert.deepEqual(ctx.soul,{version:1,text:guidance});
         assert.ok(ctx.runtime.instructions.some(entry=>entry.text===instruction));
         if (phase==='continue') {
           assert.equal(ctx.kind,'message');
@@ -168,6 +184,9 @@ else {
   assert.equal(process.env.PEROTTINO_STATE_TABLE,undefined);
   const {conversation} = await eventually(() => api('conversations.dm',{peerId:'ceo'}));
   if (phase === 'enqueue') {
+    const {agents}=await api('directory.list',{});
+    const {soulPath}=agents.find(agent=>agent.id==='ceo');
+    await api('files.write',{path:soulPath,text:guidance,expectedVersion:0,requestId:'owner-soul'});
     await api('settings.update',{scope:'company',requestId:'owner-instructions',settings:{instructions:instruction}});
     await api('messages.post',{conversationId:conversation.id,text:'Reply to the packaged smoke.',requestId:'packaged-company-owner'});
   } else if (phase==='answer') {
