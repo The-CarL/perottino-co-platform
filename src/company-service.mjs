@@ -43,6 +43,7 @@ function profile(row) {
 
 export function createCompanyService({ records, store, control, heartbeat, adapters = {}, getRun = () => currentCompanyRun(store) }) {
   const employee = id => store.employee(id);
+  const listEmployees = () => store.listEmployees ? store.listEmployees() : store.directory();
   const ceoId = () => store.ceoId ? store.ceoId() : 'ceo';
   const costs = createCompanyCosts({ records, employee, report:adapters.costReport });
   const conversations = createConversations({ records, employee, getRun });
@@ -51,7 +52,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
     catch (error) { if ([403,404].includes(error.status)) return false; throw error; }
   }
   const governance = createGovernance({records,store});
-  const files = adapters.blobs && createCompanyFiles({records,blobs:adapters.blobs,employee});
+  const files = adapters.blobs && createCompanyFiles({records,blobs:adapters.blobs,employee,listEmployees});
   const settings = createSettings({records,employee,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
   const mail = createCompanyMail({records,store,getRun,attachments:files && createMailAttachments(files),...adapters.mail,transport:adapters.mailTransport?.(records)});
   const agenda = createAgenda({records,employee,checkLease(actor,source,token) {
@@ -61,8 +62,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
       changes({conversationId:delivery.conversationId,messageId:delivery.messageId}));
     return mail.finishWithAgenda(actor,{deliveryId:delivery.deliveryId,token:delivery.token,replyText:delivery.reply},changes);
   }});
-  const work = createWork({ records, employee, ceoId, getRun,
-    listEmployees:() => store.listEmployees ? store.listEmployees() : store.directory(), canReadSource, canUseMailSource:mail.canUseSource });
+  const work = createWork({ records, employee, ceoId, getRun, listEmployees, canReadSource, canUseMailSource:mail.canUseSource });
   const projects = createProjects({records,store,work,getRun,git:adapters.git,nativeAuthoring:adapters.nativeAuthoring});
   const payments=createPayments({records,projects,slots:adapters.paymentSlots});
   const knowledge = createKnowledge({records,employee,files,conversations,projects});
@@ -146,7 +146,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
     }
     if (op === 'directory.self') { requireAgent(actor); const row = await employee(actor); if(files) await files.ensureSoul(row); return { employee: await directoryProfile(row) }; }
     if (op.startsWith('files.') || op==='soul.get') {
-      if(!files) throw problem(503,'Corporate files storage unavailable.');
+      if(!files) throw Object.assign(problem(503,'Corporate files storage unavailable.'),{code:'FILES_NOT_CONFIGURED'});
       return files.execute(actor,op,input);
     }
     if(op.startsWith('payment.')) return payments.execute(actor,op,input);
@@ -189,7 +189,7 @@ export function createCompanyService({ records, store, control, heartbeat, adapt
       const perform=permit=>control(actor,op,input,permit);
       const { employee: affected } = op==='employee.hire' ? await governance.hire(actor,input,perform) :
         op==='employee.fire' ? await governance.fire(actor,input,perform) : await perform();
-      if(op==='employee.hire' && files) await files.ensureSoul(affected);
+      if(op==='employee.hire' && files) await files.ensureSoul(await employee(affected.id));
       const kind = {hire:'hired',fire:'fired',pause:'paused',resume:'resumed'}[op.slice(9)];
       const rows = eventRows('employee.'+kind,{actor,employeeId:affected.id,status:affected.desiredState},input.requestId);
       if (!await records.transact(rows) && !await records.get(rows[0].pk,rows[0].sk)) throw problem(503,'Retry the employee action.');

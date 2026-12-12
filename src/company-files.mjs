@@ -72,7 +72,7 @@ export function s3Blobs(bucket, client = new S3Client({maxAttempts:3})) {
     },
   };
 }
-export function createCompanyFiles({records,blobs,employee}) {
+export function createCompanyFiles({records,blobs,employee,listEmployees}) {
   const receipt = (actor,id) => 'file-request#'+actor+'#'+fileRequest(id);
   const history = path => 'file-history#'+path;
   const revKey = rev => String(rev).padStart(12,'0');
@@ -95,6 +95,18 @@ export function createCompanyFiles({records,blobs,employee}) {
   }
   async function write(actor,input,multipart) {
     const path = pathName(input.path);
+    const handle = /^agents\/([^/]+)\/SOUL\.md$/.exec(path)?.[1];
+    let soulEmployeeId;
+    if (handle) {
+      // Reserve this exact path even before hire. Never accept a target ID from the upload.
+      const person = actor === 'owner'
+        ? (await listEmployees?.())?.find(row => row.handle === handle)
+        : await employee?.(actor);
+      if (!person?.id || person.handle !== handle || (actor !== 'owner' && actor !== person.id))
+        fail(403,'Only the employee or company owner can edit this SOUL.md.');
+      if (multipart || typeof input.text !== 'string') fail(400,'SOUL.md requires a text document.');
+      soulEmployeeId = person.id;
+    }
     const request = receipt(actor,input.requestId);
     let parts, encoding;
     if (multipart) {
@@ -130,6 +142,7 @@ export function createCompanyFiles({records,blobs,employee}) {
         prepared = {size,sha256:digest.digest('hex')};
       }
       const v = {path,revision:(current?.revision ?? 0)+1,parts,encoding,authorId:actor,updatedAt:new Date().toISOString(),...prepared};
+      if (soulEmployeeId) v.soulEmployeeId = soulEmployeeId;
       const file = summary(v);
       const pending=blobs.publish && await records.get('file-publish',path);
       const journal=blobs.publish?[{pk:'file-publish',sk:path,expect:pending?.version ?? null,value:{revision:v.revision}}]:[];
@@ -139,18 +152,44 @@ export function createCompanyFiles({records,blobs,employee}) {
     }
     fail(409,'File has concurrent writers. Retry the same request.');
   }
-  async function ensureSoul(person) {
+  async function trustedSoul(person,row) {
+    if (row.encoding !== 'utf8' || (row.authorId !== person.id && row.authorId !== 'owner')) return false;
+    if (row.soulEmployeeId !== undefined) return row.soulEmployeeId === person.id;
+    // Older revisions predate the explicit binding. Legacy local profiles have no hire date.
+    if (row.authorId === person.id) return true;
+    if (person.createdAt) return Date.parse(row.updatedAt) >= Date.parse(person.createdAt);
+    return (await records.get(history(row.path),revKey(1)))?.authorId === person.id;
+  }
+  async function priorSoul(person,head) {
+    if (!head || (head.soulEmployeeId && head.soulEmployeeId !== person.id)) return;
+    // Search immutable history newest first, in batches, only when upgrading an untrusted head.
+    for (let end=head.revision-1;end>0;end-=100) {
+      const limit = Math.min(end,100);
+      const page = await records.list(history(head.path),{after:revKey(end-limit),limit});
+      for (const row of page.items.reverse()) {
+        if (row.revision<=end && await trustedSoul(person,row)) return (await read(row)).file.text;
+      }
+    }
+  }
+  async function soulRevision(person) {
     if(!person) fail(404,'Employee not found.');
     const path = 'agents/'+person.handle+'/SOUL.md';
-    if(!await records.get('file-index',path)) {
-      try { await write(person.id,{path,expectedVersion:0,requestId:'bootstrap-soul',text:'# '+person.name+'\n\nRole: '+person.role+
-        '\n\nCarry out the company mandate within this role. Record decisions and handoffs for coworkers.\n'},false); }
-      catch(e) { if(e.status !== 409 || !await records.get('file-index',path)) throw e; }
+    for (let attempt=0;attempt<4;attempt++) {
+      const head = await records.get('file-index',path);
+      if (head && await trustedSoul(person,head)) return head;
+      // Preserve history and repair an old coworker edit without racing an authorized update.
+      const expectedVersion = head?.revision ?? 0;
+      const text = await priorSoul(person,head) ?? '# '+person.name+'\n\nRole: '+person.role+
+        '\n\nCarry out the company mandate within this role. Record decisions and handoffs for coworkers.\n';
+      const requestId = 'soul-'+hash(JSON.stringify([person.id,path,expectedVersion]));
+      try { await write(person.id,{path,expectedVersion,requestId,text},false); }
+      catch(e) { if(e.status !== 409) throw e; }
     }
-    return path;
+    fail(409,'SOUL.md changed concurrently. Retry.');
   }
+  const ensureSoul = async person => (await soulRevision(person)).path;
   async function execute(actor,op,input) {
-    if(op === 'soul.get') return execute(actor,'files.read',{path:await ensureSoul(await employee(input.employeeId ?? actor))});
+    if(op === 'soul.get') return read(await soulRevision(await employee(input.employeeId ?? actor)));
     if(op === 'files.write' || op === 'files.commit') return write(actor,input,op === 'files.commit');
     if(op === 'files.part') {
       const b = bytes(input), digest = hash(b);
@@ -171,13 +210,16 @@ export function createCompanyFiles({records,blobs,employee}) {
     if(input.version !== undefined && (!Number.isSafeInteger(input.version) || input.version<1)) fail(400,'Invalid file version.');
     const r = input.version === undefined ? await records.get('file-index',path) : await records.get(history(path),revKey(input.version));
     if(!r) fail(404,'File or version not found.');
+    return read(r,input.part);
+  }
+  async function read(r,part) {
     const file = summary(r);
-    if(input.part === undefined && r.parts.length>1) return {file};
-    const i=input.part ?? 0;
+    if(part === undefined && r.parts.length>1) return {file};
+    const i=part ?? 0;
     if(!Number.isInteger(i) || i<0 || i>=r.parts.length) fail(400,'Invalid part index.');
     const body=await blobs.get(r.parts[i]);
     if(hash(body)!==r.parts[i]) fail(503,'File checksum mismatch.');
-    return {file:{...file,...(r.encoding==='utf8' && input.part === undefined ? {text:body.toString()} : {contentBase64:body.toString('base64')})}};
+    return {file:{...file,...(r.encoding==='utf8' && part === undefined ? {text:body.toString()} : {contentBase64:body.toString('base64')})}};
   }
   return {execute,ensureSoul,repair};
 }

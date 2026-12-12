@@ -41,7 +41,8 @@ async function contextFor(actor,unit,execute,nativeWorkspace) {
   }
   const [directory,memory,history,soul] = await Promise.all([
     execute('directory.list',{}), execute('knowledge.list',{limit:8}), execute('agenda.history',{limit:6}),
-    execute('soul.get',{}).catch(error => { if (![404,503].includes(error.status)) throw error; }),
+    // Embedded services may omit storage. A failed read from configured storage must retry.
+    execute('soul.get',{}).catch(error => { if (error.code !== 'FILES_NOT_CONFIGURED') throw error; }),
   ]);
   const people = directory.agents.filter(person => person.desiredState !== 'fired').map(employee);
   const ctx = {kind:unit.kind,agent:people.find(p=>p.id === actor.id) ?? {...employee(actor),isCeo:false,canHire:false},directory:people,

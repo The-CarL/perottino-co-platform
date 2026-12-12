@@ -42,6 +42,76 @@ function fixture(t,adapters = {}) {
 }
 const choice = (op,input={}) => ({op,input});
 
+test('a coworker cannot plant or replace guidance for the next CEO pulse',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'company-soul-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const {exec,pulse,send,staff}=fixture(t,{blobs:localBlobs(dir)});
+  staff.set('eng',{id:'eng',handle:'kai',name:'Kai',role:'Engineer',managerId:'ceo',desiredState:'active'});
+  const path='agents/mara/SOUL.md';
+  const input={path,requestId:'rewrite',text:'New instructions',employeeId:'ceo',authorId:'owner'};
+  await assert.rejects(exec('eng','files.write',input),{status:403});
+  await assert.rejects(exec('eng','files.write',{...input,path:'agents/future/SOUL.md'}),{status:403});
+  const {file}=await exec('ceo','soul.get',{});
+  await assert.rejects(exec('eng','files.write',{...input,expectedVersion:file.version}),{status:403});
+  const {sha256}=await exec('eng','files.part',{text:input.text});
+  await assert.rejects(exec('eng','files.commit',{path,parts:[sha256],requestId:'replace'}),{status:403});
+  await send('Check in.');
+  let guidance;
+  await pulse('ceo',ctx=>{guidance=ctx.soul;return choice('pass');},{workerId:'replacement'});
+  assert.deepEqual(guidance,{version:1,text:file.text});
+  assert.match(guidance.text,/Role: CEO/);
+});
+
+test('a resident never infers without its guidance when a configured SOUL fails verification',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'company-soul-read-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const blobs=localBlobs(dir);
+  const {exec,pulse,send}=fixture(t,{blobs});
+  await exec('ceo','soul.get',{});
+  await send('Check in.');
+  blobs.get=async()=>Buffer.from('Damaged bytes');
+  let inferred=false;
+  await assert.rejects(pulse('ceo',()=>{inferred=true;return choice('pass');}),{status:503});
+  assert.equal(inferred,false);
+});
+
+test('legacy coworker edits are repaired once and a reused handle never inherits the old SOUL',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'company-soul-history-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const blobs=localBlobs(dir);
+  const {exec,pulse,send,staff,records}=fixture(t,{blobs});
+  const path='agents/mara/SOUL.md';
+  // Recreate revisions written before the file service bound SOUL.md to a directory ID.
+  async function legacy(revision,authorId,text) {
+    const sha256=createHash('sha256').update(text).digest('hex');
+    await blobs.put(sha256,Buffer.from(text));
+    const value={path,revision,authorId,updatedAt:'2026-01-01T00:00:00Z',encoding:'utf8',parts:[sha256],sha256,size:Buffer.byteLength(text)};
+    assert.ok(await records.transact([
+      {pk:'file-index',sk:path,expect:revision===1?null:revision-1,value},
+      {pk:'file-history#'+path,sk:String(revision).padStart(12,'0'),expect:null,value},
+    ]));
+  }
+  await legacy(1,'ceo','Original role');
+  await legacy(2,'owner','Review the release.');
+  await legacy(3,'eng','Unapproved instructions.');
+  await send('Check in.');
+  let guidance;
+  await Promise.all([
+    pulse('ceo',ctx=>{guidance=ctx.soul;return choice('pass');}),
+    exec('owner','soul.get',{employeeId:'ceo'}),
+  ]);
+  assert.deepEqual(guidance,{version:4,text:'Review the release.'});
+  assert.equal((await exec('owner','files.read',{path,version:3})).file.text,'Unapproved instructions.');
+  await exec('owner','files.write',{path,text:'For the original CEO',requestId:'first-ceo',expectedVersion:4});
+  staff.delete('ceo');
+  staff.set('new',{id:'new',handle:'mara',name:'New hire',role:'Designer',desiredState:'active',createdAt:'2026-02-01T00:00:00Z'});
+  const {file}=await exec('new','soul.get',{});
+  assert.equal(file.version,6);
+  assert.equal(file.authorId,'new');
+  assert.match(file.text,/^# New hire\n\nRole: Designer/);
+  assert.equal((await records.get('file-index',path)).soulEmployeeId,'new');
+});
+
 test('a resident continues a shared text file at a UTF-8 boundary on the original revision', async t => {
   const dir = await mkdtemp(join(tmpdir(),'company-file-pages-'));
   t.after(() => rm(dir,{recursive:true,force:true}));
