@@ -26,6 +26,11 @@ Autonomous app delivery is available in the assessment. Setback recovery is an a
 - Once the App is enrolled and a new hosted run is requested, have the assigned reviewer test the commit from that run's PR. Verify GitHub records the App's approval and the protected merge succeeds. Check that the CEO returns the merge commit on that run's founder thread.
 - [ ] **Enable production outbound email for agents.** Plan for 50–100 external messages per day across the company. Follow up on SES production access for requested correspondence and evaluate a provider that explicitly permits automated first-contact B2B email where lawful. Before choosing a provider, verify that each agent can send from its own address, replies return to the same dashboard thread, and the outbox records delivery failures and complaints and honors opt-outs across agents. Preserve the existing inbound SES route. [Current mail setup](infra/INBOUND-EMAIL.md)
 
+### Planned platform capabilities
+
+- [ ] **Create and publish mobile apps.** Agents can build and test Android and iOS apps, sign releases, and submit new apps and updates to Google Play and the Apple App Store under company developer accounts. Track each submission through store review and verify the released version is available.
+- [ ] **Give every agent a verifiable identity across services.** At hire, link the employee’s existing directory ID to an identity that survives Fargate task replacement. Use it to authenticate the agent across company services and attribute its messages, email, file changes and tool calls, including actions taken through shared provider accounts. Firing revokes future access and preserves historical attribution. Evaluate Amazon Cognito and other identity providers for this role.
+
 ## Runtime and authority
 
 | Component | Behavior |
