@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
 import { inCompanyRun } from './company-run.mjs';
 import { isChiefExecutive } from './executive.mjs';
+import { commitClaim } from './inbox-health.mjs';
 
 export const mailHash = (...values) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 export const failMail = (status, message) => Object.assign(new Error(message), { status });
@@ -81,6 +82,30 @@ export async function mailRetry(fn) {
   throw failMail(503,'Mail changed concurrently. Retry the same request.');
 }
 
+// This non-hash routing key fences a delivery that read the roster before
+// retirement. Ingress already has conditional access to mail-references.
+const retiredKey = employeeId => 'retired#'+employeeId;
+
+// Called only by lifecycle recovery for a confirmed, permanently fired ID.
+// Keep this bounded so a large mailbox cannot block a whole retirement sweep.
+export async function retireMailDeliveries(records,employeeId) {
+  const key=retiredKey(employeeId);
+  if(!await records.get('mail-references',key) &&
+      !await records.transact([writeMail('mail-references',key,{retired:true})]) &&
+      !await records.get('mail-references',key)) return false;
+  const pk='mail-inbox#'+employeeId;
+  const {items,next}=await records.list(pk,{limit:16});
+  if(!items.length) return true;
+  const changes=await Promise.all(items.map(async delivery=>{
+    const msg=await records.get('mail-messages',delivery.messageId);
+    if(!msg || msg.recipient!==employeeId) throw failMail(409,'Inconsistent mail delivery.');
+    return [writeMail(pk,delivery.sk,null,delivery.version),
+      writeMail(msg.pk,msg.sk,{...mailValue(msg),processingStatus:'cancelled'},msg.version),
+      ...mailActivity('mail.processing',msg,'factory',employeeId,'cancelled','recipient_retired')];
+  }));
+  return await records.transact(changes.flat()) && !next;
+}
+
 export function createCompanyMail({records,store,getRun,domain='company.invalid',externalEnabled=false,transport,attachments,now=Date.now}) {
   if(!domainPattern.test(domain)) throw new TypeError('Invalid company mail domain.');
   const outbound=transport?.localCapture ? 'capture' : externalEnabled ? 'ses' : 'disabled';
@@ -146,7 +171,8 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       if(direction==='outbound') changes.push(writeMail('mail-outbox',padded(when)+'#'+id,{id,attempts:0,at:when}));
       if(recipient && args.notify!==false) {
         const deliveryId=padded(when)+'#'+id;
-        changes.push(writeMail('mail-inbox#'+recipient,deliveryId,{id:deliveryId,messageId:id,attempts:0}));
+        changes.push(writeMail('mail-references',retiredKey(recipient),null),
+          writeMail('mail-inbox#'+recipient,deliveryId,{id:deliveryId,messageId:id,attempts:0}));
       }
       if(direction==='inbound' && msg.rfcMessageId && args.allowThreading!==false) {
         const rk=mailHash(recipient,contact,msg.rfcMessageId);
@@ -156,6 +182,8 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       if(completion) changes.push(...completion.changes);
       if(completion?.expiresAt<=now()) throw failMail(409,'Mail delivery lease expired.');
       if(await records.transact(changes)) return receipt(threadId,id,status);
+      if(recipient && args.notify!==false && await records.get('mail-references',retiredKey(recipient)))
+        throw failMail(direction==='inbound'?410:404,'Recipient is unavailable.');
     });
   }
   async function receive(input) {
@@ -204,9 +232,24 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       if(input.from!==undefined) throw failMail(400,'From is derived from the employee directory.');
       target=mailAddress(input.to);subject=requireText(input.subject,250,true);
     }
-    const internal=target.endsWith('@'+domain);
-    const peer=internal?mailRoute(target,domain,await people()):null;
-    if(internal&&(!peer||peer.id===employeeId||thread && !thread.members.includes(peer.id))) throw failMail(404,'Company recipient is unavailable.');
+    // Internal correspondence remains internal after a company domain change.
+    const internal=(reply && !thread.contact) || target.endsWith('@'+domain);
+    let peer;
+    if(internal) {
+      const roster=await people();
+      peer=mailRoute(target,domain,roster);
+      if(thread) {
+        // The original peer owns this thread even if an alias has since
+        // become ambiguous or moved to a different employee.
+        const peerId=thread.members.find(id=>id!==employeeId);
+        if(!peerId || thread.contact) throw failMail(404,'Company recipient is unavailable.');
+        if(peer?.id!==peerId) {
+          peer=roster.find(p=>p.id===peerId && p.desiredState!=='fired');
+          if(peer) target=peer.handle+'@'+domain;
+        }
+      }
+      if(!peer || peer.id===employeeId) throw failMail(404,'Company recipient is unavailable.');
+    }
     if(!internal && outbound==='disabled') throw failMail(503,'External mail is disabled.');
     const resolveAttachments=fingerprint.length ? async () => {
       if (!attachments) throw failMail(503,'Mail attachment storage is unavailable.');
@@ -245,8 +288,8 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
           return;
         }
         const token=randomUUID(),expires=now()+lease;
-        if(await records.transact([writeMail(pk,d.sk,{...mailValue(d),until:expires,token,attempts:d.attempts+1,...(durable && {durable:true})},d.version)]))
-          return {delivery:{id:d.sk,token,threadId:msg.threadId,messageId:msg.id,from:msg.from,to:msg.to,subject:msg.subject,text:msg.text,...attachmentFields(msg),
+        if(await commitClaim(records,[writeMail(pk,d.sk,{...mailValue(d),until:expires,token,attempts:d.attempts+1,...(durable && {durable:true})},d.version)]))
+          return {delivery:{id:d.sk,token,threadId:msg.threadId,messageId:msg.id,createdAt:msg.createdAt,from:msg.from,to:msg.to,subject:msg.subject,text:msg.text,...attachmentFields(msg),
             senderId:msg.sender,external:msg.direction==='inbound',trustedOwner:msg.trustedOwner,canReply:msg.canReply && (msg.direction!=='inbound'||outbound!=='disabled')}};
       });
     }

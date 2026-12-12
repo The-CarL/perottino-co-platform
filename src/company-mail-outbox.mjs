@@ -72,20 +72,26 @@ export async function recordMailReceipt({records,id,provider,status,from,to,at=D
   });
 }
 
+function failureChanges(m,kind,now,diagnostic) {
+  const retry=(kind==='throttled' || kind==='preparation') && m.attempts<4;
+  const status=retry?'queued':kind==='uncertain'?'uncertain':'failed';
+  const changes=[rowFor(m,{status,deliveryError:diagnostic??null}),
+    ...mailActivity('mail.status',m,'mail-sender',m.sender,status,diagnostic?.cause??diagnostic?.code)];
+  if(retry) {
+    const due=now()+60_000*(2**(m.attempts-1));
+    changes.push(writeMail('mail-outbox',key(due,m.id),{id:m.id,attempts:m.attempts,at:due}));
+  }
+  return {status,changes};
+}
+
 async function finishAttempt(records,id,kind,now,diagnostic,reason=kind,httpStatus) {
   return mailRetry(async()=>{
     const m=await records.get('mail-messages',id);
     if(m?.status!=='sending') return true;
     const attempt=await records.get('mail-attempts',m.attemptKey);
     if(!attempt) return false;
-    const retry=(kind==='throttled' || kind==='attachment_read') && m.attempts<4;
-    const status=retry?'queued':kind==='uncertain'?'uncertain':'failed';
-    const changes=[drop(attempt),rowFor(m,{status,deliveryError:diagnostic??null}),
-      ...mailActivity('mail.status',m,'mail-sender',m.sender,status,diagnostic?.cause??diagnostic?.code)];
-    if(retry) {
-      const due=now()+60_000*(2**(m.attempts-1));
-      changes.push(writeMail('mail-outbox',key(due,id),{id,attempts:m.attempts,at:due}));
-    }
+    const {status,changes}=failureChanges(m,kind,now,diagnostic);
+    changes.push(drop(attempt));
     if(await records.transact(changes)) {
       operationFailure('mail.dispatch',{agentId:m.sender,messageId:m.id,threadId:m.threadId,attempt:m.attempts,status,reason,httpStatus});
       return true;
@@ -129,27 +135,38 @@ export async function dispatchCompanyMail({records,store,domain,transport,attach
   // A reassigned office alias must never send on behalf of its previous holder.
   const directory=await store.listEmployees();
   const from=mailRoute(m.from,domain,directory)?.id===person.id ? m.from : person.handle+'@'+domain;
-  const deadline=now()+300000,attemptKey=key(deadline,m.id);
-  const claimed={...mailValue(m),from,status:'sending',attempts:q.attempts+1,attemptKey};
-  // Leave this row queued for the next drain if file reads used up the send window.
+  const preparedMessage={...mailValue(m),from,attempts:q.attempts+1};
+  let prepared,diagnostic;
+  if(m.attachments?.length && !contents) diagnostic={code:'AttachmentReadFailed'};
+  else if(transport.prepare) {
+    try { prepared=await transport.prepare(preparedMessage,contents); }
+    catch { diagnostic={code:'MailPreparationFailed'}; }
+  }
+  // Attachment reads and owner identity resolution can both use up the send window.
   if (canStartSend && !canStartSend()) return false;
   const guarded=claimRecordsFor?claimRecordsFor(person):records;
-  let acquired;
-  try { acquired=await guarded.transact([drop(q),writeMail(m.pk,m.sk,claimed,m.version),
-    writeMail('mail-attempts',attemptKey,{id:m.id,deadline}),
-    ...mailActivity('mail.dispatched',claimed,'mail-sender',m.sender,'sending')]); }
-  catch(error){
+  const deadline=now()+300000,attemptKey=key(deadline,m.id);
+  const claimed={...preparedMessage,status:'sending',attemptKey};
+  try {
+    if(diagnostic) {
+      // No SendEmail attempt is possible yet. Record the retry or terminal failure in
+      // one transaction so even a lost response cannot leave a phantom sending intent.
+      const {status,changes}=failureChanges({...m,attempts:preparedMessage.attempts},'preparation',now,diagnostic);
+      if(await guarded.transact([drop(q),...changes]))
+        operationFailure('mail.dispatch',{...ids,attempt:preparedMessage.attempts,status,reason:'store'});
+      return true;
+    }
+    const acquired=await guarded.transact([drop(q),writeMail(m.pk,m.sk,claimed,m.version),
+      writeMail('mail-attempts',attemptKey,{id:m.id,deadline}),
+      ...mailActivity('mail.dispatched',claimed,'mail-sender',m.sender,'sending')]);
+    if(!acquired) return true;
+  } catch(error) {
     if(error.code!=='FOUNDATION_GUARD_DENIED') throw error;
     operationEvent('mail.dispatch',{...ids,outcome:'blocked',status:'queued',reason:'denied'});
     return false;
   }
-  if(!acquired) return true;
-  if (claimed.attachments?.length && !contents) {
-    await finishAttempt(records,m.id,'attachment_read',now,{code:'AttachmentReadFailed'},'store');
-    return true;
-  }
   let result;
-  try { result=await transport.send(claimed,contents); }
+  try { result=await transport.send(claimed,contents,prepared); }
   catch(error) {
     // Only explicit provider rejection permits a new transmission. A timeout, crash or 5xx
     // can follow provider acceptance; keep the intent for tagged event reconciliation.

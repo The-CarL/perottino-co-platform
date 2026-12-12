@@ -102,3 +102,101 @@ test('failed S3 projections leave employees running and do not starve later file
   assert.deepEqual(published.sort(), paths);
   assert.deepEqual((await f.records.list('file-publish')).items, []);
 });
+
+test('heartbeat display uses task identity, cadence, announced sleep, startup and suspension', async()=>{
+  const {pulseStatus,currentPulse}=await import('../src/employee-pulse.mjs');
+  const profile={generation:2,taskArn:'task/2',taskBoundAt:1000,desiredState:'active'};
+  const pulse={generation:2,taskArn:'task/2',at:2000,nextPulseAt:32_000,summary:'busy'};
+  assert.equal(currentPulse(profile,pulse),true);
+  assert.equal(currentPulse(profile,{...pulse,generation:1}),false);
+  assert.equal(currentPulse(profile,{...pulse,taskArn:'task/other'}),false);
+  assert.equal(pulseStatus(profile,null,600_000),'starting');
+  assert.equal(pulseStatus(profile,null,602_000),'overdue');
+  assert.equal(pulseStatus(profile,pulse,121_000),'busy');
+  assert.equal(pulseStatus(profile,pulse,483_000),'overdue');
+  assert.equal(pulseStatus(profile,{...pulse,summary:'idle',nextPulseAt:3_600_000},600_000),'sleeping');
+  assert.equal(pulseStatus(profile,{...pulse,nextPulseAt:Number.MAX_SAFE_INTEGER},4_000_000),'overdue');
+  assert.equal(pulseStatus({...profile,desiredState:'paused'},pulse,130_000),'inactive');
+  assert.equal(pulseStatus({...profile,desiredState:'fired'},pulse,130_000),'inactive');
+  const local={generation:1,desiredState:'active'};
+  assert.equal(pulseStatus(local,{generation:1,at:1,summary:'idle'},10_000),'idle');
+});
+
+test('the independent inventory drain continues across lookup errors, task failures and multiple pages',async()=>{
+  const company={enabled:true,suspended:true};
+  const tasks=['a','b','c','d','outside'].map(id=>({taskArn:'task/'+id,group:'employee-'+id,
+    lastStatus:'RUNNING',desiredStatus:'RUNNING',taskDefinitionArn:'worker:1'}));
+  const stops=[];
+  const state={
+    suspend:async()=>company,company:async()=>company,
+    runPage:async()=>{throw new Error('unavailable directory partition');},
+    run:async id=>{
+      if (id==='a') throw new Error('temporary lookup failure');
+      if (id==='outside') return undefined;
+      return {arn:'task/'+id};
+    },
+  };
+  const ecs={send:async command=>{
+    const {nextToken,task,tasks:arns}=command.input;
+    switch(command.constructor.name) {
+      case 'ListTasksCommand':
+        return {taskArns:(nextToken ? tasks.slice(3) : tasks.slice(0,3)).map(t=>t.taskArn),
+          nextToken:nextToken ? undefined : 'page-2'};
+      case 'DescribeTasksCommand': return {tasks:tasks.filter(t=>arns.includes(t.taskArn))};
+      case 'StopTaskCommand':
+        stops.push(task);
+        if (task==='task/b') throw new Error('temporary stop failure');
+        return {};
+      default:assert.fail(command.constructor.name);
+    }
+  }};
+  const factory=createEmployeeFactory({state,store:{},ecs,config:{clusterArn:'test',taskDefinitionArn:'worker:2'}});
+  const result=await factory.owner({operation:'pause-company',requestId:'pause'});
+  assert.equal(result.status,503);
+  assert.equal(result.suspended,true);
+  assert.deepEqual(result.unconfirmed,['a','b']);
+  assert.deepEqual(stops.sort(),['task/b','task/c','task/d']);
+});
+
+test('a stalled task missing from ECS must stay absent across two sweeps before replacement',async()=>{
+  let time=1_000_000;
+  let run={generation:1,revision:'release',epoch:2,startedAt:1,stage:'stopping',arn:'old',overdueSince:700_000};
+  const company={enabled:true,suspended:false,epoch:2,deployment:{revision:'release'}};
+  const state={
+    company:async()=>company,lock:async()=>({lease:'test',run}),
+    save:async(_,lease,value)=>{run=value;},unlock:async()=>{},advance:async()=>{},
+  };
+  const employee={id:'employee',desiredState:'active',generation:1};
+  const store={employee:async()=>employee,employeePage:async()=>({employees:[employee]}),recordPlacementStatus:async()=>true};
+  const ecs={send:async command=>{
+    assert.equal(command.constructor.name,'DescribeTasksCommand');
+    return {failures:[{reason:'MISSING',arn:'old'}]};
+  }};
+  const factory=createEmployeeFactory({state,store,ecs,now:()=>time,config:{clusterArn:'test'}});
+  await factory.handler(scheduled);
+  assert.equal(run.absentSince,time);
+  time+=119_000;
+  await factory.handler(scheduled);
+  assert.equal(run.stage,'stopping');
+  time+=1000;
+  await factory.handler(scheduled);
+  assert.equal(run.stage,'backoff');
+  assert.equal(run.arn,undefined);
+  assert.ok(run.retryAt>time);
+});
+
+for(const unseen of [true,false]) test('a pause reports an unresolved '+(unseen?'missing':'unverified')+' task without stopping an unknown worker',async()=>{
+  const company={enabled:true,suspended:true};
+  const state={suspend:async()=>company,company:async()=>company,runPage:async()=>({ids:[]}),run:async()=>null};
+  const ecs={send:async cmd=>{
+    if(cmd.constructor.name==='ListTasksCommand')return {taskArns:['unknown']};
+    assert.equal(cmd.constructor.name,'DescribeTasksCommand');
+    return unseen ? {failures:[{arn:'unknown',reason:'MISSING'}]} : {tasks:[{
+      taskArn:'unknown',lastStatus:'RUNNING',group:'employee-unknown',taskDefinitionArn:'worker:1'}]};
+  }};
+  const factory=createEmployeeFactory({state,store:{},ecs,config:{clusterArn:'test',taskDefinitionArn:'worker:2'}});
+  const result=await factory.owner({operation:'pause-company',requestId:'pause'});
+  assert.equal(result.suspended,true);
+  assert.equal(result.code,'COMPANY_STOPS_PENDING');
+  assert.deepEqual(result.unconfirmed,[]);
+});

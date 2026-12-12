@@ -46,6 +46,7 @@ async function fixture(t, foundations = false, overrides = {}) {
         return { tasks:[task] };
       }
       case 'StopTaskCommand':
+        if (flags.failStop === p.task) throw new Error('synthetic StopTask outage');
         tasks.get(p.task).desiredStatus='STOPPED'; return {};
       case 'DescribeTasksCommand':
         return { tasks:p.tasks.map(arn=>tasks.get(arn)).filter(Boolean) };
@@ -353,8 +354,13 @@ test('a promoted manager retires one reporting tree, stops its tasks and preserv
       return {id,task:f.tasks.get(arn),binding:{callerId:id,generation,taskArn:arn,capability}};
     }
     async function promote(person,roles) {
+      const path=person.id+'/plan.md';
+      const file={path,authorId:person.id,revision:1,size:10,updatedAt:new Date().toISOString()};
+      await makeDynamoRecords({client:f.client,tableName:f.tableName}).transact([
+        {pk:'file-index',sk:path,expect:null,value:file},
+        {pk:'file-history#'+path,sk:'000000000001',expect:null,value:file}]);
       await run(person,'agenda.save',{requestId:randomUUID(),expectedRevision:0,focus:'Plan delivery',
-        goals:[],tasks:[],nextWakeAt:null,decision:'Completed the plan',reason:'Ready to build',evidence:['plan.md']});
+        goals:[],tasks:[],nextWakeAt:null,decision:'Completed the plan',reason:'Ready to build',evidence:[path]});
       const {proposal}=await run(person,'promotion.propose',{requestId:randomUUID(),employeeId:person.id,
         projectId,roles,maxDirectReports:2,evidenceAgendaRevisions:[1],firstHireCase:'Implement the plan.'});
       await run('owner','promotion.approve',{requestId:randomUUID(),proposalId:proposal.id});
@@ -527,8 +533,91 @@ test('only the owner commissions one fresh chief after retirement without adopti
   assert.equal(firstHire.ok,true);assert.equal(firstHire.result.employee.managerId,chief.id);assert.equal(firstHire.result.employee.isCeo,false);
   const ownerHire=await f.factory.owner({...governed,requestId:'second-hire',command:{op:'employee.hire',input:{role:'Analyst',requestId:'first-analyst'}}});
   assert.equal(ownerHire.ok,true);assert.equal(ownerHire.result.employee.managerId,chief.id);assert.equal(f.launches.length,3);
+  assert.equal((await f.factory.owner({operation:'fire',agentId:chief.id,requestId:'retire-chief'})).status,409);
+  assert.equal((await f.store.employee(chief.id)).desiredState,'active');
   await f.factory.owner({operation:'pause-company',requestId:'pause-successor'});
   assert.equal((await f.factory.owner(winner)).suspended,true);assert.equal(f.launches.length,3);
   await put({...retirement,planDigest:'b'.repeat(64)});
   assert.equal((await f.factory.owner(winner)).code,'COMMISSION_RETIRED');
 });
+
+test('pause attempts every task despite an ECS error and retries suspended runs on the next sweep',
+  {skip:!endpoint},async t=>{
+    const f=await fixture(t,true,{employeeLimit:3});
+    await f.custom('Create');
+    const chief=await f.store.employee('ceo');
+    for (const role of ['Engineer','Designer']) {
+      const requestId=randomUUID();
+      assert.equal((await f.factory.owner({operation:'company',requestId,
+        command:{op:'employee.hire',input:{requestId,role}}})).ok,true);
+    }
+    f.flags.failStop=chief.taskArn;
+    const result=await f.factory.owner({operation:'pause-company',requestId:'stop-all'});
+    assert.deepEqual(result,{ok:false,status:503,code:'COMPANY_STOPS_PENDING',suspended:true,unconfirmed:[chief.id]});
+    assert.equal((await f.state.company()).suspended,true);
+    const active=()=>[...f.tasks.values()].filter(task=>task.desiredStatus==='RUNNING').map(task=>task.taskArn);
+    assert.equal(f.tasks.size,3);
+    assert.deepEqual(active(),[chief.taskArn]);
+    f.flags.failStop=null;
+    await f.factory.handler(scheduled);
+    assert.deepEqual(active(),[]);
+    assert.equal(f.launches.length,3);
+  });
+
+test('absence and stale heartbeats require two checks, fence the old binding and await confirmed stop',
+  {skip:!endpoint},async t=>{
+    const f=await fixture(t,true);
+    await f.custom('Create');
+    const id='ceo', run=await f.state.run(id), task=f.tasks.get(run.arn);
+    const binding={agentId:id,generation:run.generation,taskArn:run.arn};
+    const heartbeat=async (summary,wake)=>f.store.recordPulse(binding,{summary,nextPulseAt:wake},(await f.state.company()).version);
+    const sweep=async advance=>{
+      f.clock.time+=advance;
+      await f.factory.handler(scheduled);
+      return f.state.run(id);
+    };
+    assert.equal((await sweep(60_000)).healthySince,undefined);
+    assert.equal((await sweep(10*60_000)).overdueSince,f.clock.time);
+    assert.equal(task.desiredStatus,'RUNNING');
+    // A heartbeat racing the decision to fence must keep the process alive.
+    const fence=f.state.fenceExpired;
+    f.state.fenceExpired=async (...args)=>{
+      assert.equal(await heartbeat('busy',f.clock.time+120_000),true);
+      return fence(...args);
+    };
+    assert.equal((await sweep(120_000)).stage,'started');
+    f.state.fenceExpired=fence;
+    assert.equal((await sweep(1000)).healthySince,f.clock.time);
+    assert.equal((await f.state.run(id)).overdueSince,undefined);
+    // Long intentional sleeps must not trigger a replacement.
+    assert.equal(await heartbeat('idle',f.clock.time+3_600_000),true);
+    assert.equal((await sweep(3_600_000)).overdueSince,undefined);
+    const stale=await sweep(7*60_000);
+    assert.equal(stale.overdueSince,f.clock.time);
+    assert.equal(stale.healthySince,undefined);
+    assert.equal((await sweep(119_000)).stage,'started');
+    f.flags.failStop=run.arn;
+    await assert.rejects(sweep(1000),/retry for 1 employee/);
+    const stopping=await f.state.run(id);
+    assert.equal(stopping.stage,'stopping');
+    assert.equal(stopping.capability,undefined);
+    assert.equal((await f.store.employee(id)).taskArn,null);
+    assert.equal(await heartbeat('busy',f.clock.time+120_000),false);
+    assert.equal(f.launches.length,1);
+    f.flags.failStop=null;
+    await sweep(120_000);
+    assert.equal(task.desiredStatus,'STOPPED');
+    assert.equal(f.launches.length,1);
+    await f.stopped(task);
+    assert.equal((await f.state.run(id)).stage,'backoff');
+    assert.equal(f.launches.length,1);
+    const fresh=await sweep(16_000);
+    assert.equal(f.launches.length,2);
+    assert.notEqual(fresh.arn,run.arn);
+    // A pulse retained under the same employee generation belongs to the old task.
+    assert.equal((await sweep(60_000)).healthySince,undefined);
+    assert.equal(await f.store.recordPulse({...binding,taskArn:fresh.arn},
+      {summary:'busy',nextPulseAt:f.clock.time+120_000},(await f.state.company()).version),true);
+    assert.equal((await sweep(1000)).healthySince,f.clock.time);
+    assert.equal(f.launches.length,2);
+  });

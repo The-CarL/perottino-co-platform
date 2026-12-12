@@ -172,3 +172,76 @@ test('the broker checks guidance again when a replacement is about to replay a p
   }),'deferred');
   assert.equal(changed,true);
 });
+
+for (const source of ['network','SOUL']) {
+  test('recheck '+source+' before starting a second SDK decision and resume with the same receipts',async t=>{
+    const {pulse,owner,execute,writeSoul,brief}=fixture(t);
+    const {messageId}=await brief();
+    let turnId,calls=0;
+    const command=async(op,input)=>{
+      const result=await execute(op,input);
+      if(op==='journal.confirm') {
+        if (source==='network') await owner('settings.update',{requestId:'offline',settings:{networkAccess:false}});
+        else await writeSoul('Consult the launch checklist.');
+      }
+      return result;
+    };
+    assert.equal(await pulse(ctx=>{
+      assert.equal(++calls,1);
+      assert.ok(ctx.nativeWorkspace);
+      turnId=ctx.turnId;
+      return {op:'directory.team',input:{}};
+    },{execute:command,nativeWorkspace:true}),'idle');
+    assert.equal(await pulse(ctx=>{
+      assert.equal(ctx.message.id,messageId);
+      assert.equal(ctx.turnId,turnId);
+      assert.equal(ctx.resuming,true);
+      assert.equal(ctx.steps[0].op,'directory.team');
+      if (source==='network') {
+        assert.equal(ctx.nativeWorkspace,undefined);
+        assert.ok(!ctx.allowed.includes('browse'));
+      } else assert.equal(ctx.soul.text,'Consult the launch checklist.');
+      return pass;
+    },{nativeWorkspace:true}),'worked');
+  });
+}
+
+for(const operation of ['settings.applied','journal.get']) {
+  test('failed '+operation+' setup releases its delivery even on a lost response',async t=>{
+    const {pulse,execute,brief}=fixture(t);
+    const {messageId}=await brief();
+    await assert.rejects(pulse(()=>assert.fail('No SDK call during failed setup'),{execute:async(op,input)=>{
+      const response=await execute(op,input);
+      if (op===operation) throw Error('Lost setup response');
+      return response;
+    }}),/Lost setup response/);
+    assert.equal(await pulse(ctx=>{
+      assert.equal(ctx.message.id,messageId);
+      return pass;
+    },{workerId:'replacement'}),'worked');
+  });
+}
+
+test('a lost response after committing a reply leaves exactly one successful receipt',async t=>{
+  const {pulse,execute,owner,brief}=fixture(t);
+  const source=await brief();
+  let turnId;
+  assert.equal(await pulse(ctx=>{
+    turnId=ctx.turnId;
+    return {op:'reply',input:{text:'Release review complete.'}};
+  },{execute:async(op,input)=>{
+    assert.notEqual(op,'journal.confirm');
+    const result=await execute(op,input);
+    if (op==='agenda.save') throw Error('Lost final receipt');
+    return result;
+  }}),'worked');
+  const {entry}=await execute('journal.get',{id:turnId});
+  assert.equal(entry.failures,0);
+  assert.equal(entry.steps[0].result.finished,true);
+  const {messages}=await owner('messages.list',{conversationId:source.conversationId});
+  assert.equal(messages.filter(m=>m.text==='Release review complete.').length,1);
+  assert.equal((await owner('messages.status',source)).deliveries[0].status,'done');
+  const {events}=await owner('activity.timeline',{turnId});
+  assert.equal(events.filter(e=>e.kind==='tool.executed' && e.status==='succeeded' && e.action==='reply').length,1);
+  assert.equal(await pulse(()=>assert.fail('No duplicate turn')),'idle');
+});

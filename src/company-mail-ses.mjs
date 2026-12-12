@@ -18,7 +18,9 @@ export function createSesMailTransport({client,GetEmailIdentityCommand,SendEmail
     checkAfter=now()+30_000;
     return verified;
   }
-  return {isReady,async send(m,contents) {
+  // Resolve all asynchronous prerequisites before the guarded dispatch.
+  // The command can contain a private Reply-To and only lives in memory.
+  async function prepare(m,contents) {
     const headers=[];
     if(m.inReplyTo) headers.push({Name:'In-Reply-To',Value:m.inReplyTo});
     const references=[...m.references];
@@ -36,11 +38,14 @@ export function createSesMailTransport({client,GetEmailIdentityCommand,SendEmail
       FileName:file.filename,ContentType:file.contentType,RawContent:contents[index],
       ContentDisposition:'ATTACHMENT',ContentTransferEncoding:'BASE64',
     }));
-    const response=await client.send(new SendEmailCommand({FromEmailAddress:m.from,
+    return new SendEmailCommand({FromEmailAddress:m.from,
       ...(identityArn && {FromEmailAddressIdentityArn:identityArn}),Destination:{ToAddresses:[m.to]},
       ...(replyTo&&{ReplyToAddresses:[replyTo]}),ConfigurationSetName:configurationSet,EmailTags:[{Name:'company-mail-id',Value:m.id}],Content:{Simple:{
-        Subject:{Data:m.subject,Charset:'UTF-8'},Body:{Text:{Data:m.text || '\r\n',Charset:'UTF-8'}},Headers:headers,...(wireAttachments?.length && {Attachments:wireAttachments})}}}),
-      {abortSignal:AbortSignal.timeout(10000)});
+        Subject:{Data:m.subject,Charset:'UTF-8'},Body:{Text:{Data:m.text || '\r\n',Charset:'UTF-8'}},Headers:headers,...(wireAttachments?.length && {Attachments:wireAttachments})}}});
+  }
+  return {isReady,prepare,async send(m,contents,prepared) {
+    const command=prepared ?? await prepare(m,contents);
+    const response=await client.send(command,{abortSignal:AbortSignal.timeout(10000)});
     return {providerId:response.MessageId};
   }};
 }
@@ -82,7 +87,8 @@ async function sendEvent(event,context) {
     if(secret) {
       const {SecretsManagerClient,GetSecretValueCommand}=await import('@aws-sdk/client-secrets-manager');
       const client=new SecretsManagerClient({});
-      readOwnerIdentity=async()=>JSON.parse((await client.send(new GetSecretValueCommand({SecretId:secret,VersionStage:'AWSCURRENT'}))).SecretString);
+      readOwnerIdentity=async()=>JSON.parse((await client.send(new GetSecretValueCommand({SecretId:secret,VersionStage:'AWSCURRENT'}),
+        {abortSignal:AbortSignal.timeout(5000)})).SecretString);
     }
     const transport=createSesMailTransport({domain,identityArn:process.env.PEROTTINO_MAIL_IDENTITY_ARN,readOwnerIdentity,
       client:new SESv2Client({maxAttempts:1}),GetEmailIdentityCommand,SendEmailCommand,configurationSet});

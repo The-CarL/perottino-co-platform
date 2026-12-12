@@ -30,9 +30,18 @@ function communicationCard(message, people) {
   const address = email ? el('small', {class:'feed-address'}, message.from + ' → ' + message.to) : null;
   const delivery = email && message.direction === 'outbound' && message.status !== 'sent'
     ? el('span', {class:'feed-delivery'}, 'Delivery · ' + label(message.status)) : null;
+  const statuses = new Map();
+  for(const row of message.deliveries ?? []) {
+    if(!statuses.has(row.status)) statuses.set(row.status,[]);
+    statuses.get(row.status).push(correspondenceName(row.recipientId));
+  }
+  const outcomes = [...statuses].map(([status,names]) => el('span', {class:'feed-delivery'},
+    (status==='retired' ? 'Employee retired' : label(status)) + ' · ' + names.join(', ')));
   return el('article', {class:'feed-message', 'data-feed-id':message.id},
     meta, who, group, address,
-    message.processingStatus==='deferred' ? el('span',{class:'feed-delivery'},'Processing deferred') : null,
+    ...outcomes,
+    ['cancelled','deferred'].includes(message.processingStatus)
+      ? el('span',{class:'feed-delivery'},'Processing ' + message.processingStatus) : null,
     email ? el('h3', {class:'feed-subject'}, message.subject || '(No subject)') : null,
     el('p', {class:'feed-body'}, protectedMessageText(message.text)), mailAttachmentList(message.attachments), delivery);
 }

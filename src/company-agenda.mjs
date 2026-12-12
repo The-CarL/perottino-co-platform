@@ -52,7 +52,7 @@ function deliveryInfo(input) {
 
 // The employee owns the snapshot. Each successful compare-and-swap also records
 // the employee's stated decision and, if applicable, consumes its incoming message.
-export function createAgenda({records,employee,finishDelivery,checkLease,now = Date.now}) {
+export function createAgenda({records,employee,finishDelivery,checkLease,terminalReceiptWrites,now = Date.now}) {
   async function target(actor, requested) {
     const id = requested ?? actor;
     if (actor !== 'owner' && id !== actor) throw problem(403,'This agenda belongs to another employee.');
@@ -101,6 +101,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
       ...(input.waitingForDirection !== undefined && {waitingForDirection:directionWait(input.waitingForDirection)})};
     const entry = {decision:text(input.decision,2000,'decision'), reason:text(input.reason,2000,'reason'),
       evidence:list(input.evidence ?? [],16,'evidence')};
+    if (snapshot.waitingForDirection) entry.requestedDirection=true;
     if (input.deferral !== undefined) {
       const {turnId,reasonCode} = input.deferral ?? {};
       if (typeof turnId !== 'string' || !/^[a-f0-9]{64}$/.test(turnId) ||
@@ -142,7 +143,11 @@ export function createAgenda({records,employee,finishDelivery,checkLease,now = D
       lastInbound:delivery?.channel ?? row?.pollOrder?.lastInbound ?? null,
       lastWasTimer:row?.activeTurn?.channel === 'timer',
     };
+    if (input.terminal && !terminalReceiptWrites) throw problem(400,'Terminal receipts require the company journal.');
+    const terminal = input.terminal ? await terminalReceiptWrites(records,actor,requestId,input.terminal,
+      {revision,nextWakeAt,finished:true}) : [];
     const changes = reference => [
+      ...terminal,
       {pk,sk:'current',expect:row?.version ?? null,value:{...agenda,pollOrder}},
       {pk:'agenda-history#'+actor,sk:entryKey(revision),expect:null,value:{revision,at,...entry,...(reference && {source:reference})}},
       {pk:requests,sk:requestId,expect:null,value:{signature,agenda}},

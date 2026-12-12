@@ -34,7 +34,7 @@ function encode(value) {
 function writes(changes, guards = 0) {
   if (!Array.isArray(changes) || !changes.length || changes.length + guards > 100) throw new RangeError('Invalid record transaction size.');
   const seen = new Set();
-  return changes.map(({ pk, sk, expect, value }) => {
+  return changes.map(({ pk, sk, expect, value, checkOnly=false }) => {
     const physical = { pk: partition(pk), sk: sortKey(sk) };
     const address = JSON.stringify([physical.pk, physical.sk]);
     if (seen.has(address)) throw new TypeError('Duplicate record in transaction.');
@@ -42,7 +42,8 @@ function writes(changes, guards = 0) {
     if (expect !== null && (!Number.isSafeInteger(expect) || expect < 1 || expect >= Number.MAX_SAFE_INTEGER)) {
       throw new TypeError('Expected an explicit record version or null.');
     }
-    return { ...physical, expect, data: value === null ? null : encode(value) };
+    if(typeof checkOnly!=='boolean' || (checkOnly && value!==null)) throw new TypeError('Invalid record condition.');
+    return { ...physical, expect, checkOnly, data: value === null ? null : encode(value) };
   });
 }
 
@@ -72,20 +73,21 @@ export function makeSqliteRecords({ filename, db: suppliedDb }) {
     PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS foundation_records (
       pk TEXT NOT NULL, sk TEXT NOT NULL, version INTEGER NOT NULL, data TEXT, PRIMARY KEY(pk, sk)
-    ) WITHOUT ROWID;`);
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS foundation_live ON foundation_records(pk,sk) WHERE data IS NOT NULL;`);
   const select = db.prepare('SELECT * FROM foundation_records WHERE pk=? AND sk=?');
-  const list = db.prepare(`SELECT * FROM foundation_records WHERE pk=? AND sk>=? AND sk>? AND data IS NOT NULL
+  const list = db.prepare(`SELECT * FROM foundation_records INDEXED BY foundation_live WHERE pk=? AND sk>=? AND sk>? AND data IS NOT NULL
     AND substr(sk,1,length(?))=? ORDER BY sk LIMIT ?`);
   const put = db.prepare(`INSERT INTO foundation_records (pk,sk,version,data) VALUES (?,?,1,?)
     ON CONFLICT(pk,sk) DO UPDATE SET version=version+1, data=excluded.data`);
   // The trusted employee factory uses this inside its existing directory transaction.
   function apply(changes) {
-    for (const { pk, sk, expect, data } of writes(changes)) {
+    for (const { pk, sk, expect, data, checkOnly } of writes(changes)) {
       const row = select.get(pk, sk);
       const version = row?.data == null ? null : row.version;
       if (version !== expect) return false;
       // Tombstones fence stale writers across a later recreation.
-      if (data !== null || expect !== null) put.run(pk, sk, data);
+      if (!checkOnly && (data !== null || expect !== null)) put.run(pk, sk, data);
     }
     return true;
   }
@@ -112,13 +114,14 @@ export function makeSqliteRecords({ filename, db: suppliedDb }) {
   };
 }
 
-function dynamoWrite(tableName, { pk, sk, expect, data }) {
+function dynamoWrite(tableName, { pk, sk, expect, data, checkOnly }) {
   const common = { TableName: tableName, Key: { pk, sk },
     ConditionExpression: expect === null ? '(attribute_not_exists(pk) OR (#gone = :yes AND attribute_not_exists(#d)))'
       : '#v = :expect AND attribute_exists(#d)',
     ExpressionAttributeNames: { '#d': 'data', '#gone': 'deleted' },
     ExpressionAttributeValues: expect === null ? { ':yes': true } : { ':expect': expect } };
   if (data === null && expect === null) return { ConditionCheck: common };
+  if (checkOnly) return {ConditionCheck:{...common,ExpressionAttributeNames:{'#d':'data','#v':'version'}}};
   return { Update: { ...common, ExpressionAttributeNames: { ...common.ExpressionAttributeNames, '#v': 'version' },
     UpdateExpression: 'SET #v = if_not_exists(#v,:zero) + :one' + (data === null ? ', #gone = :yes REMOVE #d' : ', #d = :data REMOVE #gone'),
     ExpressionAttributeValues: { ...common.ExpressionAttributeValues, ':zero': 0, ':one': 1,
@@ -144,11 +147,73 @@ function transactionGuards(tableName, conditions) {
   });
 }
 
+// Delivery indexes are append-mostly. Retain tombstones for version fencing, but
+// remember their contiguous consumed prefix. The metadata item never has data,
+// so it stays invisible to readers (including earlier deployments).
+const queueMarker = '!consumed';
+function deliveryIndex(pk) {
+  return /^V2#(?:QUEUE#[0-9a-f]|mail-inbox#.+|mail-outbox|mail-attempts)$/.test(pk);
+}
+
+function enqueueGuards(tableName, rows, rewind=false) {
+  const first = new Map();
+  for (const {pk,sk,expect,data} of rows) {
+    if (!deliveryIndex(pk)) continue;
+    if (sk===queueMarker) throw new TypeError('Reserved delivery index key.');
+    if (expect===null && data!==null && (!first.has(pk) || sk<first.get(pk))) first.set(pk,sk);
+  }
+  // New work and a change to the producer generation commit together. A delayed
+  // insert behind the cursor retries once, clearing the cursor in that same write.
+  return Array.from(first,([pk,sk])=>({Update:{
+    TableName:tableName, Key:{pk,sk:queueMarker},
+    UpdateExpression:'SET #generation = if_not_exists(#generation,:zero) + :one'+(rewind?' REMOVE #floor':''),
+    ExpressionAttributeNames:{'#floor':'consumedThrough','#generation':'producerGeneration'},
+    ExpressionAttributeValues:{':zero':0,':one':1,...(!rewind && {':key':sk})},
+    ...(!rewind && {ConditionExpression:'attribute_not_exists(#floor) OR #floor < :key'}),
+  }}));
+}
+
 export function makeDynamoRecords({ tableName, client, conditions = [] }) {
   if (!tableName) throw new TypeError('Expected a DynamoDB table name.');
   const guards = transactionGuards(tableName, conditions);
   const raw = client ? null : new DynamoDBClient({});
   const ddb = client ?? DynamoDBDocumentClient.from(raw);
+  async function advanceFloor(key, generation, floor) {
+    const marker = {Update:{
+      TableName:tableName,Key:key,
+      ConditionExpression:'(attribute_not_exists(#floor) OR #floor < :floor) AND '+
+        (generation===undefined ? 'attribute_not_exists(#generation)' : '#generation = :generation'),
+      UpdateExpression:'SET #floor = :floor',
+      ExpressionAttributeNames:{'#floor':'consumedThrough','#generation':'producerGeneration'},
+      ExpressionAttributeValues:{':floor':floor,...(generation!==undefined && {':generation':generation})},
+    }};
+    // Losing this race just leaves the next reader some more history to skip.
+    await commit([marker]);
+  }
+
+  async function commit(batch, rows=[]) {
+    const markers=enqueueGuards(tableName,rows);
+    if (batch.length+markers.length+guards.length>100) throw new RangeError('Invalid indexed transaction size.');
+    for(let attempt=0;attempt<2;attempt++) {
+      try {
+        const indexes=attempt ? enqueueGuards(tableName,rows,true) : markers;
+        await ddb.send(new TransactWriteCommand({ TransactItems: [...batch, ...indexes, ...guards] }));
+        return true;
+      } catch (error) {
+        if (error.name === 'TransactionConflictException') return false;
+        if (error.name !== 'TransactionCanceledException') throw error;
+        const reasons = error.CancellationReasons ?? [];
+        if (reasons.slice(batch.length+markers.length).some(r => r.Code === 'ConditionalCheckFailed')) {
+          throw Object.assign(new Error('The foundation write is no longer authorized.'), { status: 403, code: 'FOUNDATION_GUARD_DENIED' });
+        }
+        if (!attempt && reasons.slice(batch.length,batch.length+markers.length).some(r=>r.Code==='ConditionalCheckFailed') &&
+            reasons.slice(0,batch.length).every(r=>r.Code==='None')) continue;
+        if (reasons.some(r => ['ConditionalCheckFailed', 'TransactionConflict'].includes(r.Code)) &&
+            reasons.every(r => ['None', 'ConditionalCheckFailed', 'TransactionConflict'].includes(r.Code))) return false;
+        throw error;
+      }
+    }
+  }
   return {
     async get(pk, sk) {
       const { Item } = await ddb.send(new GetCommand({ TableName: tableName, ConsistentRead: true, Key: { pk: partition(pk), sk: sortKey(sk) } }));
@@ -160,35 +225,37 @@ export function makeDynamoRecords({ tableName, client, conditions = [] }) {
       // DynamoDB rejects a cursor outside its key condition. Apply the public exclusive cursor
       // before constructing the request so arbitrary after values also work like SQLite.
       if (prefix && after && !after.startsWith(prefix) && Buffer.compare(Buffer.from(after), Buffer.from(prefix)) > 0) return { items: [] };
-      let start = after && after.startsWith(prefix) ? { pk: physical, sk: after } : undefined;
+      const seek = deliveryIndex(physical) && !after && (!prefix || (prefix==='P#' && pk.startsWith('QUEUE#')));
+      const markerKey = {pk:physical,sk:queueMarker};
+      const marker = seek && (await ddb.send(new GetCommand({TableName:tableName,Key:markerKey,ConsistentRead:true}))).Item;
+      const cursor = marker?.consumedThrough ?? after;
+      let start = cursor && cursor.startsWith(prefix) ? { pk: physical, sk: cursor } : undefined;
       const rows = [];
+      let consumed, checkpoints = 0;
       do {
         const result = await ddb.send(new QueryCommand({ TableName: tableName, ConsistentRead: true,
           KeyConditionExpression: 'pk = :pk' + (prefix ? ' AND begins_with(sk,:prefix)' : ''),
-          FilterExpression: 'attribute_exists(#data)', ExpressionAttributeNames: { '#data': 'data' },
+          ...(!seek && {FilterExpression: 'attribute_exists(#data)', ExpressionAttributeNames: { '#data': 'data' }}),
           ExpressionAttributeValues: { ':pk': physical, ...(prefix && { ':prefix': prefix }) },
-          ExclusiveStartKey: start, Limit: Math.min(1000, limit + 1 - rows.length) }));
-        rows.push(...(result.Items ?? []));
+          ExclusiveStartKey: start, Limit: Math.min(1000,Math.max(seek ? 100 : 1,limit + 1 - rows.length)) }));
+        for(const row of result.Items ?? []) {
+          if (row.data!=null) rows.push(row);
+          else if (seek && !rows.length && row.deleted===true) consumed=row.sk;
+        }
         start = result.LastEvaluatedKey;
+        // A cold deployment may inherit years of tombstones. Persist progress
+        // while walking them so a bounded invocation can resume on its next poll.
+        if (start && consumed && !rows.length && ++checkpoints % 4===0) {
+          await advanceFloor(markerKey,marker?.producerGeneration,consumed);
+          consumed=undefined;
+        }
       } while (start && rows.length <= limit);
+      if (consumed) await advanceFloor(markerKey,marker?.producerGeneration,consumed);
       return page(rows, limit);
     },
     async transact(changes) {
-      const batch = writes(changes, guards.length).map(change => dynamoWrite(tableName, change));
-      try {
-        await ddb.send(new TransactWriteCommand({ TransactItems: [...batch, ...guards] }));
-        return true;
-      } catch (error) {
-        if (error.name === 'TransactionConflictException') return false;
-        if (error.name !== 'TransactionCanceledException') throw error;
-        const reasons = error.CancellationReasons ?? [];
-        if (reasons.slice(batch.length).some(r => r.Code === 'ConditionalCheckFailed')) {
-          throw Object.assign(new Error('The foundation write is no longer authorized.'), { status: 403, code: 'FOUNDATION_GUARD_DENIED' });
-        }
-        if (reasons.some(r => ['ConditionalCheckFailed', 'TransactionConflict'].includes(r.Code)) &&
-            reasons.every(r => ['None', 'ConditionalCheckFailed', 'TransactionConflict'].includes(r.Code))) return false;
-        throw error;
-      }
+      const rows=writes(changes,guards.length);
+      return commit(rows.map(change => dynamoWrite(tableName, change)),rows);
     },
     close() { raw?.destroy(); },
   };

@@ -370,19 +370,30 @@ test('ordinary peer pings have the resident workspace and do not bypass network 
   assert.equal(beats,1);
 });
 
-test('one decision per pulse can still take action and retain a receipt for the next initiative',async t=>{
-  const {pulse,exec}=fixture(t);
+test('one step allows one action and a terminal decision with the actual result and reply route',async t=>{
+  const {pulse,exec,send}=fixture(t);
   await exec('owner','settings.update',{requestId:'one-step',settings:{maxSteps:1,pulseSeconds:5}});
-  let time=Date.now(),wakeAt;
+  const conversation=await send('Browse the guide. What color is the banner?');
+  let reads=0,turnId;
   await pulse('ceo',ctx=>{
-    assert.equal(ctx.remainingDecisions,1);return choice('knowledge.save',{text:'Keep evidence with the release.'});
-  },{now:()=>time,onWakeAt:value=>{wakeAt=value;}});
-  time+=5000;assert.equal(wakeAt,time);
-  await pulse('ceo',ctx=>{
-    assert.match(ctx.recentDecisions[0].evidence[0],/knowledge.save/);
-    assert.equal(ctx.memories[0].text,'Keep evidence with the release.');
-    return choice('pass');
-  },{now:()=>time});
+    if (!ctx.steps.length) {
+      turnId=ctx.turnId;
+      assert.equal(ctx.remainingDecisions,2);
+      assert.equal(ctx.nativeWorkspace,true);
+      return choice('browse',{url:'https://example.org/guide'});
+    }
+    assert.equal(ctx.remainingDecisions,1);
+    assert.equal(ctx.turnId,turnId);
+    assert.equal(ctx.nativeWorkspace,undefined);
+    assert.equal(ctx.conversation.id,conversation.id);
+    assert.equal(ctx.message.text,'Browse the guide. What color is the banner?');
+    assert.equal(ctx.steps[0].result.text,'Marigold');
+    assert.ok(!ctx.allowed.includes('browse'));
+    return choice('reply',{text:ctx.steps[0].result.text});
+  },{nativeWorkspace:true,browse:async url=>{reads++;return {url,text:'Marigold'};}});
+  assert.equal(reads,1);
+  const {messages}=await exec('owner','messages.list',{conversationId:conversation.id});
+  assert.deepEqual(messages.map(m=>m.text),['Browse the guide. What color is the banner?','Marigold']);
 });
 
 test('untrusted incoming mail cannot invoke tools or inspect the employee state',async t=>{
@@ -635,4 +646,29 @@ test('CEO requests founder direction; explicit replies wake the CEO and unthread
   assert.equal((await exec('owner','messages.post',oldPost)).message.id,posted.message.id);
   assert.deepEqual(posted.message.responders,[]);
   assert.equal(await pulse('ceo',()=>assert.fail('Replaying historical posts must not add recipients.')),'idle');
+});
+
+test('replaying a staged dismissal cannot expand the team after a later hire',async t=>{
+  const {pulse,exec,staff}=fixture(t);
+  const report=(id,managerId)=>staff.set(id,{id,managerId,handle:id,role:'Editor',desiredState:'active'});
+  report('lead','ceo');
+  report('report','lead');
+  await assert.rejects(pulse('ceo',()=>choice('employee.fire',{agentId:'lead'}),{execute:async(op,input)=>{
+    if(op==='employee.fire') throw Error('Worker interrupted');
+    return exec('ceo',op,input);
+  }}),/Worker interrupted/);
+  report('new','lead');
+  let attempted;
+  assert.equal(await pulse('ceo',ctx=>{
+    assert.match(ctx.steps[0].result.error,/refreshed directory/);
+    assert.ok(ctx.directory.some(p=>p.id==='new'));
+    return choice('pass');
+  },{workerId:'replacement',now:()=>Date.now()+10_000,execute:async(op,input)=>{
+    if (op==='employee.fire') {
+      attempted=input.expectedEmployeeIds;
+      throw Object.assign(Error('Team changed'),{status:409});
+    }
+    return exec('ceo',op,input);
+  }}),'worked');
+  assert.deepEqual(attempted,['lead','report']);
 });

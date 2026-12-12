@@ -198,7 +198,11 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
   async function setEmployeeState({ callerId, agentId, desiredState, requestId, binding, companyGate, companyVersion, governancePermit, expectedEmployeeIds }) {
     if (!['active','paused','fired'].includes(desiredState)) throw problem(400, 'Invalid desired employee state.');
     if (callerId !== 'owner' && binding?.agentId !== callerId) throw forbidden();
-    if (desiredState === 'fired') await finishRetirement();
+    const chiefId = desiredState === 'fired' ? await ceoId() : undefined;
+    if (desiredState === 'fired') {
+      if (agentId === chiefId) throw problem(409, 'Use workforce retirement to replace the chief executive.');
+      await finishRetirement();
+    }
     const receipt = receiptFor('state', callerId, requestId);
     const signature = digest(JSON.stringify([agentId, desiredState]));
     return optimistic(async () => {
@@ -219,8 +223,9 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
         const count = await get(roster);
         if (count?.pendingFire) { await finishRetirement(); return; }
         const affected = retirementTeam(await query('DIRECTORY','AGENT#'),agentId,expectedEmployeeIds);
+        if (affected.includes(chiefId)) throw problem(409, 'Use workforce retirement to replace the chief executive.');
         if (callerId !== 'owner' || governancePermit) actions.push(...dynamoRecordWrites(tableName,
-          employmentWrites(governancePermit,callerId,'employee.fire',agentId,{affected},await ceoId())));
+          employmentWrites(governancePermit,callerId,'employee.fire',agentId,{affected},chiefId)));
         actions.push(insert({...receipt,signature,employeeId:agentId,affected}));
         const limit = 100 - actions.length - 1;
         const batch = affected.slice(0,limit), remaining = affected.slice(limit), at = iso(now());
@@ -254,9 +259,9 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
 
   async function bindEmployeeTask({ agentId, generation, taskArn }) {
     if (!Number.isSafeInteger(generation) || generation < 1 || !taskArn) throw problem(400, 'Invalid task binding.');
-    return write([update(profile(agentId), { UpdateExpression: 'SET taskArn=:t, taskGeneration=:g REMOVE runtimeStatus',
+    return write([update(profile(agentId), { UpdateExpression: 'SET taskArn=:t, taskGeneration=:g, taskBoundAt=if_not_exists(taskBoundAt,:now) REMOVE runtimeStatus',
       ConditionExpression: 'desiredState=:a AND generation=:g AND (attribute_not_exists(taskArn) OR (taskArn=:t AND taskGeneration=:g))',
-      ExpressionAttributeValues: { ':t': taskArn, ':g': generation, ':a': 'active' } })]);
+      ExpressionAttributeValues: { ':t': taskArn, ':g': generation, ':a': 'active', ':now':now() } })]);
   }
   async function recordPlacementStatus(agentId, generation, status) {
     return write([update(profile(agentId), { UpdateExpression: 'SET runtimeStatus=:status',
@@ -264,7 +269,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
       ExpressionAttributeValues: { ':active': 'active', ':g': generation, ':status': status } })]);
   }
   async function clearEmployeeTask({ agentId, generation, taskArn }) {
-    return write([update(profile(agentId), { UpdateExpression: 'REMOVE taskArn, taskGeneration',
+    return write([update(profile(agentId), { UpdateExpression: 'REMOVE taskArn, taskGeneration, taskBoundAt',
       ConditionExpression: 'taskGeneration=:g AND taskArn=:t', ExpressionAttributeValues: { ':g': generation, ':t': taskArn } })]);
   }
 
@@ -356,7 +361,24 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
     },
     async recordPulse(binding, { nextPulseAt, summary='' }, companyVersion) {
       if (!validTime(nextPulseAt) || typeof summary !== 'string' || summary.length > 2000) throw problem(400, 'Invalid pulse.');
-      return write([...gateChecks(companyVersion === undefined ? undefined : true,companyVersion), bindingCheck(binding), put({ pk:pkFor(binding.agentId), sk:'PULSE', generation:binding.generation, at:now(), nextPulseAt, summary })]);
+      const gates = gateChecks(companyVersion === undefined ? undefined : true,companyVersion);
+      const guard = bindingCheck(binding);
+      return optimistic(async () => {
+        if (await write([...gates, guard, put({ pk:pkFor(binding.agentId), sk:'PULSE',
+          generation:binding.generation, taskArn:binding.taskArn, at:now(), nextPulseAt, summary })])) return true;
+        // Conflicts and conditional cancellations share a result. Only an
+        // authoritative loss of employment, task or company may stop a resident.
+        const [person,gate] = await Promise.all([employee(binding.agentId),
+          gates.length ? get({pk:'COMPANY#GATE',sk:'STATE'}) : undefined]);
+        if (!sameBinding(person,binding)) return false;
+        if (gates.length) {
+          if (!gate?.running || (companyVersion === undefined && gate.epoch !== Number(process.env.PEROTTINO_COMPANY_EPOCH))) return false;
+          // A live gate can advance versions without changing the employee's
+          // binding. Ask the broker to authenticate the next request afresh.
+          if (companyVersion !== undefined && gate.version !== companyVersion)
+            throw problem(503,'Company state changed. Retry heartbeat.');
+        }
+      });
     },
     async getPulse(id) { const row = await get({ pk:pkFor(id), sk:'PULSE' }); if (!row) return null; const {pk,sk,...pulse}=row; return pulse; }
   };

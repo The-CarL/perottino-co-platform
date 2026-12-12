@@ -228,3 +228,24 @@ test('an employee’s own pulse can discover correspondence and read the complet
   assert.equal(result,'worked');
   assert.equal(reconstructed,body);
 });
+
+test('sender receipts and owner inspection expose failed processing without allowing nonmembers to see the lease',async t=>{
+  const {execute,records}=fixture(t);
+  const {conversation:{id:conversationId}}=await execute('kai','conversations.dm',{peerId:'noor'});
+  const {message:{id:messageId}}=await execute('kai','messages.post',{conversationId,text:'Please review',requestId:'review'});
+  const source={conversationId,messageId};
+  const {delivery}=await execute('noor','deliveries.claim',{workerId:'private-worker'});
+  await execute('noor','deliveries.release',{...delivery,terminal:true});
+  const expected=[{recipientId:'noor',status:'failed',attempts:1}];
+  const {receipts}=await execute('kai','messages.receipts',source);
+  assert.deepEqual(receipts[0].deliveries,expected);
+  const owner=await execute('owner','messages.status',source);
+  assert.deepEqual(owner.deliveries,expected);
+  assert.equal((await records.list('company-events')).items.filter(row=>row.kind==='admin.messages.read').length,1);
+  await assert.rejects(execute('lea','messages.status',source),{status:404});
+  const feed=await execute('owner','admin.communications',{channel:'chat'});
+  assert.deepEqual(feed.messages[0].deliveries,expected);
+  assert.doesNotMatch(JSON.stringify(feed),/private-worker|token|expiresAt/);
+  const colleague=await execute('lea','communications.read',{channel:'chat',threadId:conversationId,messageId});
+  assert.equal(colleague.message.deliveries,undefined);
+});

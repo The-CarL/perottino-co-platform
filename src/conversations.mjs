@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { commitClaim } from './inbox-health.mjs';
 import { eventRows } from './company-events.mjs';
 import { inCompanyRun } from './company-run.mjs';
 import { traceCarrier } from './telemetry.mjs';
@@ -54,6 +55,63 @@ async function retry(action) {
     await new Promise(resolve => setTimeout(resolve, Math.random() * Math.min(16, 2 ** i)));
   }
   throw error(409, 'The conversation changed concurrently. Retry this operation.');
+}
+
+// Read before checking a responder's employment. A dismissal that finishes
+// scanning the queue before this post commits forces a fresh employment check.
+async function retirementGuard(records) {
+  const pk='chat-retirement',sk='epoch';
+  const row=await records.get(pk,sk);
+  return {pk,sk,expect:row?.version ?? null,checkOnly:true,value:null};
+}
+
+// Retirement changes live scheduling only. Keep the transcript and one durable
+// outcome per recipient. Co-located live responders keep their original order.
+export async function retireChatDeliveries(records, employeeIds, {after}={}) {
+  if (!after && employeeIds.length) await retry(async()=>{
+    const {pk,sk,expect}=await retirementGuard(records);
+    if (await records.transact([{pk,sk,expect,value:{}}])) return true;
+  });
+  const retired = new Set(employeeIds);
+  const buckets = [...new Set(employeeIds.map(queue))].sort();
+  let remaining = 40;
+  for (const pk of buckets) {
+    if (after && pk < after.pk) continue;
+    const start = pk === after?.pk ? after.sk : undefined;
+    const page = await records.list(pk,{prefix:'P#',after:start,limit:25});
+    const result = await retry(async () => {
+      let left = remaining, cursor = start;
+      const changes = [];
+      for (const initial of page.items) {
+        if (!initial.pendingFor.some(id=>retired.has(id))) {cursor=initial.sk;continue;}
+        const pending = await records.get(pk,initial.sk);
+        if (!pending) {cursor=initial.sk;continue;}
+        const ids = pending.pendingFor.filter(id=>retired.has(id));
+        const selected = ids.slice(0,left);
+        if (selected.length) {
+          const pendingFor = pending.pendingFor.filter(id=>!selected.includes(id));
+          changes.push(update(pending,pendingFor.length ? {...strip(pending),pendingFor} : null));
+          const rows = await Promise.all(selected.map(id=>records.get(inbox(id),deliveryKey(pending.messageId))));
+          for(const [i,row] of rows.entries()) {
+            if (row && !['working','queued'].includes(row.status)) continue;
+            const recipientId=selected[i];
+            const outcome = {recipientId,conversationId:pending.conversationId,messageId:pending.messageId,
+              attempts:row?.attempts ?? 0,status:'retired'};
+            changes.push(row ? update(row,outcome) : insert(inbox(recipientId),deliveryKey(pending.messageId),outcome));
+          }
+          left-=selected.length;
+        }
+        if (selected.length<ids.length) break;
+        cursor=initial.sk;
+      }
+      if (changes.length && !await records.transact(changes)) return;
+      return {left,cursor};
+    });
+    remaining=result.left;
+    if (page.next || !remaining)
+      return {next:{pk,...(result.cursor && {sk:result.cursor})}};
+  }
+  return {};
 }
 
 export function createConversations({ records, employee, getRun, now = Date.now }) {
@@ -132,7 +190,9 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       for (const row of page.items) {
         if (!row.members.includes(actor) || !current(row)) continue;
         if (conversations.length === limit) return { conversations, next: indexKey(conversations.at(-1).id) };
-        conversations.push(publicConversation(row));
+        conversations.push({...publicConversation(row), ...(actor===owner && row.lastMessageAt && {
+          lastMessageAt:row.lastMessageAt,lastSeq:row.lastSeq,lastSenderId:row.lastSenderId,
+        })});
       }
       if (!page.next) return { conversations };
       after = page.next;
@@ -168,13 +228,14 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       ? await listMessages(actor, { conversationId:id, limit:12, ...(beforeSeq === undefined ? { latest:true } : { beforeSeq }) }, false)
       : { messages:[await message(await conversation(actor,id),messageId)] };
     // A post receipt records when the broker persisted the message.
-    const receipts = page.messages.map(row => ({
+    const receipts = await Promise.all(page.messages.map(async row => ({
       messageId:row.id, senderId:row.senderId, postedAt:row.createdAt,
       ...(expected !== undefined && { textMatches:row.text === expected }),
-    }));
+      ...(row.senderId===actor && row.responders.length && {deliveries:await deliveryOutcomes(row)}),
+    })));
     return { conversationId:id, receipts, ...(page.previousBeforeSeq && { previousBeforeSeq:page.previousBeforeSeq }) };
   }
-  function buildMessage(conv, actor, id, text, responders, replyTo) {
+  async function buildMessage(conv, actor, id, text, responders, replyTo) {
     const seq = conv.lastSeq + 1;
     const at = Math.max(now(), conv.lastAt ?? 0);
     const msg = { id, conversationId: conv.id, senderId: actor, seq, text, responders,
@@ -192,6 +253,11 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       ...Array.from(recipients, ([pk, pendingFor]) => insert(pk, queued(msg), {
         conversationId: conv.id, messageId: id, pendingFor, ...(traceparent && { traceparent }),
       })), ...eventRows('message.posted', { actor, conversationId: conv.id, messageId: id }, 'post-' + id)];
+    // Owner inbox refresh can order by new activity, independently of DM ID.
+    if (conv.members.includes(owner)) {
+      const index = await records.get(bucket(owner),indexKey(conv.id));
+      if (index) changes.push(update(index,{...strip(index),lastMessageAt:msg.createdAt,lastSenderId:actor,lastSeq:seq}));
+    }
     return { msg, changes };
   }
   async function post(actor, input) {
@@ -216,9 +282,11 @@ export function createConversations({ records, employee, getRun, now = Date.now 
         }
         return { message: prior };
       }
+      const guard = responders.length && await retirementGuard(records);
       await Promise.all(responders.map(available));
       if (replyTo) await message(conv, replyTo);
-      const { msg, changes } = buildMessage(conv, actor, id, text, responders, replyTo);
+      const { msg, changes } = await buildMessage(conv, actor, id, text, responders, replyTo);
+      if (guard) changes.push(guard);
       if (await records.transact(changes)) return { message: msg };
     });
   }
@@ -273,7 +341,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
         attempts, token, workerId, expiresAt, status: 'working', ...(durable && {durable:true}) };
       const history = msg.seq === 1 ? [] : (await records.list(stream(conv.id), { prefix: 'S#',
         after: sequence(Math.max(0, msg.seq - 17)), limit: Math.min(16, msg.seq - 1) })).items.map(strip);
-      if (await records.transact([row ? update(row, next) : insert(pk, key, next)])) return { delivery: { id: msg.id, messageId: msg.id,
+      if (await commitClaim(records,[row ? update(row, next) : insert(pk, key, next)])) return { delivery: { id: msg.id, messageId: msg.id,
         conversationId: conv.id, token, attempts, expiresAt, ...(schedule.traceparent && { traceparent: schedule.traceparent }),
         ...(row?.plan !== undefined && { plan: row.plan }) },
         message: msg, conversation: publicConversation(conv), history };
@@ -303,10 +371,12 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       } else if (operation === 'ack') {
         // Deliver a personal reply back to the colleague who actually sent the
         // message. An informational message can be consumed without replying.
-        const sender = checkpoint.length && reply && msg.senderId !== owner ? await employee(msg.senderId) : null;
+        const guard = checkpoint.length && reply && msg.senderId !== owner && await retirementGuard(records);
+        const sender = guard ? await employee(msg.senderId) : null;
         const responders = sender && sender.desiredState !== 'fired' ? [sender.id] : [];
-        const delivery = reply ? buildMessage(conv, actor, 'm-' + hash('auto-reply', msg.id, actor).slice(0, 40),
+        const delivery = reply ? await buildMessage(conv, actor, 'm-' + hash('auto-reply', msg.id, actor).slice(0, 40),
           reply, responders, msg.id) : { changes: [] };
+        if (responders.length) delivery.changes.push(guard);
         const changes = [...endRows(schedule, row, 'done', { receipt: hash(token, reply ?? null), ...(delivery.msg && { replyId: delivery.msg.id }) }),
           ...delivery.changes, ...eventRows('delivery.completed', { actor, conversationId: conv.id, messageId: msg.id, status: 'done' },
             'delivered-' + msg.id + '-' + actor), ...checkpoint];
@@ -320,14 +390,23 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       }
     });
   }
+  async function deliveryOutcomes(msg, includeReference=false) {
+    const deliveries = [];
+    for(let i=0;i<msg.responders.length;i+=8) {
+      deliveries.push(...await Promise.all(msg.responders.slice(i,i+8).map(async recipientId=>{
+        const row = await records.get(inbox(recipientId), deliveryKey(msg.id));
+        return {recipientId,status:row?.status ?? 'queued',attempts:row?.attempts ?? 0,
+          ...(includeReference && row?.status==='deferred' && {turnId:row.turnId,reasonCode:row.reasonCode})};
+      })));
+    }
+    return deliveries;
+  }
   async function status(actor, input) {
-    const conv = await conversation(actor, input.conversationId), msg = await message(conv, input.messageId);
-    const deliveries = await Promise.all(msg.responders.map(async recipientId => {
-      const row = await records.get(inbox(recipientId), deliveryKey(msg.id));
-      return { recipientId, status: row?.status ?? 'queued', attempts: row?.attempts ?? 0,
-        ...(row?.status === 'deferred' && {turnId:row.turnId,reasonCode:row.reasonCode}) };
-    }));
-    return { deliveries };
+    const conv = await conversation(actor, input.conversationId, actor===owner);
+    if (actor===owner && !conv.members.includes(owner))
+      await auditRead(actor,'admin.messages.read',{conversationId:conv.id});
+    const msg = await message(conv, input.messageId);
+    return {deliveries:await deliveryOutcomes(msg,true)};
   }
   async function execute(actor, op, input = {}) {
     await actorAllowed(actor);
@@ -352,13 +431,14 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       default: throw error(404, 'Unknown conversation operation.');
     }
   }
-  async function inspectMessage(event,run,lookup) {
+  async function inspectMessage(event,run,lookup,admin=false) {
     const thread = await lookup(event.conversationId,()=>conversation(owner,event.conversationId,true));
     if (!inCompanyRun(run,thread.createdAt,thread.runId)) return null;
     const msg = await message(thread,event.messageId);
     if (!inCompanyRun(run,msg.createdAt)) return null;
     return {channel:'chat',id:msg.id,at:event.at ?? msg.createdAt,text:msg.text,senderId:msg.senderId,
-      members:thread.members,conversationId:thread.id,conversationType:thread.type,title:thread.title};
+      members:thread.members,conversationId:thread.id,conversationType:thread.type,title:thread.title,
+      ...(admin && msg.responders.length && {deliveries:await deliveryOutcomes(msg)})};
   }
   return {execute,inspectMessage,
     claimForPulse:(actor,input,source) => claim(actor,input,{durable:true,source}),

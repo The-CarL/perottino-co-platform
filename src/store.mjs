@@ -209,6 +209,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
               operation !== 'fire' || current?.managerId !== callerId) return { ok: false, status: 403 };
         }
         if (!current) return { ok: false, status: 404 };
+        if (operation==='fire' && agentId===ceoId()) return {ok:false,status:409};
         const receipt = db.prepare('SELECT operation FROM employment_action WHERE agent_id=? AND request_id=?').get(agentId, requestId);
         if (receipt) return receipt.operation === operation ? { ok: true, employee: current } : { ok: false, status: 409 };
         const next = { pause: 'paused', resume: 'active', fire: 'fired' }[operation];

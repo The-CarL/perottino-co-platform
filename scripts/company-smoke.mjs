@@ -332,7 +332,7 @@ export async function runCompanySmoke() {
     const employeeState = (operation) => storedEmployees.setEmployeeState({ operation, agentId: engineer.id, requestId: crypto.randomUUID() });
     try {
       assert.ok(employeeState('resume').ok);
-      await prepareProjectHandoff({
+      const handoff = await prepareProjectHandoff({
         records: workRecords,
         store: storedEmployees,
         dataDir,
@@ -346,7 +346,7 @@ export async function runCompanySmoke() {
         focus: goal, goals: ['Verify the published release'], tasks: [title],
         nextWakeAt: Date.now() + 60 * 60 * 1000,
         decision: 'Inspect the published release record', reason: 'The reviewer needs a reproducible handoff.',
-        evidence: [releaseUrl, 's3://evidence-records/release%20report.txt', 'javascript:alert(1)'],
+        evidence: [releaseUrl, 's3://evidence-records/release%20report.txt', 'javascript:alert(1)', handoff.sha],
       });
       assert.ok(employeeState('pause').ok);
     } finally {

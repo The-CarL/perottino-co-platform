@@ -1,3 +1,4 @@
+import { repairRetirements } from './retirement.mjs';
 import { join } from 'node:path';
 import { makeSqliteRecords } from './foundation-records.mjs';
 import { createCompanyService } from './company-service.mjs';
@@ -90,7 +91,14 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
       pump();
     });
   }
-  const timer = setInterval(()=>wake(true), 5000);
+  let repairing;
+  function recover() {
+    if (!repairing && !stopping) repairing=repairRetirements(records,store)
+      .catch(()=>console.error('Local retirement cleanup needs a retry.'))
+      .finally(()=>{repairing=undefined;});
+  }
+  const timer = setInterval(()=>{wake(true);recover();}, 5000);
+  recover();
   timer.unref();
   wake();
   return { company, wake, suspend, close: records.close, async stop() {
@@ -101,5 +109,6 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
     const jobs = [...active.values()];
     for (const job of jobs) job.controller.abort();
     await Promise.allSettled(jobs.map(job => job.done));
+    await repairing;
   } };
 }

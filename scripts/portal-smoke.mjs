@@ -239,6 +239,7 @@ export async function prepareProjectHandoff({ records, store, dataDir, project, 
     requestId: randomUUID(),
   });
   assert.equal(handoff.pr.local, true);
+  return handoff;
 }
 
 export async function checkHandoffAndPromotion({ page, nav, project, employeeId }) {

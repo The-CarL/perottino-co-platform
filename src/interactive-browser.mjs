@@ -140,12 +140,38 @@ export function agentCoreInteractiveBrowser({region=process.env.AWS_REGION||'us-
       } finally {if(browser)await browser.close();}
     });
   }
-  return {validate:(url,origins)=>validatePublicPage(url,{origins}),action:act,
+  async function allocate(s) {
+    // The AgentCore client token and all start parameters remain identical on
+    // recovery. Never replay the optional page navigation while cleaning up.
+    const signal=AbortSignal.timeout(10_000);
+    const sessionId=await service(api=>api.start(signal,{clientToken:s.id,timeoutSeconds:browserSessionSeconds.interactive,
+      guardNetwork:true,profileId:s.profileId}));
+    if(!sessionId)throw new Error('AgentCore browser failed to start.');
+    return sessionId;
+  }
+  async function discardStart(s) {
+    const sessionId=s.providerId ?? await allocate(s);
+    try {await service(api=>api.stop(sessionId));}
+    catch(error) {if(error.name!=='ResourceNotFoundException')throw error;}
+  }
+  return {validate:(url,origins)=>validatePublicPage(url,{origins}),action:act,discardStart,
     async start(s) {
-      const signal=AbortSignal.timeout(10_000);
-      const sessionId=await service(api=>api.start(signal,{clientToken:s.id,timeoutSeconds:browserSessionSeconds.interactive,guardNetwork:true,profileId:s.profileId}));
-      if(!sessionId)throw new Error('AgentCore browser failed to start.');
-      if(s.url)await act(sessionId,'browser.navigate',{url:s.url},s.origins);
+      let sessionId;
+      try {sessionId=await allocate(s);}
+      catch(error) {
+        const rejected=(error.$metadata?.attempts??1)===1 &&
+          [400,401,403,404,422,429].includes(error.$metadata?.httpStatusCode);
+        throw Object.assign(new Error('AgentCore browser failed to start.'),{startRejected:rejected});
+      }
+      if(s.url) {
+        try {await act(sessionId,'browser.navigate',{url:s.url},s.origins);}
+        catch {
+          const failure=new Error('AgentCore could not open the initial page.');
+          try {await discardStart({providerId:sessionId});failure.startStopped=true;}
+          catch {failure.pendingStop=sessionId;}
+          throw failure;
+        }
+      }
       return sessionId;
     },
     save:(id,p,token)=>service(api=>api.save(id,p,token)),stop:id=>service(api=>api.stop(id))};
@@ -178,10 +204,13 @@ export function localInteractiveBrowser({dataDir,fixtureOrigin}={}) {
       }catch(e){if(sessions.has(s.id))await stop(s.id);else{await browser?.close();await rm(temp,{recursive:true,force:true});}throw e;}
     })();
     starts.set(s.id,operation);
-    try{return await operation;}finally{starts.delete(s.id);}
+    try{return await operation;}
+    catch(error){throw Object.assign(error,{startStopped:true});}
+    finally{starts.delete(s.id);}
   }
   const session=id=>{const s=sessions.get(id);if(!s)throw Object.assign(new Error('Local browser process ended. Stop the session and start again.'),{status:409});return s;};
   return {validate:(url,origins)=>validatePublicPage(url,{origins,fixtureOrigin}),start,stop,
+    discardStart:async s=>{await starts.get(s.id)?.catch(()=>{});await stop(s.id);},
     action:async(id,op,input,origins)=>operate(session(id).context,op,input,{origins,fixtureOrigin}),
     async save(id,profile){const dir=join(dataDir,'browser-profiles');await mkdir(dir,{recursive:true,mode:0o700});
       const temporary=join(dir,randomUUID()+'.tmp');

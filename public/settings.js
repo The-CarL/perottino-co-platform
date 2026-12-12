@@ -418,7 +418,8 @@ async function promotionForm(employeeId) {
     api('agenda.history', { employeeId, limit: 24 }),
     collect('task.list', 'tasks', { assigneeId: employeeId, status: 'done' }),
   ]);
-  if (!journal.next && !journal.entries.some((entry) => entry.evidence?.length) && !recordedTasks.length) {
+  const eligible = (item) => item.evidence?.length && !item.deferral && !item.requestedDirection;
+  if (!journal.next && !journal.entries.some(eligible) && !recordedTasks.length) {
     showDialog(
       'Propose promotion',
       sectionNote(nameOf(employeeId)),
@@ -437,7 +438,7 @@ async function promotionForm(employeeId) {
     }
   });
   function append(page) {
-    for (const entry of page.entries.filter((item) => item.evidence?.length))
+    for (const entry of page.entries.filter(eligible))
       decisions.append(el('label', {}, el('input', { type: 'checkbox', name: 'revisions', value: entry.revision }), entry.decision));
     after = page.next;
     earlier.hidden = !after;
@@ -448,6 +449,7 @@ async function promotionForm(employeeId) {
     'Propose promotion',
     [
       sectionNote(nameOf(employeeId)),
+      sectionNote('Choose a completed journal entry with a shared file the employee wrote or a recorded commit in this project.'),
       decisions, earlier,
       recordedTasks.length ? checks('Previously reviewed tasks', 'taskIds',
         recordedTasks.map((task) => [task.id, task.title])) : null,
@@ -488,6 +490,7 @@ function proposalDialog(p) {
       ['Approved by', p.approvedBy && nameOf(p.approvedBy)],
     ]),
     el('h3', {}, 'Completed work'),
+    ...(p.artifacts || []).map((item) => sectionNote(item.ref + (item.fileVersion ? ' · version ' + item.fileVersion : ''))),
     el(
       'div',
       { class: 'actions' },

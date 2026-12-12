@@ -227,23 +227,25 @@ test('large retirement finishes after interruption at the DynamoDB transaction b
       [tableName]:team.slice(i,i+25).map(Item=>({PutRequest:{Item}})),
     }}));
     await client.send(new UpdateCommand({TableName:tableName,Key:key,UpdateExpression:'SET headcount=:n',ExpressionAttributeValues:{':n':100}}));
-    const fire={callerId:'owner',agentId:'ceo',desiredState:'fired',requestId:'whole-tree',
-      expectedEmployeeIds:['ceo',...team.map(p=>p.id)]};
+    const fire={callerId:'owner',agentId:team[0].id,desiredState:'fired',requestId:'whole-tree',
+      expectedEmployeeIds:team.map(p=>p.id)};
+    await assert.rejects(store.setEmployeeState({...fire,agentId:'ceo',expectedEmployeeIds:undefined}),{status:409,message:/workforce retirement/});
     interrupt=true;
     await assert.rejects(store.setEmployeeState(fire),/process interrupted/);
     const partial=await count();
-    assert.ok(partial.pendingFire.ids.includes('ceo'));
+    assert.ok(partial.pendingFire.ids.includes(team[0].id));
     const surviving=(await store.listEmployees()).filter(p=>p.desiredState!=='fired');
     assert.equal(surviving.length,partial.headcount);
     for (const person of surviving) if(person.managerId) assert.ok(surviving.some(parent=>parent.id===person.managerId));
     const replacement=createCloudStore({tableName,client});
     await replacement.finishRetirement();
     assert.equal((await store.setEmployeeState(fire)).desiredState,'fired');
-    assert.equal((await count()).headcount,0);
+    assert.equal((await count()).headcount,1);
     assert.equal((await count()).pendingFire,undefined);
     const records=await store.listEmployees();
     assert.equal(records.length,100);
-    assert.ok(records.every(p=>p.desiredState==='fired' && p.generation===2));
+    assert.ok(records.filter(p=>p.id!=='ceo').every(p=>p.desiredState==='fired' && p.generation===2));
+    assert.equal((await store.employee('ceo')).desiredState,'active');
     assert.equal(Math.max(...sizes),100);
   });
 });
@@ -252,18 +254,53 @@ test('an overlapping hire invalidates the confirmed team and never leaves a new 
   await withTable(async({tableName,client})=>{
     const store=createCloudStore({tableName,client});
     await store.ensureCEO();
+    const manager=await store.hireEmployee({callerId:'owner',requestId:'lead',name:'Lead',handle:'lead',role:'CEO'});
+    const {UpdateCommand}=await import('@aws-sdk/lib-dynamodb');
     let newcomer;
     const racing=createCloudStore({tableName,client:{send:async command=>{
       if(!newcomer && command.input.TransactItems?.some(a=>a.Update?.UpdateExpression.includes('retiredWith'))) {
         newcomer=await store.hireEmployee({callerId:'owner',requestId:'new',name:'New',handle:'new',role:'Designer'});
+        // The hire increments rosterVersion. Place the fixture inside the
+        // targeted branch before the racing retirement tries to commit.
+        await client.send(new UpdateCommand({TableName:tableName,Key:{pk:'DIRECTORY',sk:'AGENT#'+newcomer.id},
+          UpdateExpression:'SET managerId=:m',ExpressionAttributeValues:{':m':manager.id}}));
       }
       return client.send(command);
     }}});
-    const fire={callerId:'owner',agentId:'ceo',desiredState:'fired',requestId:'test',expectedEmployeeIds:['ceo']};
+    const fire={callerId:'owner',agentId:manager.id,desiredState:'fired',requestId:'test',expectedEmployeeIds:[manager.id]};
     await assert.rejects(racing.setEmployeeState(fire),{status:409,message:/Team changed/});
     assert.ok((await store.listEmployees()).every(p=>p.desiredState==='active'));
-    await store.setEmployeeState({...fire,expectedEmployeeIds:['ceo',newcomer.id]});
+    await store.setEmployeeState({...fire,expectedEmployeeIds:[manager.id,newcomer.id]});
     assert.equal((await store.employee(newcomer.id)).desiredState,'fired');
-    await assert.rejects(store.hireEmployee({callerId:'owner',requestId:'after',name:'Later',handle:'later',role:'Editor'}),{status:403});
+    assert.equal((await store.employee(manager.id)).desiredState,'fired');
+    assert.equal((await store.hireEmployee({callerId:'owner',requestId:'after',name:'Later',handle:'later',role:'Editor'})).managerId,'ceo');
   });
+});
+
+test('transient heartbeat conflicts retry, verified revocations stop and persistent contention surfaces',async()=>{
+  const binding={agentId:'employee',generation:3,taskArn:'task/3'};
+  const person={id:binding.agentId,generation:3,taskGeneration:3,taskArn:binding.taskArn,desiredState:'active'};
+  const gate={running:true,version:7};
+  let writes=0,conflicts=1;
+  const client={send:async command=>{
+    if(command.input.Key) return {Item:command.input.Key.pk==='DIRECTORY'? person : gate};
+    writes++;
+    if(conflicts-->0)throw Object.assign(Error('conflict'),{name:'TransactionConflictException'});
+    const row=command.input.TransactItems.at(-1).Put.Item;
+    assert.equal(row.generation,3);
+    assert.equal(row.taskArn,binding.taskArn);
+  }};
+  const store=createCloudStore({tableName:'test',client,resident:true});
+  const send=()=>store.recordPulse(binding,{nextPulseAt:Date.now()+1000,summary:'idle'},7);
+  assert.equal(await send(),true);
+  assert.equal(writes,2);
+  conflicts=20;
+  await assert.rejects(send(),/changed repeatedly/);
+  assert.equal(writes,12);
+  gate.version=8;
+  await assert.rejects(send(),{status:503});
+  gate.running=false;
+  assert.equal(await send(),false);
+  gate.running=true;gate.version=7;person.taskArn='task/new';
+  assert.equal(await send(),false);
 });

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { getAgendaEntry } from './company-agenda.mjs';
-import { eventRows } from './company-events.mjs';
+import { eventRows, activeEmployeeTurn } from './company-events.mjs';
 import { createWork } from './company-work.mjs';
 import { maxCompanyEmployees } from './headcount.mjs';
 
@@ -35,7 +35,7 @@ function clean(row) {
 function authorityView(row) {
   if (!row) return null;
   const fields = ['id','employeeId','active','projectId','roles','maxDirectReports','proposalId','proposedBy',
-    'evidenceTaskIds','evidenceAgendaRevisions','firstHireCase','status','createdAt','approvedBy','approvedAt','revision','allowCeoPromotions'];
+    'evidenceTaskIds','evidenceAgendaRevisions','artifacts','firstHireCase','status','createdAt','approvedBy','approvedAt','revision','allowCeoPromotions'];
   return Object.fromEntries(fields.filter(key=>Object.hasOwn(row,key)).map(key=>[key,row[key]]));
 }
 function policyFor(row) { return {...defaultPolicy,...authorityView(row)}; }
@@ -74,6 +74,15 @@ export function employmentWrites(permit,actor,op,employeeId,hire,chiefId = 'ceo'
   if (data.chiefId !== chiefId) throw governanceChanged();
   if (op === 'employee.hire' && (hire?.requestId !== data.requestId || hire?.role?.trim().toLowerCase() !== data.role)) deny();
   return data.changes(employeeId,hire?.affected);
+}
+export const retirementKey=(actor,requestId)=>digest([actor,requestId]);
+
+// This intent commits in the same transaction as the immutable team and
+// governance receipt. Keep only IDs and the original timestamp for replay.
+function retirementIntent(actor,requestId,root,affected) {
+  const turnId=activeEmployeeTurn()?.turnId;
+  return {pk:'governance:retirements',sk:retirementKey(actor,requestId),expect:null,
+    value:{actor,requestId,root,affected,at:Date.now(),...(turnId && {turnId})}};
 }
 export function governanceChanged() {
   return error(409,'Concurrent governance change; retry with the original request ID.','GOVERNANCE_CHANGED');
@@ -131,6 +140,38 @@ export function createGovernance({records,store}) {
     const [row,chiefId] = await Promise.all([get(grantKey(employeeId)),ceoId()]);
     return grantFor(employeeId,row,defaultPolicy,chiefId)?.active === true;
   }
+  // A directory snapshot is informative only. Employment commands still
+  // condition their writes on current grants, policy and roster versions.
+  async function hiringDirectory() {
+    const chief=await ceoId();
+    const grants=new Map();
+    let after;
+    do {
+      const page=await records.list('governance:grants',{limit:100,after});
+      for(const grant of page.items) grants.set(grant.sk,grant);
+      after=page.next;
+    } while(after);
+    return id=>grantFor(id,grants.get(id),defaultPolicy,chief)?.active===true;
+  }
+  async function verifiedWork(subject,projectId,revision,pinned) {
+    const entry=await getAgendaEntry(records,subject,revision);
+    requireThat(entry?.evidence?.length && !entry.deferral && !entry.requestedDirection,409,
+      'Reference a completed outcome in the employee’s journal.');
+    for(const ref of entry.evidence) {
+      if (pinned && ref!==pinned.ref) continue;
+      if (/^[a-f0-9]{40}$/.test(ref)) {
+        const result=await records.get('projects:snapshots:'+projectId,ref);
+        if (result?.handoff?.agentId===subject && result.handoff.sha===ref && result.handoff.createdAt<=entry.at) return {revision,ref};
+      }
+      if (Buffer.byteLength(ref)>900 || ref.includes('\0')) continue;
+      const file=pinned?.fileVersion
+        ? await records.get('file-history#'+ref,String(pinned.fileVersion).padStart(12,'0'))
+        : await records.get('file-index',ref);
+      if (file?.authorId===subject && file.path===ref && file.size>0 && file.revision && file.updatedAt<=entry.at)
+        return {revision,ref,fileVersion:file.revision};
+    }
+    throw error(409,'Include a nonempty shared file path authored by the employee or a recorded project commit SHA in the evidence.');
+  }
   async function execute(actor,op,input = {}) {
     if (actor !== 'owner') requireThat((await person(actor)).desiredState === 'active',403,'Employee is inactive.');
     if (op === 'policy.get') return {policy:policyFor(await get(policyKey))};
@@ -146,8 +187,17 @@ export function createGovernance({records,store}) {
       const limit = integer(input.limit ?? 40,1,100);
       const page = await records.list('governance:proposals',{limit,...(input.after && {after:id(input.after)})});
       const proposals = [];
-      for (const row of page.items) if (actor === 'owner' || actor === chiefId || row.employeeId === actor || row.proposedBy === actor ||
-        (await store.employee(row.employeeId))?.managerId === actor) proposals.push(authorityView(row));
+      const grants=new Map();
+      for (const row of page.items) {
+        if (actor!=='owner' && actor!==chiefId && row.employeeId!==actor && row.proposedBy!==actor &&
+            (await store.employee(row.employeeId))?.managerId!==actor) continue;
+        const proposal=authorityView(row);
+        if (row.status==='pending') {
+          if (!grants.has(row.employeeId)) grants.set(row.employeeId,await get(grantKey(row.employeeId)));
+          if ((row.grantVersion ?? null)!==(grants.get(row.employeeId)?.version ?? null)) proposal.status='expired';
+        }
+        proposals.push(proposal);
+      }
       return {proposals,...(page.next && {next:page.next})};
     }
     if (!['policy.set','promotion.propose','promotion.approve','grant.restore','grant.revoke'].includes(op))
@@ -182,10 +232,8 @@ export function createGovernance({records,store}) {
         requireThat(Array.isArray(evidence) && Array.isArray(revisions) && evidence.length+revisions.length>=1 &&
           evidence.length+revisions.length<=12,400,'Reference completed work in the candidate’s agenda or reviewed tasks.');
         const evidenceAgendaRevisions=[...new Set(revisions.map(revision=>integer(revision,1,Number.MAX_SAFE_INTEGER)))];
-        for (const revision of evidenceAgendaRevisions) {
-          const entry=await getAgendaEntry(records,subject,revision);
-          requireThat(entry?.evidence?.length,409,'Candidate agenda entry must document work with evidence.');
-        }
+        const artifacts=await Promise.all(evidenceAgendaRevisions.map(revision=>verifiedWork(subject,scope.projectId,revision)));
+        const existing=await get(grantKey(subject));
         const evidenceTaskIds = [...new Set(evidence.map(id))];
         for (const taskId of evidenceTaskIds) {
           const task = await records.get('work:tasks',taskId);
@@ -193,8 +241,8 @@ export function createGovernance({records,store}) {
             409,'Evidence must reference reviewed work completed by the candidate.');
         }
         const proposal = {id:digest([actor,op,input.requestId]),employeeId:subject,proposedBy:actor,evidenceTaskIds,...(evidenceAgendaRevisions.length && {evidenceAgendaRevisions}),
-          firstHireCase,...scope,status:'pending',createdAt:new Date().toISOString()};
-        changes.push(write(proposalKey(proposal.id),null,proposal));
+          ...(artifacts.length && {artifacts}),firstHireCase,...scope,status:'pending',createdAt:new Date().toISOString()};
+        changes.push(write(proposalKey(proposal.id),null,{...proposal,grantVersion:existing?.version ?? null}));
         result = {proposal};
         Object.assign(audit,{managerId:candidate.managerId,proposalId:proposal.id,projectId:proposal.projectId});
       } else if (op === 'promotion.approve') {
@@ -213,6 +261,10 @@ export function createGovernance({records,store}) {
         const scope = authorityScope(old,policy);
         const g = await get(grantKey(subject));
         requireThat(!g?.active,409,'This employee already holds an active hiring grant.');
+        requireThat((old.grantVersion ?? null)===(g?.version ?? null),409,
+          'Hiring authority changed. Submit a new proposal with current evidence.');
+        for (const revision of old.evidenceAgendaRevisions ?? [])
+          await verifiedWork(subject,scope.projectId,revision,old.artifacts?.find(a=>a.revision===revision));
         const proposal = {...authorityView(old),status:'approved',approvedBy:actor,approvedAt:new Date().toISOString()};
         const grant = {employeeId:subject,active:true,...scope,proposalId:proposal.id};
         changes.push(write(policyKey,policyRow,policy),write(key,old,proposal),write(grantKey(subject),g,grant));
@@ -246,6 +298,7 @@ export function createGovernance({records,store}) {
   }
   async function employment(actor,op,input,perform) {
     const chiefId = await ceoId();
+    if (op==='employee.fire') requireThat(input.agentId!==chiefId,409,'Use workforce retirement to replace the chief executive.');
     const managerId = actor === 'owner' ? chiefId : actor;
     if (op === 'employee.hire' || actor !== 'owner') {
       const manager = await person(managerId);
@@ -290,6 +343,8 @@ export function createGovernance({records,store}) {
       const permit = {};
       permits.set(permit,{actor,op,chiefId,requestId:input.requestId,role:op === 'employee.hire' ? input.role.trim().toLowerCase() : undefined,changes(employeeId,affected) {
         if (op === 'employee.fire' && employeeId !== input.agentId) deny();
+        if(op==='employee.fire' && affected?.length)
+          changes.push(retirementIntent(actor,input.requestId,employeeId,affected));
         return [...changes,...receipt.resultWrites({employeeId,...(op==='employee.fire' && affected && {affected})},employeeId,audit)];
       }});
       try {
@@ -304,6 +359,6 @@ export function createGovernance({records,store}) {
     }
     throw governanceChanged();
   }
-  return {execute,canHire,hire:(actor,input,perform)=>employment(actor,'employee.hire',input,perform),
+  return {execute,canHire,hiringDirectory,hire:(actor,input,perform)=>employment(actor,'employee.hire',input,perform),
     fire:(actor,input,perform)=>employment(actor,'employee.fire',input,perform)};
 }

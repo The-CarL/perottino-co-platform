@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { filePartBytes, maxMailAttachmentBytes } from '../src/file-limits.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
-import { createCompanyMail } from '../src/company-mail.mjs';
+import { createCompanyMail, retireMailDeliveries } from '../src/company-mail.mjs';
 import { createLocalMailTransport,dispatchCompanyMail,recordMailReceipt } from '../src/company-mail-outbox.mjs';
 import { createSesMailTransport,createMailSender } from '../src/company-mail-ses.mjs';
 import { createMailAttachments } from '../src/mail-attachments.mjs';
@@ -439,4 +439,160 @@ test('time spent reading attachments and a concurrent pause leave the mail queue
   await tick();await tick();
   assert.equal(writes,1);
   assert.equal((await records.get('mail-messages',sent.messageId)).status,'sent');
+});
+
+test('an internal thread follows the original employee through ambiguous and reassigned aliases',async t=>{
+  const {mail,persons,records,store}=fixture(t);
+  const to='engineer@'+domain;
+  const sent=await mail.execute('ceo','mail.send',{to,subject:'Review',text:'Please review.',requestId:'review'});
+  persons.push({id:'new',name:'Nina',handle:'nina',role:'Engineer',desiredState:'active'});
+  await assert.rejects(mail.execute('ceo','mail.send',{to,subject:'New request',text:'Hi.',requestId:'new'}),{status:404});
+  const reply=(requestId)=>mail.execute('ceo','mail.reply',{threadId:sent.threadId,messageId:sent.messageId,text:'Follow up.',requestId});
+  const second=await reply('second');
+  assert.deepEqual(await reply('second'),second);
+  persons[1].role='Lead';
+  const third=await reply('third');
+  for(const r of [second,third]) {
+    const message=await records.get('mail-messages',r.messageId);
+    assert.equal(message.recipient,'eng');
+    assert.equal(message.to,'kai@'+domain);
+    assert.equal(r.threadId,sent.threadId);
+  }
+  assert.equal((await mail.execute('new','mail.claim')).delivery,null);
+  const {delivery}=await mail.claimForPulse('eng',{});
+  assert.equal(delivery.createdAt,(await records.get('mail-messages',delivery.messageId)).createdAt);
+  const moved=createCompanyMail({records,store,domain:'new.example.org',externalEnabled:true});
+  const changed=await moved.execute('ceo','mail.reply',{threadId:sent.threadId,messageId:sent.messageId,text:'New domain.',requestId:'moved'});
+  const message=await records.get('mail-messages',changed.messageId);
+  assert.equal(message.to,'kai@new.example.org');
+  assert.equal(message.direction,'internal');
+  assert.equal((await records.list('mail-outbox')).items.length,0);
+  persons[1].desiredState='fired';
+  await assert.rejects(reply('fourth'),{status:404});
+  assert.equal((await mail.execute('new','mail.claim')).delivery,null);
+});
+
+test('founder lookup failure before SendEmail queues a retry with no uncertain dispatch or routing secret in storage',async t=>{
+  const {inbound,mail,records,dispatch,advance,now}=fixture(t);
+  const {GetEmailIdentityCommand,SendEmailCommand}=await import('@aws-sdk/client-sesv2');
+  const {threadId,messageId}=await inbound({trustedOwner:true});
+  const pending=await mail.execute('ceo','mail.reply',{threadId,messageId,text:'Status report',requestId:'reply'});
+  const token='g'.repeat(52),sent=[];
+  let count=0;
+  const transport=createSesMailTransport({domain,now,configurationSet:'test',GetEmailIdentityCommand,SendEmailCommand,
+    async readOwnerIdentity(){
+      if(++count===1) throw Error('Secrets Manager timeout '+token);
+      return {address:'customer@example.net',token};
+    },
+    client:{async send(command){
+      if(command instanceof GetEmailIdentityCommand) return {VerifiedForSendingStatus:true};
+      assert.ok(command instanceof SendEmailCommand);
+      sent.push(command.input);
+      return {MessageId:'founder-1'};
+    }}});
+  await dispatch(transport);await dispatch(transport);
+  const msg=await records.get('mail-messages',pending.messageId);
+  assert.equal(msg.status,'queued');
+  assert.equal(msg.attempts,1);
+  assert.equal(msg.deliveryError.code,'MailPreparationFailed');
+  assert.equal(sent.length,0);
+  assert.equal((await records.list('mail-attempts')).items.length,0);
+  assert.equal((await records.list('mail-outbox')).items[0].at,now()+60_000);
+  const events=async()=>(await records.list('company-events')).items;
+  assert.equal((await events()).some(e=>e.kind==='mail.dispatched'),false);
+  advance(60_001);
+  await dispatch(transport);await dispatch(transport);
+  assert.equal(count,2);
+  assert.equal(sent.length,1);
+  assert.deepEqual(sent[0].ReplyToAddresses,['owner-'+token+'@'+domain]);
+  assert.equal((await events()).filter(e=>e.kind==='mail.dispatched').length,1);
+  assert.equal((await records.get('mail-messages',pending.messageId)).status,'sent');
+  for(const pk of ['mail-attempts','mail-outbox','mail-messages','company-events'])
+    assert.equal(JSON.stringify(await records.list(pk)).includes(token),false);
+});
+
+test('persistent pre-send failures terminate visibly and never require provider reconciliation',async t=>{
+  const {mail,records,dispatch,advance}=fixture(t);
+  const {messageId}=await mail.execute('ceo','mail.send',{to:'example@example.net',subject:'Hello',text:'Hi',requestId:'send'});
+  let sends=0,prepares=0;
+  const transport={async prepare(){prepares++;throw Error('prepare failed');},async send(){sends++;}};
+  for(let i=0;i<5;i++) {
+    await dispatch(transport);
+    advance(60_000*2**i);
+  }
+  assert.equal(prepares,4);
+  assert.equal(sends,0);
+  assert.equal((await records.get('mail-messages',messageId)).status,'failed');
+  for(const pk of ['mail-outbox','mail-attempts']) assert.deepEqual((await records.list(pk)).items,[]);
+});
+
+test('retiring an employee cancels queued and leased messages in bounded batches while preserving prior mail and other recipients',async t=>{
+  const {mail,persons,records,advance}=fixture(t);
+  const post=(requestId)=>mail.execute('ceo','mail.send',{to:'kai@'+domain,subject:'Review',text:'Brief',requestId});
+  const finished=await post('finished');
+  const d=(await mail.execute('eng','mail.claim')).delivery;
+  await mail.execute('eng','mail.finish',{deliveryId:d.id,token:d.token});
+  const pending=[];
+  for(let i=0;i<17;i++) {
+    advance(10);
+    pending.push(await post('work-'+i));
+  }
+  const leased=(await mail.claimForPulse('eng',{})).delivery;
+  await mail.execute('eng','mail.send',{to:'ceo@'+domain,subject:'FYI',text:'Other',requestId:'other'});
+  persons[1].desiredState='fired';
+  assert.equal(await retireMailDeliveries(records,'eng'),false);
+  assert.equal((await records.list('mail-inbox#eng')).items.length,1);
+  assert.equal(await retireMailDeliveries(records,'eng'),true);
+  assert.equal(await retireMailDeliveries(records,'eng'),true);
+  assert.equal((await records.list('mail-inbox#eng')).items.length,0);
+  assert.equal((await records.list('mail-inbox#ceo')).items.length,1);
+  await assert.rejects(mail.execute('eng','mail.finish',{deliveryId:leased.id,token:leased.token}),{status:409});
+  assert.equal((await records.get('mail-messages',finished.messageId)).processingStatus,undefined);
+  for(const {threadId} of pending) {
+    const {messages:[message]}=await mail.execute('owner','mail.get',{threadId});
+    assert.equal(message.processingStatus,'cancelled');
+    assert.equal(message.status,'delivered');
+    assert.equal(message.text,'Brief');
+  }
+  assert.equal((await records.list('company-events')).items.filter(e=>e.kind==='mail.processing').length,17);
+});
+
+test('racing inbound mail cannot repopulate a permanently retired inbox',async t=>{
+  const {mail,records,persons}=fixture(t);
+  const transact=records.transact;
+  let raced=false;
+  records.transact=async changes=>{
+    if(!raced && changes.some(row=>row.pk==='mail-inbox#eng')) {
+      raced=true;
+      persons[1].desiredState='fired';
+      assert.equal(await retireMailDeliveries(records,'eng'),true);
+    }
+    return transact(changes);
+  };
+  await assert.rejects(mail.receive({employeeId:'eng',to:'kai@'+domain,from:'sender@example.org',
+    subject:'Late request',text:'Late.',providerId:'late'}),{status:410});
+  assert.equal(raced,true);
+  assert.deepEqual((await records.list('mail-inbox#eng')).items,[]);
+  assert.deepEqual((await records.list('mail-messages')).items,[]);
+});
+
+test('a lost inbox claim response is verified using the committed token',async t=>{
+  const {mail,records,inbound}=fixture(t);
+  const first=await inbound();
+  const transact=records.transact;
+  let lost=false;
+  records.transact=async changes=>{
+    const committed=await transact(changes);
+    if(committed && changes.some(row=>row.pk==='mail-inbox#ceo' && row.value?.token)) {
+      lost=true;
+      throw Error('Response lost.');
+    }
+    return committed;
+  };
+  const {delivery}=await mail.claimForPulse('ceo',{});
+  assert.equal(lost,true);
+  assert.equal(delivery.messageId,first.messageId);
+  assert.equal((await records.get('mail-inbox#ceo',delivery.id)).attempts,1);
+  assert.equal((await mail.claimForPulse('ceo',{})).delivery,null);
+  await mail.execute('ceo','mail.finish',{deliveryId:delivery.id,token:delivery.token});
 });

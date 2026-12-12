@@ -1,3 +1,5 @@
+import { pulseStatus } from './employee-pulse.mjs';
+import { repairRetirements } from './retirement.mjs';
 import { withEmployeeTurn } from './company-events.mjs';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,6 +19,8 @@ import { createFactoryState } from './factory-state.mjs';
 import { isValidEmployeeLimit, maxCompanyEmployees } from './headcount.mjs';
 
 const stableRuntime = 10 * 60_000;
+// Require two distinct observations before retiring a stalled worker.
+const recheckMs = 120_000;
 const replayWindow = 45 * 60_000;
 const maxPage = 12;
 const hash = value => createHash('sha256').update(value).digest();
@@ -90,7 +94,13 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
         const failures = (previous.failures ?? 0) + 1;
         const stage = definitive ? 'backoff' : 'launching';
         const next = { ...previous, failures, stage, retryAt: now() + Math.min(900_000, 15_000 * 2 ** (failures - 1)) };
-        if (definitive) { delete next.arn; delete next.capability; delete next.healthySince; }
+        if (definitive) {
+          delete next.arn;
+          delete next.capability;
+          delete next.healthySince;
+          delete next.overdueSince;
+          delete next.absentSince;
+        }
         await save(next);
         operationFailure('factory.reconcile',{agentId:id,action:'retry',attempt:failures,outcome:'error'});
         await store.recordPlacementStatus(id, previous.generation, definitive ? 'Retrying employee task' : 'Verifying employee task placement');
@@ -101,17 +111,25 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
         const task = stoppedArn ? { lastStatus: 'STOPPED' } : (await describe([arn]))[0];
         // ECS is eventually consistent immediately after RunTask.
         if (!task && run && now() - run.startedAt < 120_000) return active && current ? 'starting' : 'settling';
+        if (!task && run?.stage === 'stopping' && run.overdueSince !== undefined) {
+          // ECS can lag a stop. Require a second absence before replacing a
+          // stalled task when no STOPPED event or final status was observed.
+          if (run.absentSince === undefined) await save({...run,absentSince:now()});
+          if (run.absentSince === undefined || now() - run.absentSince < recheckMs) return 'settling';
+        }
         if (!task || task.lastStatus === 'STOPPED') {
           if (employee.taskArn === arn) await store.clearEmployeeTask({ agentId: id,
             generation: employee.taskGeneration ?? run?.generation, taskArn: arn });
-          if (active && current && run.stage !== 'stopping') {
+          if (active && current && (run.stage !== 'stopping' || run.overdueSince !== undefined)) {
             return await failedAttempt({ ...run, failures: run.healthySince && now() - run.healthySince >= stableRuntime ? 0 : run.failures }, true);
           }
           await save(null);
           run = null;
         } else if (!active || !current || run.stage === 'stopping') {
           if (task.desiredStatus !== 'STOPPED') await stop(arn);
-          await save({ ...run, arn, stage: 'stopping', generation: run?.generation ?? employee.taskGeneration ?? employee.generation });
+          const stopping = { ...run, arn, stage: 'stopping', generation: run?.generation ?? employee.taskGeneration ?? employee.generation };
+          delete stopping.absentSince;
+          await save(stopping);
           return 'stopping';
         } else {
           if (employee.taskArn !== arn && !await store.bindEmployeeTask({ agentId: id, generation: employee.generation, taskArn: arn })) {
@@ -119,8 +137,35 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
             await save({ ...run, stage: 'stopping' });
             return 'stopping';
           }
-          if (task.lastStatus === 'RUNNING' && !run.healthySince) await save({ ...run, healthySince: now() });
-          return task.lastStatus === 'RUNNING' ? 'running' : 'starting';
+          if (task.lastStatus !== 'RUNNING' || task.desiredStatus === 'STOPPED') return 'starting';
+          const pulse = await store.getPulse?.(id);
+          const taskBoundAt = Math.max(employee.taskBoundAt ?? run.startedAt ?? now(), task.startedAt?.getTime?.() ?? 0);
+          const health = pulseStatus({...employee,taskArn:arn,taskBoundAt},pulse,now());
+          if (health === 'overdue') {
+            if (run.overdueSince === undefined) {
+              const overdue = { ...run, overdueSince:now() };
+              delete overdue.healthySince;
+              await save(overdue);
+              operationFailure('factory.reconcile', {agentId:id,action:'retry',reason:'expired'});
+            } else if (now() - run.overdueSince >= recheckMs) {
+              const stopping = { ...run, arn, stage:'stopping' };
+              delete stopping.capability;
+              delete stopping.absentSince;
+              if (await state.fenceExpired(id,lock.lease,stopping,pulse)) {
+                operationFailure('factory.reconcile', {agentId:id,action:'stop',reason:'expired'});
+                await stop(arn);
+                return 'stopping';
+              }
+            }
+            return 'verifying';
+          }
+          if (health === 'starting') return 'starting';
+          if (!run.healthySince || run.overdueSince !== undefined) {
+            const healthy = { ...run, healthySince:now() };
+            delete healthy.overdueSince;
+            await save(healthy);
+          }
+          return 'running';
         }
       }
 
@@ -203,14 +248,24 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     }
   }
 
-  async function repair({ budgetMs = 180_000 } = {}) {
+  async function repair({ budgetMs = 180_000, publish = true } = {}) {
     const deadline = Date.now() + budgetMs;
     const company = await state.company();
     if (!company) return;
     let failed = 0;
-    async function repairEmployees() {
+    async function finishRoster() {
       try { await store.finishRetirement?.(); }
       catch { failed++; operationFailure('factory.reconcile',{action:'retry'}); }
+    }
+    const roster = finishRoster();
+    async function repairEmployees() {
+      await roster;
+      if (!allowed(company)) {
+        // Include private runs whose directory rows are already gone.
+        const result = await drain({deadline});
+        if (result.incomplete) throw new Error('Company shutdown needs retry.');
+        return;
+      }
       let cursor = company.cursor;
       do {
         const page = await store.employeePage({ cursor, limit: maxPage });
@@ -235,12 +290,18 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       } while (cursor);
     }
     async function repairFiles() {
-      if (!adapters?.blobs || !recordsFor) return;
+      if (!publish || !adapters?.blobs || !recordsFor) return;
       await createCompanyFiles({ records: recordsFor(), blobs: adapters.blobs, employee: id => store.employee(id) }).repair();
     }
-    // Publishing readable S3 copies is independent of the employee lifecycle.
-    const [employees, files] = await Promise.allSettled([repairEmployees(), repairFiles()]);
-    if (files.status === 'rejected') operationFailure('factory.reconcile', { action: 'retry', reason: 'store' });
+    async function repairHistory() {
+      if (!publish || !recordsFor) return;
+      await roster;
+      await repairRetirements(recordsFor(),store);
+    }
+    // Keep projections and retirement receipts out of the employee lifecycle.
+    const [employees, files, retirements] = await Promise.allSettled([repairEmployees(),repairFiles(),repairHistory()]);
+    if (files.status === 'rejected' || retirements.status === 'rejected')
+      operationFailure('factory.reconcile', { action: 'retry', reason: 'store' });
     if (employees.status === 'rejected') throw employees.reason;
     if (failed) throw new Error('Employee reconciliation needs retry for ' + failed + ' employee(s).');
   }
@@ -248,57 +309,81 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
   // Use live cluster inventory to drain even when there are many historical fired
   // employees. Both the employee group and the factory's launch ID/ARN must match.
   async function drain({ confirm = false, deadline = Date.now() + 180_000 } = {}) {
-    const beforeDeadline = () => {
-      if (Date.now() >= deadline) throw new Error('Employee shutdown has outstanding requests');
-    };
-    // A pause can acknowledge scheduled stops. Stack deletion must observe all
-    // accepted launches settled, since the event rule and factory will disappear.
+    // Pause acknowledges accepted stops. Deletion must also observe the final
+    // status since neither the event rule nor the factory will survive.
     for (let round = 0; round < 26; round++) {
-      let pending = false, cursor;
-      do {
-        beforeDeadline();
-        const page = await state.runPage(cursor);
-        for (const id of page.ids) {
-          beforeDeadline();
-          const status = await reconcile(id, { allowLaunch: false });
-          if (status !== 'inactive' && status !== 'absent') pending = true;
+      let pending = false, incomplete = false;
+      const failed = new Set();
+      const expired = () => Date.now() >= deadline;
+      const failure = id => {
+        incomplete = true;
+        if (id) failed.add(id);
+        operationFailure('factory.reconcile',{...(id && {agentId:id}),action:'stop',outcome:'error'});
+      };
+      async function each(items, idOf, attempt) {
+        for (let i = 0; i < items.length; i += 8) {
+          if (expired()) { failure(); return; }
+          await Promise.all(items.slice(i,i+8).map(async item => {
+            try { await attempt(item); }
+            catch { failure(idOf(item)); }
+          }));
         }
-        cursor = page.cursor;
-      } while (cursor);
-      if (!allowed(await state.company()) && await stopInventory(beforeDeadline)) pending = true;
-      if (!confirm || !pending) return;
+      }
+      // The two sources are independent. A failed run lookup must not prevent
+      // the inventory pass, or a single failed StopTask hide the next page.
+      async function runs() {
+        let cursor;
+        do {
+          if (expired()) { failure(); return; }
+          const page = await state.runPage(cursor);
+          await each(page.ids, id => id, async id => {
+            const status = await reconcile(id, { allowLaunch: false });
+            if (!['inactive','absent'].includes(status)) pending = true;
+            if (!['inactive','absent','stopping'].includes(status)) failure(id);
+          });
+          cursor = page.cursor;
+        } while (cursor);
+      }
+      async function inventory() {
+        let nextToken;
+        do {
+          if (expired()) { failure(); return; }
+          let response;
+          try { response = await call(new ListTasksCommand({ cluster: config.clusterArn, maxResults: 100, nextToken })); }
+          catch (error) { if (error.name === 'ClusterNotFoundException') return; throw error; }
+          nextToken = response.nextToken;
+          if (!response.taskArns?.length) continue;
+          let tasks;
+          try { tasks = await describe(response.taskArns); }
+          catch { failure(); continue; }
+          if (tasks.length !== response.taskArns.length) {pending = true; failure();}
+          const owned = tasks.filter(task => task.lastStatus !== 'STOPPED' && task.group?.startsWith('employee-')
+            && idFormat.test(task.group.slice('employee-'.length)));
+          const idOf = task => task.group.slice('employee-'.length);
+          await each(owned, idOf, async task => {
+            const [run,company] = await Promise.all([state.run(idOf(task)),state.company()]);
+            if (allowed(company)) return; // An owner may already have resumed.
+            if (run && (run.arn === task.taskArn || (run.token && run.token === task.startedBy))) {
+              pending = true;
+              if (task.desiredStatus !== 'STOPPED') await stop(task.taskArn);
+            } else if (task.taskDefinitionArn?.split(':').slice(0,-1).join(':') === config.taskDefinitionArn.split(':').slice(0,-1).join(':')) {
+              // Uncertain ownership must prevent deletion, never authorize a stop.
+              pending = true; failure();
+            }
+          });
+        } while (nextToken);
+      }
+      // A slow directory partition must leave the inventory path time to act.
+      // ECS StopTask is safe to retry for the same exact task ARN.
+      const attempts=await Promise.allSettled([runs(),(async()=>{
+        if (!allowed(await state.company())) await inventory();
+      })()]);
+      if(attempts.some(attempt=>attempt.status==='rejected')) failure();
+      if (!confirm || (!pending && !incomplete)) return {incomplete,unconfirmed:[...failed].sort()};
+      if (Date.now()+5_000 >= deadline) break;
       await sleep(5_000);
     }
     throw new Error('Employee shutdown is not yet verified');
-  }
-  async function stopInventory(beforeDeadline) {
-    let pending = false;
-    let nextToken;
-    do {
-      beforeDeadline();
-      let response;
-      try { response = await call(new ListTasksCommand({ cluster: config.clusterArn, maxResults: 100, nextToken })); }
-      catch (error) { if (error.name === 'ClusterNotFoundException') return false; throw error; }
-      const tasks = response.taskArns?.length ? await describe(response.taskArns) : [];
-      if (tasks.length !== (response.taskArns?.length ?? 0)) pending = true;
-      for (const task of tasks) {
-        beforeDeadline();
-        if (task.lastStatus === 'STOPPED' || !task.group?.startsWith('employee-')) continue;
-        const id = task.group.slice('employee-'.length);
-        if (!idFormat.test(id)) continue;
-        const run = await state.run(id);
-        if (run && (run.arn === task.taskArn || run.token === task.startedBy)) {
-          pending = true;
-          if (task.desiredStatus !== 'STOPPED') await stop(task.taskArn);
-        } else if (task.taskDefinitionArn?.split(':').slice(0, -1).join(':') === config.taskDefinitionArn.split(':').slice(0, -1).join(':')) {
-          // Never stop a task of uncertain ownership or declare deletion completed
-          // while that task may belong to this deployment.
-          pending = true;
-        }
-      }
-      nextToken = response.nextToken;
-    } while (nextToken);
-    return pending;
   }
 
   async function custom(event, context) {
@@ -327,7 +412,7 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
         if (initialBootstrap && ceo?.desiredState === 'active') {
           const status = await reconcile(ceo.id);
           if (!['starting', 'running'].includes(status)) throw new Error('CEO launch not accepted');
-        } else await repair();
+        } else await repair({publish:false});
       }
       result.Status = 'SUCCESS';
     } catch {
@@ -392,7 +477,7 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
         return lifecycle(actor,command.slice(9),{role,agentId,requestId,expectedEmployeeIds},{...common,governancePermit:permit},company);
       } });
     const run = () => withEmployeeTurn(actor,event.turnId,()=>service.execute(actor,op,input));
-    const quiet = ['worker.pulse','worker.poll','worker.heartbeat','directory','directory.self','company.overview','journal.get'].includes(op) ||
+    const quiet = ['worker.pulse','worker.poll','worker.heartbeat','directory','directory.self','company.overview','journal.get','journal.guidance'].includes(op) ||
       (!op.startsWith('admin.') && /\.(?:list|get|status|history)$/.test(op));
     const result = quiet ? await run() : await withSpan(op.startsWith('admin.') ? 'company.admin_read' : 'company.command',
       {command:op,agentId:actor,taskId:input.taskId,goalId:input.goalId,projectId:input.projectId,
@@ -416,7 +501,10 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     }
     if (['pause-company', 'resume-company'].includes(event.operation)) {
       const company = await state.suspend(event.requestId, event.operation === 'pause-company');
-      if (company.suspended) await drain(); else await repair({budgetMs:25_000});
+      if (company.suspended) {
+        const { incomplete, unconfirmed } = await drain({deadline:Date.now()+35_000});
+        if (incomplete) return {ok:false,status:503,code:'COMPANY_STOPS_PENDING',suspended:true,unconfirmed};
+      } else await repair({budgetMs:25_000,publish:false});
       return { ok: true, suspended: company.suspended };
     }
     if (!['pause','resume','fire'].includes(event.operation)) reject(400,'INVALID_REQUEST');

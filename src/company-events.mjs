@@ -13,10 +13,9 @@ const fields = ['runId','actor','threadId','browserSessionId','browserProfileId'
 
 // This allowlist is the public audit schema. Business content belongs in its
 // access-controlled record, never inside a company activity row.
-export function eventRows(kind, attributes, eventId) {
+export function eventRows(kind, attributes, eventId, timestamp = Date.now()) {
   if (!/^[a-z][a-z0-9_.-]{1,79}$/.test(kind) || !eventId) throw new Error('Invalid company event');
   const id = createHash('sha256').update(JSON.stringify([kind, attributes.actor, eventId])).digest('hex');
-  const timestamp = Date.now();
   const scope = activeEmployeeTurn();
   const value = { id, kind, at: new Date(timestamp).toISOString(), ...(scope && {turnId:scope.turnId}) };
   for (const key of fields) {

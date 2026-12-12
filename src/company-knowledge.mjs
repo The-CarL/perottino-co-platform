@@ -19,10 +19,44 @@ export function createKnowledge({records,employee,files,conversations,projects})
       const limit=input.limit ?? 50;
       if(!Number.isInteger(limit)||limit<1||limit>100||input.query!==undefined&&(typeof input.query!=='string'||input.query.length>240)) fail(400,'Invalid memory search.');
       const terms=(input.query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-      const page=await records.list(pk,{limit,after:input.after});
-      const memories=page.items.filter(r=>r.status==='active').map(note).map(m=>({m,score:terms.filter(t=>m.text.toLowerCase().includes(t)).length}))
-        .filter(({m,score})=>!terms.length||m.pinned||score).sort((a,b)=>Number(b.m.pinned)-Number(a.m.pinned)||b.score-a.score||b.m.updatedAt.localeCompare(a.m.updatedAt)).map(r=>r.m);
-      return {memories,...(page.next&&{next:page.next})};
+      const scope=digest([pk,terms]).slice(0,20)+'#';
+      if(input.after!==undefined && (typeof input.after!=='string'||!input.after.startsWith(scope)||
+          !/^[01]\d{18}[a-f0-9]{64}$/.test(input.after.slice(scope.length)))) fail(400,'Invalid memory cursor.');
+      // The worker reads exactly this hot page on every turn. A write atomically
+      // invalidates the page even if a reader is concurrently building it.
+      const hot=limit===8 && !input.after && !terms.length;
+      const cache=hot && await records.get('knowledge-head',pk);
+      if(cache?.page) return cache.page;
+      // IDs are hashes, so the first storage page has no relevance to the user's
+      // order. Rank every active match and keep only the best limit + 1 rows.
+      const matches=[];
+      let after;
+      do {
+        const page=await records.list(pk,{limit:100,after});
+        for(const r of page.items) {
+          if(r.status!=='active') continue;
+          const score=terms.filter(term=>r.text.toLowerCase().includes(term)).length;
+          if(terms.length && !r.pinned && !score) continue;
+          const rank=scope+(r.pinned?'0':'1')+String(999-score).padStart(3,'0')+
+            String(1e14-Date.parse(r.updatedAt)).padStart(15,'0')+r.sk;
+          if(!input.after || rank>input.after) matches.push({rank,memory:note(r)});
+        }
+        matches.sort((a,b)=>a.rank<b.rank?-1:a.rank>b.rank?1:0);
+        if(matches.length>limit+1) matches.length=limit+1;
+        after=page.next;
+      } while(after);
+      const result={memories:matches.slice(0,limit).map(r=>r.memory),
+        ...(matches.length>limit && {next:matches[limit-1].rank})};
+      if(hot && (cache || matches.length))
+        await records.transact([{pk:'knowledge-head',sk:pk,expect:cache?.version ?? null,value:{page:result}}]);
+      return result;
+    }
+    if(op==='knowledge.read') {
+      if(typeof input.memoryId!=='string'||!/^[a-f0-9]{64}$/.test(input.memoryId)) fail(400,'Invalid memory ID.');
+      const row=await records.get(pk,input.memoryId);
+      if(!row || row.status!=='active') fail(404,'Active memory unavailable.');
+      if(input.revision!==undefined && input.revision!==row.version) fail(409,'Memory revision has changed.');
+      return {memory:note(row)};
     }
     if(!['knowledge.save','knowledge.correct','knowledge.forget'].includes(op)) fail(404,'Unknown memory operation.');
     const id=fileRequest(input.requestId), create=op==='knowledge.save', forget=op==='knowledge.forget';
@@ -59,9 +93,15 @@ export function createKnowledge({records,employee,files,conversations,projects})
     const next={employeeId:old?.employeeId ?? employeeId,...(input.projectId&&{projectId:input.projectId}),
       authorId:old?.authorId ?? actor,updatedBy:actor,createdAt:old?.createdAt ?? now,updatedAt:now,
       pinned:forget?false:input.pinned ?? old?.pinned ?? false,source:forget?null:source,text:forget?'':input.text.trim(),status:forget?'forgotten':'active'};
-    if(await records.transact([{pk,sk:memoryId,expect:old?.version ?? null,value:next},
-      {pk:receipt,sk:id,expect:null,value:{signature,revision}},...eventRows('knowledge.'+(forget?'forgotten':create?'saved':'corrected'),{actor,employeeId,projectId:input.projectId},id)])) return {memoryId,revision};
-    return (await replay()) ?? fail(409,'Retry after refreshing the memory.');
+    const changes=[{pk,sk:memoryId,expect:old?.version ?? null,value:next},
+      {pk:receipt,sk:id,expect:null,value:{signature,revision}},...eventRows('knowledge.'+(forget?'forgotten':create?'saved':'corrected'),{actor,employeeId,projectId:input.projectId},id)];
+    for(let i=0;i<6;i++) {
+      const cache=await records.get('knowledge-head',pk);
+      if(await records.transact([...changes,{pk:'knowledge-head',sk:pk,expect:cache?.version ?? null,value:{}}])) return {memoryId,revision};
+      const result=await replay();
+      if(result) return result;
+    }
+    fail(409,'Retry after refreshing the memory.');
   }
   return {execute};
 }

@@ -58,6 +58,8 @@ async function verify({records,store,hireNative,fireNative,bind}) {
   await assert.rejects(command(eng.id,'promotion.propose',revisionProposal),{status:409});
   const update={requestId:'evidence',expectedRevision:0,focus:'Finished delivery.',goals:[],tasks:[],nextWakeAt:null,
     decision:'Delivered the requested change.',reason:'The tests passed.',evidence:['projects/weather/report.md']};
+  const file={path:update.evidence[0],revision:1,authorId:eng.id,size:90,updatedAt:new Date().toISOString()};
+  await records.transact([{pk:'file-index',sk:file.path,expect:null,value:file}]);
   await agenda.execute(eng.id,'agenda.save',update);
   assert.deepEqual((await command(eng.id,'promotion.propose',revisionProposal)).proposal.evidenceAgendaRevisions,[1]);
   await records.transact([{pk:'work:tasks',sk:'tested',expect:null,value:{id:'tested',assigneeId:eng.id,goalId:'weather-goal',status:'done',review:{decision:'accept'},evidence:['recorded test results']}}]);

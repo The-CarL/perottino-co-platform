@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, waitUntilTableExists } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { makeDynamoRecords, makeSqliteRecords } from '../src/foundation-records.mjs';
 
 const endpoint = process.env.PEROTTINO_DDB_TEST_ENDPOINT;
@@ -34,6 +34,15 @@ async function contract(open) {
     assert.equal(await a.transact([change('work', 'head', null, { text: 'Recreated' })]), true);
     assert.ok((await b.get('work', 'head')).version > winner.version);
     assert.equal(await b.transact([change('work', 'head', winner.version, {})]), false);
+
+    const fence = {pk:'guard',sk:'epoch',value:null,checkOnly:true};
+    assert.equal(await a.transact([{...fence,expect:null},change('issued','1',null,{})]),true);
+    assert.equal(await b.transact([change('guard','epoch',null,{})]),true);
+    assert.equal(await a.transact([{...fence,expect:null},change('issued','2',null,{})]),false);
+    assert.equal(await a.transact([{...fence,expect:1},change('issued','3',null,{})]),true);
+    assert.equal((await b.get('guard','epoch')).version,1);
+    assert.equal(await b.transact([change('guard','epoch',1,{})]),true);
+    assert.equal(await a.transact([{...fence,expect:1},change('issued','4',null,{})]),false);
 
     const sorted = ['A', 'a%', 'a_1', 'a_2', 'a_3', 'b', 'é', '💡'];
     await a.transact(sorted.toReversed().map(sk => change('ordered', sk, null, {})));
@@ -97,6 +106,52 @@ test('DynamoDB Local has the same contract, guards, key isolation and pagination
   assert.equal(large.next, '5');
   assert.equal((await records.list('large', { after: large.next })).items[0].sk, '6');
 
+  // Model a retained queue with historical, already consumed indexes. These
+  // pre-upgrade rows have no marker yet. Real application receipts stay separate.
+  let queries=0;
+  const counted=open({client:{async send(command){
+    if(command.constructor.name==='QueryCommand')queries++;
+    return client.send(command);
+  }}});
+  const sk=i=>String(i).padStart(6,'0');
+  for(const pk of ['mail-inbox#alex','mail-outbox','mail-attempts','QUEUE#a']) {
+    const prefix=pk==='QUEUE#a' ? 'P#' : '';
+    const key=i=>prefix+sk(i);
+    for(let start=0;start<250;start+=50) {
+      const batch=Array.from({length:50},(_,i)=>change(pk,key(start+i),null,{id:i}));
+      assert.equal(await counted.transact(batch),true);
+      assert.equal(await counted.transact(batch.map(c=>change(pk,c.sk,1,null))),true);
+    }
+    // Mimic a pre-upgrade partition without producer metadata.
+    await client.send(new DeleteCommand({TableName:tableName,Key:{pk:'V2#'+pk,sk:'!consumed'}}));
+    assert.deepEqual(await counted.list(pk,{prefix,limit:1}),{items:[]});
+    queries=0;
+    assert.deepEqual(await counted.list(pk,{prefix,limit:1}),{items:[]});
+    assert.equal(queries,1);
+    // An unexpectedly old key and a normal insertion in one transaction.
+    assert.equal(await counted.transact([change(pk,key(500),null,{id:500}),change(pk,key(3),null,{id:3})]),true);
+    const page=await counted.list(pk,{prefix,limit:1});
+    assert.equal(page.items[0].id,3);
+    assert.equal(page.items[0].version,3);
+    assert.equal(page.next,key(3));
+    assert.equal((await counted.list(pk,{prefix,limit:1,after:page.next})).items[0].id,500);
+    assert.equal(await counted.transact([change(pk,key(3),1,null)]),false);
+  }
+
+  const racedPk='mail-inbox#new';
+  assert.equal(await counted.transact([change(racedPk,'002',null,{id:2})]),true);
+  assert.equal(await counted.transact([change(racedPk,'002',1,null)]),true);
+  let race=true;
+  const racing=open({client:{async send(command){
+    if(race && command.constructor.name==='TransactWriteCommand'){
+      race=false;
+      assert.equal(await counted.transact([change(racedPk,'001',null,{id:1})]),true);
+    }
+    return client.send(command);
+  }}});
+  assert.deepEqual(await racing.list(racedPk,{limit:1}),{items:[]});
+  assert.equal((await counted.list(racedPk,{limit:1})).items[0].id,1);
+
   const condition = { ConditionCheck: { Key: { pk: 'DIRECTORY', sk: 'AGENT#test' },
     ConditionExpression: '#g = :generation', ExpressionAttributeNames: { '#g': 'generation' },
     ExpressionAttributeValues: { ':generation': 1 } } };
@@ -112,4 +167,25 @@ test('DynamoDB Local has the same contract, guards, key isolation and pagination
   assert.equal((await records.get('guarded', 'item')).approved, true);
   await assert.rejects(guarded.transact(Array.from({ length: 100 }, (_, i) => change('guarded', String(i), null, {}))));
   assert.throws(() => open({ conditions: [condition, condition] }));
+});
+
+test('a cold delivery index makes durable progress despite repeated poll timeouts',async()=>{
+  const pk='V2#mail-inbox#pilot';
+  let position, calls=0;
+  const starts=[];
+  const records=makeDynamoRecords({tableName:'pilot',client:{async send(command){
+    if(command.constructor.name==='GetCommand')return {Item:position};
+    if(command.constructor.name==='TransactWriteCommand'){
+      const update=command.input.TransactItems[0].Update;
+      position={consumedThrough:update.ExpressionAttributeValues[':floor']};
+      return {};
+    }
+    const current=command.input.ExclusiveStartKey?.sk ?? '000000';
+    if(calls%5===0)starts.push(current);
+    if(++calls%5===0)throw new Error('Poll deadline reached');
+    const sk=String(Number(current)+command.input.Limit).padStart(6,'0');
+    return {Items:[{pk,sk,version:2,deleted:true}],LastEvaluatedKey:{pk,sk}};
+  }}});
+  for(let i=0;i<2;i++)await assert.rejects(records.list('mail-inbox#pilot',{limit:1}),/Poll deadline reached/);
+  assert.ok(starts[1]>starts[0]);
 });

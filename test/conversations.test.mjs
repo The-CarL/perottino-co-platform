@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createConversations } from '../src/conversations.mjs';
+import { createConversations, retireChatDeliveries } from '../src/conversations.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 
 function fixture(t) {
@@ -185,4 +185,74 @@ test('receipt pages include only participant metadata, support old posts and do 
   const group=(await run('ben','conversations.group',{members:['lee'],title:'New group',requestId:'receipt-group'})).conversation;
   await fail(run('ben','messages.receipts',{conversationId:group.id,messageId:posts[0].id}),404);
   await fail(run('ada','messages.receipts',{peerId:'ben',conversationId:id}),400);
+});
+
+
+test('retiring a recipient settles claimed and queued deliveries across pages without dropping a live group peer',async t=>{
+  const {records,run,members}=fixture(t);
+  const ownerRoster=[...members.keys()].filter(id=>id.startsWith('seat-'));
+  const thread=(await run('owner','conversations.group',{members:ownerRoster,title:'Whole team',requestId:'forum'})).conversation;
+  const posted=await send(run,'owner',thread.id,'Please check','post',{responders:ownerRoster});
+  const peer=ownerRoster[0], retired=ownerRoster.slice(1);
+  const leased=(await run(retired[0],'deliveries.claim',{workerId:'worker'})).delivery;
+  const backlog=[];
+  const direct=await dm(run,'owner',retired[0]);
+  for(let i=0;i<65;i++)backlog.push(await send(run,'owner',direct.id,'Update '+i,'msg-'+i));
+  for(const id of retired)members.get(id).desiredState='fired';
+  let after,passes=0;
+  do{
+    ({next:after}=await retireChatDeliveries(records,retired,{after}));
+    assert.ok(++passes<25);
+  }while(after);
+  assert.ok(passes>1);
+  assert.deepEqual(await retireChatDeliveries(records,retired),{});
+  const {deliveries}=await run('owner','messages.status',{conversationId:thread.id,messageId:posted.id});
+  assert.equal(deliveries.filter(r=>r.status==='retired').length,99);
+  assert.equal(deliveries.find(r=>r.recipientId===retired[0]).attempts,1);
+  assert.equal(deliveries.find(r=>r.recipientId===peer).status,'queued');
+  assert.equal(leased.messageId,posted.id);
+  const live=(await run(peer,'deliveries.claim',{workerId:'replacement'})).delivery;
+  assert.equal(live.messageId,posted.id);
+  await run(peer,'deliveries.ack',live);
+  const {receipts}=await run('owner','messages.receipts',{conversationId:thread.id,messageId:posted.id});
+  assert.equal(receipts[0].deliveries.find(r=>r.recipientId===peer).status,'done');
+  assert.equal((await read(run,'owner',direct.id,{limit:100})).length,65);
+  for(const row of backlog) {
+    const {deliveries}=await run('owner','messages.status',{conversationId:direct.id,messageId:row.id});
+    assert.equal(deliveries[0].status,'retired');
+  }
+});
+
+test('owner conversation index tracks latest activity on posts and automatic replies',async t=>{
+  const {run,advance}=fixture(t);
+  const {id}=await dm(run,'owner','ceo');
+  const q=await send(run,'owner',id,'Review this','q');
+  const [first]=(await run('owner','conversations.list')).conversations;
+  assert.equal(first.lastSeq,1);
+  assert.equal(first.lastMessageAt,q.createdAt);
+  assert.equal(first.lastSenderId,'owner');
+  advance(3000);
+  const {delivery}=await run('ceo','deliveries.claim',{workerId:'worker'});
+  const {message}=await run('ceo','deliveries.ack',{...delivery,reply:'Ready'});
+  const [second]=(await run('owner','conversations.list')).conversations;
+  assert.equal(second.lastSeq,2);
+  assert.equal(second.lastSenderId,'ceo');
+  assert.equal(second.lastMessageAt,message.createdAt);
+});
+
+test('a recipient retired between the employment read and enqueue cannot acquire a stranded delivery',async t=>{
+  const {records,members,run}=fixture(t);
+  const {id}=await dm(run,'owner','ben');
+  const raced=createConversations({records,employee:async id=>{
+    const person=members.get(id);
+    if (id==='ben' && person.desiredState==='active') {
+      const before={...person};
+      person.desiredState='fired';
+      await retireChatDeliveries(records,['ben']);
+      return before;
+    }
+    return person;
+  }});
+  await fail(send(raced.execute,'owner',id,'Should never enqueue','race'),404);
+  assert.deepEqual(await read(run,'owner',id),[]);
 });

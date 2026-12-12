@@ -23,6 +23,23 @@ function toolEvent(actor,turnId,index,action,status,result={}) {
     fileVersion:Number.isSafeInteger(result.file?.version) ? result.file.version : undefined},
     [turnId,index,status]);
 }
+// A terminal step closes its delivery and agenda in one transaction. The same
+// commit must also settle the journal, even if the worker loses the response.
+export async function terminalReceiptWrites(records,actor,requestId,{id,index},result) {
+  if (!/^[a-f0-9]{64}$/.test(id) || !Number.isInteger(index) || index<0 || index>=maxSteps ||
+      createToolId(id,index)!==requestId) throw bad('Invalid terminal receipt.');
+  const pk='JOURNAL#'+actor;
+  const row=await records.get(pk,id);
+  const entry=row?.entry;
+  const step=entry?.steps[index];
+  if (!step || index!==entry.steps.length-1 || !['agenda.save','ask.manager','pass','reply'].includes(step.decision.op))
+    throw bad('Missing terminal decision.',409);
+  if (step.result) throw bad('Terminal decision already confirmed.',409);
+  step.result=result;
+  entry.failures=entry.retryAt=0;
+  return [{pk,sk:id,expect:row.version,value:{entry}},...toolEvent(actor,id,index,step.decision.op,'succeeded',result)];
+}
+
 // Private to the bound worker. Model decisions are durable before any external
 // write. Results contain only bounded, projected receipts, never credentials.
 export function makeCompanyJournal({ records, now = Date.now }) {
@@ -40,7 +57,7 @@ export function makeCompanyJournal({ records, now = Date.now }) {
       const events = [];
       if (op === 'journal.fail') {
         if (typeof input.attemptId !== 'string' || input.attemptId.length > 100) throw bad('Invalid attempt.');
-        if (next.lastAttempt === input.attemptId) return { entry };
+        if (next.lastAttempt === input.attemptId || next.steps.at(-1)?.result?.finished) return { entry };
         next.lastAttempt = input.attemptId;
         next.failures++;
         next.retryAt = now() + Math.min(300_000, 2000 * 2 ** Math.min(8, next.failures));

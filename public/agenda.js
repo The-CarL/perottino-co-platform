@@ -191,17 +191,17 @@ async function agendaPage(token) {
   let lastRevision, lastPulse;
   function draw(current, person) {
     message.hidden = person.desiredState === 'fired';
-    if (current.revision !== lastRevision || person.lastPulseAt !== lastPulse) {
+    if (current.revision !== lastRevision || [person.lastPulseAt,person.pulseState].join('|') !== lastPulse) {
       focus.replaceChildren(
         el('p', {}, current.focus || (current.revision ? 'No current focus.' : 'No agenda recorded yet.')),
         ...(current.waitingForDirection ? [directionWait(current)] : []),
         facts([
           ['Role', person.role],
-          ['Last pulse', person.lastPulseAt && [date(person.lastPulseAt), label(person.pulseState)].filter(Boolean).join(' · ')],
+          ['Last pulse', [person.lastPulseAt && date(person.lastPulseAt), person.pulseState && label(person.pulseState)].filter(Boolean).join(' · ')],
           ['Agenda updated', current.updatedAt && date(current.updatedAt)],
           ['Next initiative', current.waitingForDirection ? null : current.nextWakeAt ? date(current.nextWakeAt) : 'None scheduled'],
         ]));
-      lastPulse = person.lastPulseAt;
+      lastPulse = [person.lastPulseAt,person.pulseState].join('|');
     }
     if (current.revision !== lastRevision) {
       goals.replaceChildren(agendaItems(current.goals, 'No goals recorded.'));

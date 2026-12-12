@@ -457,7 +457,7 @@ async function activityPage(token) {
   const filters = Object.fromEntries(['employeeId','kind','status','turnId','since','until']
     .map(key=>[key,routeOption(key)]).filter(([,value])=>value));
   const employee=optionSelect('employeeId',[['','All employees'],['owner','Owner'],...roster.map(a=>[a.id,a.name+' · '+a.role])],filters.employeeId,false);
-  const kinds=['turn.started','turn.deferred','native.shell','native.file','tool.executed','message.posted','mail.sent','file.written','agenda.saved'];
+  const kinds=['turn.started','turn.deferred','native.shell','native.file','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved'];
   const kind=textControl('kind',filters.kind,{required:false,max:80});
   kind.setAttribute('list','activity-kinds');
   const statuses=['started','succeeded','failed','unknown'];
@@ -665,7 +665,7 @@ async function profile(a) {
       ['Manager', nameOf(a.managerId || 'owner')],
       ['Employment', label(a.desiredState || 'active')],
       ['Runtime', a.runtimeStatus],
-      ['Last pulse', a.lastPulseAt ? date(a.lastPulseAt) : null],
+      ['Last pulse', [a.lastPulseAt && date(a.lastPulseAt), a.pulseState].filter(Boolean).join(' · ')],
     ]),
     runtimeSettings,controls,
   );
@@ -746,6 +746,10 @@ function drawThreads(state) {
       b.append(
         el('strong', {}, convoTitle(c, state.admin)),
         el('small', {}, c.type === 'group' ? 'Group · ' + c.members.length + ' members' : 'Direct message'),
+        !state.admin && c.lastMessageAt ? el('small', {},
+          state.unread.has(c.id) ? el('strong', {}, 'New message') : null,
+          correspondenceName(c.lastSenderId) + ' · ' + date(c.lastMessageAt),
+        ) : null,
       );
       return b;
     }),
@@ -759,16 +763,34 @@ function drawThreads(state) {
 }
 async function loadThreads(state, more = false) {
   if (state !== chat) return;
-  const out = await api(state.admin ? 'admin.conversations' : 'conversations.list', {
+  if (!state.admin) {
+    // Participant pages are keyed by conversation ID. New activity can occur on
+    // any page. Fetch metadata only, keeping the selected transcript and draft.
+    const conversations = await collect('conversations.list', 'conversations');
+    if (state !== chat) return;
+    const old = new Map(state.threads.map(c => [c.id, c.lastSeq || 0]));
+    const next = conversations.filter(c => c.members.includes('owner')).sort((a,b) =>
+      (b.lastMessageAt || b.createdAt).localeCompare(a.lastMessageAt || a.createdAt) || a.id.localeCompare(b.id));
+    const changed = !state.lastDirectoryCheck || next.length !== state.threads.length ||
+      next.some((c,i) => c.id !== state.threads[i].id || c.lastSeq !== state.threads[i].lastSeq);
+    for (const c of next) {
+      if (c.lastSenderId === 'owner' || c.id === state.id) state.unread.delete(c.id);
+      else if (state.lastDirectoryCheck && c.lastSeq > (old.get(c.id) || 0)) state.unread.add(c.id);
+    }
+    state.threads = next;
+    state.lastDirectoryCheck = Date.now();
+    if (changed) drawThreads(state);
+    return;
+  }
+  const out = await api('admin.conversations', {
     limit: 50,
-    ...(state.admin && routeOption('employeeId') && {employeeId:routeOption('employeeId')}),
-    ...(state.admin && routeOption('scope') === 'internal' && {employeeOnly:true}),
+    ...(routeOption('employeeId') && {employeeId:routeOption('employeeId')}),
+    ...(routeOption('scope') === 'internal' && {employeeOnly:true}),
     ...(more && state.cursor ? { after: state.cursor } : {}),
   });
   if (state !== chat) return;
-  const incoming = (out.conversations || []).filter((c) => state.admin || c.members.includes('owner'));
   const entries = new Map((more ? state.threads : []).map((c) => [c.id, c]));
-  for (const c of incoming) entries.set(c.id, c);
+  for (const c of out.conversations) entries.set(c.id, c);
   state.threads = [...entries.values()];
   state.cursor = out.next;
   state.lastDirectoryCheck = Date.now();
@@ -784,7 +806,7 @@ async function chatPage(admin, token) {
       class: 'panel conversation',
       'aria-label': admin ? 'Inspected conversation' : 'Selected conversation',
     });
-  const state = { admin, threads: [], list, detail, selection: 0 };
+  const state = { admin, threads: [], list, detail, selection: 0, unread: new Set() };
   chat = state;
   if (!admin)
     actions.append(
@@ -876,7 +898,7 @@ async function deliveryStatus(message) {
     btn('Refresh', () => deliveryStatus(message)),
   );
 }
-function transcriptMessage(msg, showDelivery = false) {
+function transcriptMessage(msg, showDelivery = false, onReply) {
   const own = msg.senderId === 'owner';
   return el(
     'article',
@@ -889,7 +911,8 @@ function transcriptMessage(msg, showDelivery = false) {
       el('time', { datetime: msg.createdAt }, date(msg.createdAt)),
     ),
     el('p', { class: 'bubble' }, protectedMessageText(msg.text)),
-    showDelivery && own && msg.responders?.length
+    onReply && !own ? btn('Reply', () => onReply(msg), { class: 'link' }) : null,
+    showDelivery && msg.responders?.length
       ? btn('Delivery', () => deliveryStatus(msg), { class: 'link delivery' })
       : null,
   );
@@ -903,7 +926,7 @@ function renderMessages(state, keepScroll = false) {
   const prevId = first?.dataset.messageId;
   const rows = [...state.messages.values()].sort((a, b) => a.seq - b.seq);
   transcript.replaceChildren(
-    ...(rows.length ? rows.map((msg) => transcriptMessage(msg, !state.admin)) : [empty('No messages yet.')]),
+    ...(rows.length ? rows.map((msg) => transcriptMessage(msg, true, state.onReply)) : [empty('No messages yet.')]),
   );
   if (keepScroll && prevId) {
     const next = [...transcript.children].find((n) => n.dataset.messageId === prevId);
@@ -943,21 +966,9 @@ function scheduleRefresh(state, ms = 10000) {
     if (chat !== state) return;
     try {
       if (!document.hidden && !dialog.open) {
-        if (!state.lastDirectoryCheck || Date.now() - state.lastDirectoryCheck > 60000) {
-          // Refresh the first page without discarding conversation pages the owner already loaded.
-          const result = await api('conversations.list', { limit: 50 });
-          if (chat !== state) return;
-          const existing = new Set(state.threads.map((c) => c.id));
-          const added = result.conversations.filter(
-            (c) => c.members.includes('owner') && !existing.has(c.id),
-          );
-          if (added.length) {
-            state.threads.unshift(...added);
-            if (!state.cursor) state.cursor = result.next;
-            drawThreads(state);
-          }
-          state.lastDirectoryCheck = Date.now();
-        }
+        if (!state.lastDirectoryCheck || Date.now() - state.lastDirectoryCheck >= 15000)
+          await loadThreads(state);
+        if (chat !== state) return;
         if (state.id) await readMessages(state);
       }
     } catch (error) {
@@ -975,6 +986,8 @@ async function selectThread(state, c) {
   const selection = ++state.selection;
   clearTimeout(refreshTimer);
   state.id = c.id;
+  state.unread.delete(c.id);
+  state.onReply = undefined;
   state.messages = new Map();
   state.before = null;
   drawThreads(state);
@@ -1021,6 +1034,27 @@ function composer(state, c) {
     send = form.querySelector('#send');
   const current = drafts.get(c.id) || { text: '', responders: [] };
   text.value = current.text;
+  let reply = current.reply;
+  const banner = el('div', { role: 'status' });
+  const showReply = () => {
+    banner.replaceChildren();
+    if (reply) banner.append(
+      el('small', {}, 'Replying to ' + correspondenceName(reply.senderId) + ' · ' + date(reply.createdAt)),
+      btn('Cancel reply', () => state.onReply(null), { class: 'link' }),
+    );
+    banner.hidden = !reply;
+  };
+  if (c.type === 'dm') {
+    form.prepend(banner);
+    state.onReply = (message) => {
+      if (text.readOnly || state.id !== c.id) return;
+      reply = message && {id: message.id, senderId: message.senderId, createdAt: message.createdAt};
+      showReply();
+      cache();
+      text.focus();
+    };
+    showReply();
+  }
   form.querySelector('.composer-foot').before(fileLinkPicker(text));
   if (c.type === 'group') {
     const options = c.members
@@ -1032,7 +1066,7 @@ function composer(state, c) {
   }
   const responders = () => [...form.querySelectorAll('[name=responders]:checked')].map((b) => b.value);
   const cache = () => {
-    drafts.set(c.id, { text: text.value, responders: responders() });
+    drafts.set(c.id, { text: text.value, responders: responders(), reply });
     send.disabled = !text.value.trim();
   };
   cache();
@@ -1054,9 +1088,12 @@ function composer(state, c) {
       await change('messages.post', {
         conversationId: c.id,
         text: message,
+        ...(reply && { replyTo: reply.id }),
         ...(c.type === 'group' ? { responders: responders() } : {}),
       });
       drafts.delete(c.id);
+      reply = null;
+      showReply();
       text.value = '';
       state.scrollAfterSend = true;
       if (chat === state && state.selection === selection) {

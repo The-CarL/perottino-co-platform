@@ -14,9 +14,10 @@ export const capabilityFields = {
   'messages.receipts':{peerId:'?string',conversationId:'?string',messageId:'?string',expectedText:'?string',beforeSeq:'?integer'},
   'files.list':{prefix:'?string',after:'?string'}, 'files.read':{path:'string',version:'?integer',offset:'?integer'},
   'files.fromWorkspace':{localPath:'string',path:'string'}, 'files.toWorkspace':{path:'string',version:'integer',localPath:'string'},
-  'files.write':{path:'string',text:'string',expectedVersion:'?integer'}, 'files.versions':{path:'string'},
+  'files.write':{path:'string',text:'string',expectedVersion:'?integer'}, 'files.versions':{path:'string',after:'?string'},
   'soul.get':{}, 'settings.effective':{}, 'settings.summary':{employeeId:'string'}, 'settings.preferences':{},
-  'settings.prefer':{expectedVersion:'integer',field:'string',value:'?string'}, 'knowledge.list':{projectId:'?string'},
+  'settings.prefer':{expectedVersion:'integer',field:'string',value:'?string'}, 'knowledge.list':{projectId:'?string',query:'?string',after:'?string'},
+  'knowledge.read':{projectId:'?string',memoryId:'string',revision:'integer',offset:'?integer'},
   'knowledge.save':{text:'string',projectId:'?string'}, 'knowledge.forget':{memoryId:'string'},
   'search':{query:'string'}, 'browser.list':{}, 'browser.start':{profileId:'?string',url:'?string'},
   'browser.navigate':{sessionId:'string',url:'string'},'browser.read':{sessionId:'string'},
@@ -35,7 +36,7 @@ export const capabilityFields = {
   'project.merge.confirm':{projectId:'string',taskId:'?string',commitSha:'string'},
   'project.handoff':{projectId:'string',branch:'?string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
 };
-const read = ['communications.list','communications.read','directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','settings.summary','settings.preferences','knowledge.list','search',
+const read = ['communications.list','communications.read','directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','settings.summary','settings.preferences','knowledge.list','knowledge.read','search',
   'governance.get','promotion.list','project.list','project.get','project.history','project.review.status'];
 const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.stop','browser.download','browser.screenshot'];
 const write = ['settings.prefer','payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
@@ -179,6 +180,50 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     }
     return small(await call(op,{...input,reviewTaskId:unit.task.id}));
   }
+  if (op === 'messages.receipts') {
+    const page=await call(op,input);
+    // Keep complete per-recipient results for one message even in a company-wide
+    // thread. For large pages expose every status count and allow drill-down by ID.
+    const receipts=page.receipts.map(({messageId,senderId,postedAt,textMatches,deliveries})=>({
+      messageId,senderId,postedAt,...(textMatches!==undefined && {textMatches}),
+      ...(deliveries && {deliveries:deliveries.map(({recipientId,status,attempts})=>({recipientId,status,attempts}))}),
+    }));
+    const result={conversationId:page.conversationId,receipts,...(page.previousBeforeSeq && {previousBeforeSeq:page.previousBeforeSeq})};
+    if(Buffer.byteLength(JSON.stringify(result))<=23_000) return result;
+    return {...result,receipts:receipts.map(({deliveries,...receipt})=>{
+      const counts={};
+      for(const {status} of deliveries ?? []) counts[status]=(counts[status] ?? 0)+1;
+      return {...receipt,deliveryCounts:counts};
+    }),detail:'Use messages.receipts with a messageId for each recipient’s status.'};
+  }
+  if (op === 'files.list' || op === 'files.versions') {
+    // Never clip a page and then give out a cursor past the omitted rows.
+    // A smaller request fits even maximally escaped 500-byte paths.
+    const key=op==='files.list'?'files':'versions';
+    const read=async limit=>{
+      const page=await call(op,{...input,limit});
+      const rows=page[key].map(({path,version,size,encoding,updatedAt,authorId,sha256,parts})=>
+        ({path,version,size,encoding,updatedAt,authorId,sha256,parts}));
+      return {[key]:rows,...(page.next && {next:page.next})};
+    };
+    const result=await read(25);
+    return Buffer.byteLength(JSON.stringify(result))<=10_000 ? result : read(6);
+  }
+  if (op === 'knowledge.list') {
+    const page=await call(op,{...input,limit:8});
+    const memories=page.memories.map(({id,revision,pinned,text,updatedAt,projectId})=>{
+      const excerpt=textChunk(text,0,800);
+      return {id,revision,pinned,updatedAt,...(projectId && {projectId}),text:excerpt.text,...(excerpt.nextOffset && {truncated:true})};
+    });
+    return {memories,...(page.next && {next:page.next})};
+  }
+  if (op === 'knowledge.read') {
+    const {offset=0,...selector}=input;
+    const {memory}=await call(op,selector);
+    const chunk=textChunk(memory.text,offset);
+    if(chunk.error) return chunk;
+    return {memory:{...memory,text:chunk.text},...(chunk.nextOffset && {next:{...selector,offset:chunk.nextOffset}})};
+  }
   if (op === 'communications.list') {
     const page=await execute(op,{...input,limit:6});
     const messages=page.messages.map(({channel,id,conversationId,threadId,at,senderId,members,title,subject,from,to,text})=>({
@@ -197,7 +242,7 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   }
   if(op==='mail.get') {
     const result=await execute(op,input);
-    return small({thread:result.thread,messages:result.messages?.map(({id,subject,text,from,createdAt,attachments})=>({id,subject,from,createdAt,...(attachments?.length && {attachments}),text}))});
+    return small({thread:result.thread,messages:result.messages?.map(({id,subject,text,from,createdAt,attachments,status,processingStatus})=>({id,subject,from,createdAt,status,processingStatus,...(attachments?.length && {attachments}),text}))});
   }
   // SOUL is also a versioned text file. Continue a long tool response with
   // files.read so the next portion stays pinned to the same revision.
@@ -219,15 +264,15 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   return small(await call(op,input));
 }
 
-// A message ID or a file version identifies immutable content for byte-offset continuation.
-function textChunk(text,offset) {
+// Message IDs, file versions and checked memory revisions pin byte-offset continuations.
+function textChunk(text,offset,budget=6000) {
   const bytes=Buffer.from(text);
   if (!Number.isSafeInteger(offset) || offset<0 || offset>bytes.length || (bytes[offset] & 0xc0)===0x80)
     return {error:'The byte offset must be on a character boundary within the selected content.'};
   let end=offset, serializedBytes=0;
   for (const char of bytes.toString('utf8',offset)) {
     serializedBytes+=Buffer.byteLength(JSON.stringify(char))-2;
-    if (serializedBytes>6000) break;
+    if (serializedBytes>budget) break;
     end+=Buffer.byteLength(char);
   }
   return {text:bytes.toString('utf8',offset,end),...(end<bytes.length && {nextOffset:end})};

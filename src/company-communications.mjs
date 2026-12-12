@@ -34,14 +34,14 @@ async function audit(actor,records) {
     fail(503,'Could not record access to company communications.');
 }
 
-function currentMessage(run,conversations,mail) {
+function currentMessage(run,conversations,mail,actor) {
   const threads = new Map();
   function lookupThread(id,read) {
     if (!threads.has(id)) threads.set(id,read());
     return threads.get(id);
   }
   return async (channel,event) => sharedMessage(channel === 'chat'
-    ? await conversations.inspectMessage(event,run,lookupThread)
+    ? await conversations.inspectMessage(event,run,lookupThread,actor==='owner')
     : await mail.inspectMessage(event,run,lookupThread));
 }
 
@@ -53,7 +53,7 @@ export async function readCompanyMessage({actor,input,records,getRun,conversatio
       typeof messageId !== 'string' || !messageFormat.test(messageId)) fail(400,'Invalid company message reference.');
   await audit(actor,records);
   const run = await getRun();
-  const message = run && await currentMessage(run,conversations,mail)(channel,
+  const message = run && await currentMessage(run,conversations,mail,actor)(channel,
     {conversationId:threadId,threadId,messageId});
   if (!message) fail(404,'Message not found in this company.');
   return {message};
@@ -76,7 +76,7 @@ export async function companyCommunications({actor,input,records,getRun,conversa
   await audit(actor,records);
   const messages = [];
   if (!run) return {messages};
-  const read = currentMessage(run,conversations,mail);
+  const read = currentMessage(run,conversations,mail,actor);
   function matches(row) {
     if (employeeId && !row.members.includes(employeeId)) return false;
     return !query || [row.title,row.subject,row.text,row.senderId,row.from,row.to].some(value=>value?.toLowerCase().includes(query));

@@ -72,20 +72,39 @@ export function s3Blobs(bucket, client = new S3Client({maxAttempts:3})) {
     },
   };
 }
-export function createCompanyFiles({records,blobs,employee,listEmployees}) {
+export function createCompanyFiles({records,blobs,employee,listEmployees,now=Date.now}) {
   const receipt = (actor,id) => 'file-request#'+actor+'#'+fileRequest(id);
   const history = path => 'file-history#'+path;
   const revKey = rev => String(rev).padStart(12,'0');
   // The index and immutable bytes are authoritative. A journal also projects the latest
   // committed contents into human-readable S3 keys. A stopped writer can be repaired by the factory.
+  // A content ETag can repeat across revisions (A -> B -> A). Only one writer may
+  // project a path at a time. New revisions keep its lease and advance the durable
+  // target. A lost writer's lease outlasts the longest publisher Lambda (240s).
   async function publish(path) {
     if(!blobs.publish) return;
+    const pk='file-publish', sk=path, publisher=randomUUID();
     for(let i=0;i<4;i++) {
-      const pending=await records.get('file-publish',path);
-      if(!pending) return;
-      const row=await records.get('file-index',path);
-      if((await blobs.publish(row,key=>blobs.get(key)))===false) continue;
-      if(await records.transact([{pk:'file-publish',sk:path,expect:pending.version,value:null}])) return;
+      const pending=await records.get(pk,sk);
+      if(!pending || (pending.until>now() && pending.publisher!==publisher)) return;
+      const value={revision:pending.revision,publisher,until:now()+300_000};
+      if(!await records.transact([{pk,sk,expect:pending.version,value}])) continue;
+      let row, published=false, complete=false;
+      try {
+        row=await records.get('file-index',path);
+        published=(await blobs.publish(row,key=>blobs.get(key)))!==false;
+      } finally {
+        // Keep the target queued on failure, contention, or a newer commit. Check
+        // the actual index even if a late writer outlived its original lease.
+        const [latest,held]=await Promise.all([records.get('file-index',path),records.get(pk,sk)]);
+        if(held?.publisher===publisher) {
+          const current=published && held.revision===row.revision && latest.revision===row.revision;
+          complete=await records.transact([{pk,sk,expect:held.version,value:current?null:{revision:held.revision}}]) && current;
+        } else if(!held && row && latest.revision>row.revision) {
+          await records.transact([{pk,sk,expect:null,value:{revision:latest.revision}}]);
+        }
+      }
+      if(complete) return;
     }
   }
   async function repair() {
@@ -155,7 +174,9 @@ export function createCompanyFiles({records,blobs,employee,listEmployees}) {
       if (soulEmployeeId) v.soulEmployeeId = soulEmployeeId;
       const file = summary(v);
       const pending=blobs.publish && await records.get('file-publish',path);
-      const journal=blobs.publish?[{pk:'file-publish',sk:path,expect:pending?.version ?? null,value:{revision:v.revision}}]:[];
+      const journal=blobs.publish?[{pk:'file-publish',sk:path,expect:pending?.version ?? null,value:{
+        revision:v.revision,...(pending?.publisher && {publisher:pending.publisher,until:pending.until}),
+      }}]:[];
       if(await records.transact([...journal,{pk:'file-index',sk:path,expect:current?.version ?? null,value:v},
         {pk:history(path),sk:revKey(v.revision),expect:null,value:v},{pk:request,sk:'receipt',expect:null,value:{file,signature}},
         ...eventRows('file.written',{actor},request)])) {await publish(path);return {file};}

@@ -157,6 +157,29 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
         UpdateExpression: 'SET #r=:r', ExpressionAttributeNames: { '#r': 'run' },
         ExpressionAttributeValues: { ':owner': lease, ':r': run } }));
     },
+    // Fence both new requests (private run capability) and in-flight writes
+    // (directory binding) before stopping a stalled worker. A heartbeat that
+    // races the sweep must win or be refused after this transaction.
+    async fenceExpired(id, lease, run, pulse) {
+      try {
+        await db.send(new TransactWriteCommand({TransactItems:[
+          {ConditionCheck:{TableName:tableName,Key:{pk:'AGENT#'+id,sk:'PULSE'},
+            ...(pulse ? {ConditionExpression:'#at=:at',ExpressionAttributeNames:{'#at':'at'},ExpressionAttributeValues:{':at':pulse.at}}
+              : {ConditionExpression:'attribute_not_exists(pk)'})}},
+          {Update:{TableName:tableName,Key:{pk:'DIRECTORY',sk:'AGENT#'+id},
+            ConditionExpression:'desiredState=:active AND generation=:g AND taskGeneration=:g AND taskArn=:arn',
+            UpdateExpression:'SET runtimeStatus=:status REMOVE taskArn, taskGeneration, taskBoundAt',
+            ExpressionAttributeValues:{':active':'active',':g':run.generation,':arn':run.arn,':status':'Replacing stalled employee task'}}},
+          {Update:{TableName:tableName,Key:key('RUN#'+id),ConditionExpression:'lockOwner=:owner',
+            UpdateExpression:'SET #r=:run',ExpressionAttributeNames:{'#r':'run'},ExpressionAttributeValues:{':owner':lease,':run':run}}}
+        ]}));
+        return true;
+      } catch (error) {
+        if (error.name === 'TransactionCanceledException' &&
+            error.CancellationReasons?.some(reason => reason.Code === 'ConditionalCheckFailed')) return false;
+        throw error;
+      }
+    },
     async recordLaunch(id, lease, run, company) {
       try {
         await db.send(new TransactWriteCommand({ TransactItems: [

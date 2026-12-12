@@ -158,7 +158,7 @@ async function mailThread(threadId, inspect = false) {
           el('h3', {}, m.from),
           sectionNote('To ' + m.to),
           sectionNote([date(m.createdAt), label(m.direction), label(m.status),
-            m.processingStatus==='deferred' && 'Processing deferred'].filter(Boolean).join(' · ')),
+            m.processingStatus==='deferred' && 'Processing deferred',m.processingStatus==='cancelled' && 'Processing cancelled'].filter(Boolean).join(' · ')),
           el('p', { class: 'mail-text' }, protectedMessageText(m.text)),
           mailAttachmentList(m.attachments),
           !inspect && senders.length ? btn('Reply to this message', () => reply(m), { class: 'link' }) : null,
