@@ -38,16 +38,21 @@ async function fixture(t,cloud) {
 for(const cloud of [false,true]) test('shared workspace and SOUL survive a new company process on '+(cloud?'the S3 protocol':'local disk'),
   {skip:cloud&&!process.env.S3_TEST_ENDPOINT},async t=>{
     const f=await fixture(t,cloud),cmd=f.cmd;
-    const {employee}=await cmd('ceo','employee.hire',{role:'Engineer',requestId:'create-engineer'});
+    const {employee}=await cmd('ceo','employee.hire',{role:'Field Data Curator',requestId:'create-curator'});
     const a=employee.id, path='projects/demo/decision.txt';
     const soul=await cmd(a,'soul.get',{});
     assert.equal(soul.file.path,'agents/'+employee.handle+'/SOUL.md');
+    assert.equal(soul.file.authorId,'system');
+    assert.equal(soul.file.version,1);
+    assert.doesNotMatch(soul.file.text,/Field Data Curator/);
+    assert.equal((await cmd(a,'directory.self',{})).employee.role,'Field Data Curator');
     const own={path:soul.file.path,text:'My role notes',expectedVersion:1,requestId:'own-soul'};
     await assert.rejects(cmd('ceo','files.write',{...own,employeeId:a,soulEmployeeId:a}),{status:403});
-    await cmd(a,'files.write',own);
-    const edit={path:own.path,text:'Owner guidance',expectedVersion:2,requestId:'owner-soul'};
+    await assert.rejects(cmd(a,'files.write',own),{status:403});
+    const edit={path:own.path,text:'Owner guidance',expectedVersion:1,requestId:'owner-soul'};
     await cmd('owner','files.write',edit);
-    await assert.rejects(cmd(a,'files.write',{...own,requestId:'stale-soul'}),{status:409});
+    await assert.rejects(cmd(a,'files.write',edit),{status:403});
+    await assert.rejects(cmd('owner','files.write',{...edit,requestId:'stale-soul'}),{status:409});
     await cmd('ceo','files.write',{...own,path:'agents/'+employee.handle+'/notes.md',expectedVersion:0});
     const first={path,text:'First decision',expectedVersion:0,requestId:'first'};
     assert.equal((await cmd('ceo','files.write',first)).file.version,1);
@@ -61,14 +66,16 @@ for(const cloud of [false,true]) test('shared workspace and SOUL survive a new c
     const one=await cmd(a,'files.part',{contentBase64:'/wA='}),two=await cmd(a,'files.part',{contentBase64:'AQI='});
     const upload={path:'agents/mara/SOUL.md',requestId:'upload',parts:[one.sha256]};
     await assert.rejects(cmd(a,'files.commit',upload),{status:403});
-    await assert.rejects(cmd(a,'files.commit',{...upload,path:own.path}),{status:400});
-    await assert.rejects(cmd(a,'files.write',{...upload,path:own.path,contentBase64:'/wA='}),{status:400});
+    await assert.rejects(cmd(a,'files.commit',{...upload,path:own.path}),{status:403});
+    await assert.rejects(cmd(a,'files.write',{...upload,path:own.path,contentBase64:'/wA='}),{status:403});
+    await assert.rejects(cmd('owner','files.commit',{...upload,path:own.path}),{status:400});
+    await assert.rejects(cmd('owner','files.write',{...upload,path:own.path,contentBase64:'/wA='}),{status:400});
     await cmd(a,'files.commit',{path:'groups/design/image.bin',requestId:'image',parts:[one.sha256,two.sha256]});
     f.restart();
     const restarted=(await cmd(a,'soul.get',{})).file;
     assert.equal(restarted.text,edit.text);
     assert.equal(restarted.authorId,'owner');
-    assert.equal(restarted.version,3);
+    assert.equal(restarted.version,2);
     assert.deepEqual((await cmd('ceo','files.read',{path:own.path})).file,restarted);
     assert.equal((await cmd('owner','soul.get',{employeeId:a})).file.text,edit.text);
     assert.equal((await cmd('ceo','files.read',{path})).file.text,'Corrected decision');

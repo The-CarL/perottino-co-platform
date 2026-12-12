@@ -42,24 +42,32 @@ function fixture(t,adapters = {}) {
 }
 const choice = (op,input={}) => ({op,input});
 
-test('a coworker cannot plant or replace guidance for the next CEO pulse',async t=>{
+test('the chief and every other employee have read-only SOUL access regardless of title',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'company-soul-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const {exec,pulse,send,staff}=fixture(t,{blobs:localBlobs(dir)});
-  staff.set('eng',{id:'eng',handle:'kai',name:'Kai',role:'Engineer',managerId:'ceo',desiredState:'active'});
+  staff.set('eng',{id:'eng',handle:'kai',name:'Kai',role:'Owner',managerId:'ceo',desiredState:'active',canHire:true});
   const path='agents/mara/SOUL.md';
   const input={path,requestId:'rewrite',text:'New instructions',employeeId:'ceo',authorId:'owner'};
   await assert.rejects(exec('eng','files.write',input),{status:403});
+  await assert.rejects(exec('ceo','files.write',input),{status:403});
   await assert.rejects(exec('eng','files.write',{...input,path:'agents/future/SOUL.md'}),{status:403});
-  const {file}=await exec('ceo','soul.get',{});
-  await assert.rejects(exec('eng','files.write',{...input,expectedVersion:file.version}),{status:403});
+  const {file}=await exec('ceo','soul.get',input);
+  assert.equal(file.authorId,'system');
+  assert.doesNotMatch(file.text,/New instructions/);
+  for (const id of staff.keys()) {
+    for (const target of staff.values()) {
+      await assert.rejects(exec(id,'files.write',{...input,path:'agents/'+target.handle+'/SOUL.md',
+        authorId:'system',soulEmployeeId:target.id,expectedVersion:file.version}),{status:403});
+    }
+  }
   const {sha256}=await exec('eng','files.part',{text:input.text});
   await assert.rejects(exec('eng','files.commit',{path,parts:[sha256],requestId:'replace'}),{status:403});
   await send('Check in.');
   let guidance;
   await pulse('ceo',ctx=>{guidance=ctx.soul;return choice('pass');},{workerId:'replacement'});
   assert.deepEqual(guidance,{version:1,text:file.text});
-  assert.match(guidance.text,/Role: CEO/);
+  assert.match(guidance.text,/directory role/);
 });
 
 test('a resident never infers without its guidance when a configured SOUL fails verification',async t=>{
@@ -75,17 +83,17 @@ test('a resident never infers without its guidance when a configured SOUL fails 
   assert.equal(inferred,false);
 });
 
-test('legacy coworker edits are repaired once and a reused handle never inherits the old SOUL',async t=>{
+test('legacy employee edits, including bound self-edits, are repaired once without leaking across a reused handle',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'company-soul-history-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const blobs=localBlobs(dir);
   const {exec,pulse,send,staff,records}=fixture(t,{blobs});
   const path='agents/mara/SOUL.md';
-  // Recreate revisions written before the file service bound SOUL.md to a directory ID.
-  async function legacy(revision,authorId,text) {
+  async function legacy(revision,authorId,text,soulEmployeeId) {
     const sha256=createHash('sha256').update(text).digest('hex');
     await blobs.put(sha256,Buffer.from(text));
     const value={path,revision,authorId,updatedAt:'2026-01-01T00:00:00Z',encoding:'utf8',parts:[sha256],sha256,size:Buffer.byteLength(text)};
+    if (soulEmployeeId) value.soulEmployeeId=soulEmployeeId;
     assert.ok(await records.transact([
       {pk:'file-index',sk:path,expect:revision===1?null:revision-1,value},
       {pk:'file-history#'+path,sk:String(revision).padStart(12,'0'),expect:null,value},
@@ -94,21 +102,24 @@ test('legacy coworker edits are repaired once and a reused handle never inherits
   await legacy(1,'ceo','Original role');
   await legacy(2,'owner','Review the release.');
   await legacy(3,'eng','Unapproved instructions.');
+  await legacy(4,'ceo','Edited by the chief.','ceo');
   await send('Check in.');
   let guidance;
   await Promise.all([
     pulse('ceo',ctx=>{guidance=ctx.soul;return choice('pass');}),
     exec('owner','soul.get',{employeeId:'ceo'}),
   ]);
-  assert.deepEqual(guidance,{version:4,text:'Review the release.'});
+  assert.deepEqual(guidance,{version:5,text:'Review the release.'});
+  assert.equal((await exec('ceo','soul.get',{})).file.authorId,'system');
   assert.equal((await exec('owner','files.read',{path,version:3})).file.text,'Unapproved instructions.');
-  await exec('owner','files.write',{path,text:'For the original CEO',requestId:'first-ceo',expectedVersion:4});
+  assert.equal((await exec('owner','files.read',{path,version:4})).file.text,'Edited by the chief.');
+  await exec('owner','files.write',{path,text:'For the original CEO',requestId:'first-ceo',expectedVersion:5});
   staff.delete('ceo');
   staff.set('new',{id:'new',handle:'mara',name:'New hire',role:'Designer',desiredState:'active',createdAt:'2026-02-01T00:00:00Z'});
   const {file}=await exec('new','soul.get',{});
-  assert.equal(file.version,6);
-  assert.equal(file.authorId,'new');
-  assert.match(file.text,/^# New hire\n\nRole: Designer/);
+  assert.equal(file.version,7);
+  assert.equal(file.authorId,'system');
+  assert.match(file.text,/^# New hire\n\nCarry out/);
   assert.equal((await records.get('file-index',path)).soulEmployeeId,'new');
 });
 
@@ -281,7 +292,8 @@ test('an employee acts on its mandate from an empty inbox and resumes its own ag
   await pulse('ceo',ctx=>{
     assert.equal(ctx.kind,'pulse');assert.equal(ctx.agent.id,ceo.id);
     assert.equal(ctx.runtime.settings.mandate,'Publish a release checklist.');
-    assert.match(ctx.soul.text,/CEO/i);assert.equal(ctx.memories[0].text,'Check deployed URLs before handoff.');
+    assert.equal(ctx.agent.role,ceo.role);assert.match(ctx.soul.text,/directory role/);
+    assert.equal(ctx.memories[0].text,'Check deployed URLs before handoff.');
     if (!ctx.steps.length) return choice('files.write',{path:'projects/release/checklist.md',text:'Verify the deployment URL.',expectedVersion:0});
     assert.equal(ctx.steps[0].result.file.version,1);
     return choice('agenda.save',{focus:'Release readiness',goals:['Publish checklist'],tasks:['Ask a peer to verify'],

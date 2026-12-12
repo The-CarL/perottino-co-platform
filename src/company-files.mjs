@@ -96,17 +96,15 @@ export function createCompanyFiles({records,blobs,employee,listEmployees}) {
   async function write(actor,input,multipart) {
     const path = pathName(input.path);
     const handle = /^agents\/([^/]+)\/SOUL\.md$/.exec(path)?.[1];
-    let soulEmployeeId;
-    if (handle) {
-      // Reserve this exact path even before hire. Never accept a target ID from the upload.
-      const person = actor === 'owner'
-        ? (await listEmployees?.())?.find(row => row.handle === handle)
-        : await employee?.(actor);
-      if (!person?.id || person.handle !== handle || (actor !== 'owner' && actor !== person.id))
-        fail(403,'Only the employee or company owner can edit this SOUL.md.');
-      if (multipart || typeof input.text !== 'string') fail(400,'SOUL.md requires a text document.');
-      soulEmployeeId = person.id;
-    }
+    if (!handle) return persist(actor,path,input,multipart);
+    // The owner is the authenticated console principal. No employee title or grant confers this access.
+    if (actor !== 'owner') fail(403,'Only the company owner can edit SOUL.md.');
+    if (multipart || typeof input.text !== 'string') fail(400,'SOUL.md requires a text document.');
+    const person = (await listEmployees?.())?.find(row => row.handle === handle);
+    if (!person?.id) fail(404,'Employee not found.');
+    return persist(actor,path,input,false,person.id);
+  }
+  async function persist(actor,path,input,multipart,soulEmployeeId) {
     const request = receipt(actor,input.requestId);
     let parts, encoding;
     if (multipart) {
@@ -153,10 +151,11 @@ export function createCompanyFiles({records,blobs,employee,listEmployees}) {
     fail(409,'File has concurrent writers. Retry the same request.');
   }
   async function trustedSoul(person,row) {
-    if (row.encoding !== 'utf8' || (row.authorId !== person.id && row.authorId !== 'owner')) return false;
+    if (row.encoding !== 'utf8') return false;
+    if (row.authorId === 'system') return row.soulEmployeeId === person.id;
+    if (row.authorId !== 'owner') return false;
     if (row.soulEmployeeId !== undefined) return row.soulEmployeeId === person.id;
-    // Older revisions predate the explicit binding. Legacy local profiles have no hire date.
-    if (row.authorId === person.id) return true;
+    // Only legacy owner edits can lack an explicit binding. Local profiles have no hire date.
     if (person.createdAt) return Date.parse(row.updatedAt) >= Date.parse(person.createdAt);
     return (await records.get(history(row.path),revKey(1)))?.authorId === person.id;
   }
@@ -173,16 +172,17 @@ export function createCompanyFiles({records,blobs,employee,listEmployees}) {
   }
   async function soulRevision(person) {
     if(!person) fail(404,'Employee not found.');
-    const path = 'agents/'+person.handle+'/SOUL.md';
+    const path = pathName('agents/'+person.handle+'/SOUL.md');
     for (let attempt=0;attempt<4;attempt++) {
       const head = await records.get('file-index',path);
       if (head && await trustedSoul(person,head)) return head;
-      // Preserve history and repair an old coworker edit without racing an authorized update.
+      // Only the platform generates or restores guidance. No caller-supplied text or job title
+      // enters this path. Keep employee-authored history, including former self-edits, for review.
       const expectedVersion = head?.revision ?? 0;
-      const text = await priorSoul(person,head) ?? '# '+person.name+'\n\nRole: '+person.role+
-        '\n\nCarry out the company mandate within this role. Record decisions and handoffs for coworkers.\n';
+      const text = await priorSoul(person,head) ?? '# '+person.name+
+        '\n\nCarry out the company mandate within your directory role. Record decisions and handoffs for coworkers.\n';
       const requestId = 'soul-'+hash(JSON.stringify([person.id,path,expectedVersion]));
-      try { await write(person.id,{path,expectedVersion,requestId,text},false); }
+      try { await persist('system',path,{expectedVersion,requestId,text},false,person.id); }
       catch(e) { if(e.status !== 409) throw e; }
     }
     fail(409,'SOUL.md changed concurrently. Retry.');

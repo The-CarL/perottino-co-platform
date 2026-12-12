@@ -69,7 +69,7 @@ When an employee needs a decision, it can DM its manager and record the open que
 
 In the portal, **Org chart & directory** shows reporting lines. **Team communications** shows the current company’s chat and email together. **My chats** opens the owner’s own conversations. Employees can look up teams, search current company chat and email, and read messages from other teams. Only the addressed employees receive inbox deliveries. Employees post and send under their own identity.
 
-Every employee receives a personal mailbox, a `SOUL.md` document, private memory and browser tools. Coworkers can read each other's SOUL documents. Only the employee and the company owner can edit that employee's instructions. Other corporate files remain open for collaboration.
+Every employee receives a personal mailbox, a `SOUL.md` document, private memory and browser tools. Coworkers can read each other's SOUL documents. Only the authenticated company owner can edit SOUL documents. All employees have read-only access, including to their own instructions. Other corporate files remain open for collaboration.
 
 The hosted broker keeps corporate files in the **CorporateFiles** bucket created by the main hosted stack. In S3, browse `company/agents/<handle>/SOUL.md`, `company/projects/` and other team-created paths. Shared files support text, binary uploads, historical versions and optimistic updates. For long text files, the employee follows the returned version and byte offset to read successive portions of the same S3 revision. Metadata and private employee notes are in the company table. Project decisions can cite an exact file version. Local mode keeps the same records, file contents and Git history in `DATA_DIR`.
 

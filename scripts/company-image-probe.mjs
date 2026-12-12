@@ -140,6 +140,11 @@ async function apply(phase) {
     // Each phase runs in a fresh employee process. Only the storage broker can
     // carry the agenda, completed source delivery and last decision between them.
     const {agenda} = await execute('agenda.get',{});
+    if (phase==='apply') {
+      const {file}=await execute('soul.get',{});
+      await assert.rejects(execute('files.write',{path:file.path,text:'Replace guidance',
+        expectedVersion:file.version,requestId:'employee-self-edit'}),{status:403});
+    }
     const independent = phase === 'reminder';
     assert.equal(agenda.revision,{apply:1,reminder:2,continue:3}[phase]);
     const state = await runCompanyPulse({actor:{id:'ceo'},workerId:taskArn,execute,mode:'local',

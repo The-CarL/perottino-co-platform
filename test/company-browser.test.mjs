@@ -57,6 +57,7 @@ test('live Chromium takeover, passive public pages, file import and screenshot',
   await invoke('owner','input',{...s,kind:'key',key:'Tab'});await invoke('owner','input',{...s,kind:'type',text:'entered'});
   await invoke('owner','release',s);
   await assert.rejects(invoke('owner','input',{...s,kind:'key',key:'Enter'}),{status:409});
+  await assert.rejects(invoke('eng','screenshot',{...s,path:'agents/eng/SOUL.md'}),{status:403});
   assert.equal((await invoke('eng','screenshot',{...s,path:'reports/verified.jpg'})).file.version,1);
   await invoke('eng','download',{...s,url:origin+'/report.csv',path:'reports/input.csv'});
   const saved=await files.execute('eng','files.read',{path:'reports/input.csv'});

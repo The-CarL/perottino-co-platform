@@ -23,6 +23,7 @@ test('an employee emails a local binary and its recipient downloads the sent ver
   }
   const bytes = randomBytes(270_000);
   await writeFile(path.join(workspace,'engineer','report.pdf'),bytes);
+  await assert.rejects(transfer('engineer','files.fromWorkspace',{localPath:'report.pdf',path:'agents/engineer/SOUL.md'}),{status:403});
   const dest='projects/report.pdf';
   const upload=await transfer('engineer','files.fromWorkspace',{localPath:'report.pdf',path:dest});
   assert.equal(upload.file.size,bytes.length);
