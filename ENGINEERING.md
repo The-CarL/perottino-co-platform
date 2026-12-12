@@ -9,6 +9,8 @@ Carlo owns the AWS account, company mandate, spending authority and release deci
 
 Track open platform features and their next steps here. Keep the item numbers stable so we can refer to a feature by number.
 
+**Current focus** includes #1 GitHub review and merge, #2 production outbound email, and #5 CFO-approved prepaid Visa purchases. Mobile publishing (#3) and cross-service agent identity (#4) are deferred.
+
 1. [ ] **Independent GitHub review and merge.** The review tooling is built. Carlo’s next step is to install the reviewer App on the projects repository and enroll its credentials in Secrets Manager. On the next requested hosted run, a peer should test the submitted commit, approve it through the App, and merge the approved commit under branch protection. The CEO should report the merge SHA on that run’s founder thread. [Reviewer App setup](infra/PROJECTS.md#enroll-the-github-reviewer)
 2. [ ] **Production outbound email.** Follow up on SES production access for requested correspondence and evaluate a provider that permits lawful, automated first-contact business email. Plan for 50–100 external messages per day across the company. Each agent should send from its own address, and replies should follow the existing inbound SES route to the same dashboard thread. Verify that the outbox records delivery failures and complaints and honors opt-outs across agents. [Current email setup](infra/INBOUND-EMAIL.md)
 3. [ ] **Publish Android and iOS apps.** Define how agents will build, test, and sign releases using company developer accounts. An agent should be able to submit both a new app and an update to Google Play and the Apple App Store, follow each submission through review, and verify the released version is available.
