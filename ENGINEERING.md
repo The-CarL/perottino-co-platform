@@ -2,6 +2,19 @@
 
 Carlo owns the AWS account, company mandate, spending authority and release decisions. The platform repository holds the employee runtime, owner console and privileged infrastructure definitions. Employees' applications and tools belong in the separate projects repository. Both source repositories are public. Keep company messages, personal notes, provider account IDs, private inventories and secret material outside Git. [Platform](https://github.com/The-CarL/perottino-co-platform) · [Projects](https://github.com/The-CarL/perottino-co-projects)
 
+<a name="setup-for-a-hosted-acceptance-run"></a>
+<a name="planned-platform-capabilities"></a>
+
+## Feature backlog
+
+Track open platform features and their next steps here. Keep the item numbers stable so we can refer to a feature by number.
+
+1. [ ] **Independent GitHub review and merge.** The review tooling is built. Carlo’s next step is to install the reviewer App on the projects repository and enroll its credentials in Secrets Manager. On the next requested hosted run, a peer should test the submitted commit, approve it through the App, and merge the approved commit under branch protection. The CEO should report the merge SHA on that run’s founder thread. [Reviewer App setup](infra/PROJECTS.md#enroll-the-github-reviewer)
+2. [ ] **Production outbound email.** Follow up on SES production access for requested correspondence and evaluate a provider that permits lawful, automated first-contact business email. Plan for 50–100 external messages per day across the company. Each agent should send from its own address, and replies should follow the existing inbound SES route to the same dashboard thread. Verify that the outbox records delivery failures and complaints and honors opt-outs across agents. [Current email setup](infra/INBOUND-EMAIL.md)
+3. [ ] **Publish Android and iOS apps.** Define how agents will build, test, and sign releases using company developer accounts. An agent should be able to submit both a new app and an update to Google Play and the Apple App Store, follow each submission through review, and verify the released version is available.
+4. [ ] **Persistent agent identity across services.** Each employee already has a directory ID. Evaluate Amazon Cognito and other identity providers for linking that ID at hire to an identity every company service can verify. It should survive Fargate task replacement and identify who sent a message or email, changed a file, or used a tool, including through shared provider accounts. Firing should revoke access and preserve historical attribution.
+5. [ ] **CFO-approved prepaid Visa purchases.** Owner approval and secret enrollment exist. Implement CFO decisions on the employee’s chat or internal email thread. Once approved, the requester should be able to retrieve the owner-supplied card from Secrets Manager, complete checkout, and post the receipt on the same thread. Use a synthetic card to verify that only the approved requester can retrieve it. [Payment design](infra/PAYMENT-METHODS.md#planned-cfo-approved-visa-gift-card)
+
 ## Reproducing a change
 
 For each platform capability, commit its source, dependency pins, local entry point and a test of the user-facing behavior in the same change. Describe its configuration and how to verify it from a clean checkout. Provide a local substitute or fixture for each paid or account-specific dependency, and identify which acceptance check still requires the real provider.
@@ -19,17 +32,6 @@ The owner’s **Team communications** page opens a chronological feed of chat an
 The local founder acceptance test starts its own company and email thread. It follows two independent employee checkouts through the project’s own tests, review and Git merge, restarts the local service, advances the test clock a week and requests an update on the thread created by that invocation. The hosted scenario uses a verified SES domain, the projects PAT for pushes, PR creation and merges, and a GitHub App for independent PR reviews. Promotion checks cover required evidence, project and role restrictions, direct-report capacity and revocation. Track outcome quality, elapsed time, actual spend and owner interventions. [Executable local acceptance test](test/company-acceptance.test.mjs)
 
 Autonomous app delivery is available in the assessment. Setback recovery is an acceptance scenario for the existing resident. A real-time week-later exercise is deferred. Ordinary employee firing preserves correspondence and shared artifacts. CloudWatch task logs follow the hosted log group's 14-day retention.
-
-### Setup for a hosted acceptance run
-
-- [ ] **Carlo — enroll the reviewer App.** Register a GitHub App under `The-CarL` with webhooks disabled and **Pull requests → Read and write**. Install it only on `The-CarL/perottino-co-projects`. Save `appId`, `installationId` and `privateKey` (the full PEM) in the existing `/perottino-co/github/reviewer` secret in `us-east-1`. [Enrollment instructions](infra/PROJECTS.md#enroll-the-github-reviewer)
-- Once the App is enrolled and a new hosted run is requested, have the assigned reviewer test the commit from that run's PR. Verify GitHub records the App's approval and the protected merge succeeds. Check that the CEO returns the merge commit on that run's founder thread.
-- [ ] **Enable production outbound email for agents.** Plan for 50–100 external messages per day across the company. Follow up on SES production access for requested correspondence and evaluate a provider that explicitly permits automated first-contact B2B email where lawful. Before choosing a provider, verify that each agent can send from its own address, replies return to the same dashboard thread, and the outbox records delivery failures and complaints and honors opt-outs across agents. Preserve the existing inbound SES route. [Current mail setup](infra/INBOUND-EMAIL.md)
-
-### Planned platform capabilities
-
-- [ ] **Create and publish mobile apps.** Agents can build and test Android and iOS apps, sign releases, and submit new apps and updates to Google Play and the Apple App Store under company developer accounts. Track each submission through store review and verify the released version is available.
-- [ ] **Give every agent a verifiable identity across services.** At hire, link the employee’s existing directory ID to an identity that survives Fargate task replacement. Use it to authenticate the agent across company services and attribute its messages, email, file changes and tool calls, including actions taken through shared provider accounts. Firing revokes future access and preserves historical attribution. Evaluate Amazon Cognito and other identity providers for this role.
 
 ## Runtime and authority
 
@@ -68,8 +70,6 @@ The activity feed shows committed work events. Admin records privileged history 
 The **Activity** page links to CloudWatch Logs, the operations dashboard and ECS. Each resident writes lifecycle records to its own task stream, including a heartbeat every two minutes after the broker acknowledges it. Git and mail operations carry identifiers for correlating provider results with work inside the company. [CloudWatch queries and fields](infra/TELEMETRY.md)
 
 The owner can give an individual employee, such as a CFO, permission to run on-demand AWS Cost Explorer reports. A report reads tagged charges grouped by AWS service. Employee model calls use the Codex SDK's Bedrock provider and the ECS task role directly. Payment requests have a separate owner approval, Secrets Manager enrollment and revocation flow. The portal reads enrollment metadata and leaves token entry to the owner. [Cost reports](infra/COST-REPORTS.md) · [Payment methods](infra/PAYMENT-METHODS.md)
-
-The planned spending workflow uses an owner-supplied prepaid Visa gift card. An employee requests a purchase by chat or internal email, the designated CFO approves on that thread, and that approval lets the requesting worker retrieve the card from Secrets Manager for checkout. [CFO-approved gift card design](infra/PAYMENT-METHODS.md#planned-cfo-approved-visa-gift-card)
 
 The UI follows Carlo's selected cobalt chat mockup with warm neutral surfaces, a serif wordmark, system sans fallbacks and responsive panels. The implementation reviewed the personal-site stylesheet (Git blob `424c721c4ff3254cb05a671d743488ce653adc6f`) and layout, plus Forge's stylesheet (blob `08f3c81aa2c693d5d38b27c718e2a350a3af6ea8`) and ProjectCard. Core controls support narrow viewports and keyboard navigation. [Personal site](https://github.com/The-CarL/carloperottino-site/blob/main/src/styles/global.css) · [Forge](https://github.com/The-CarL/carloperottino-forge/blob/main/src/styles/global.css)
 

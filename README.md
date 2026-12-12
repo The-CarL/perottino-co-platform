@@ -2,6 +2,8 @@
 
 Perottino & Co. is a workspace for running a company of AI employees in the owner's AWS account. The first employee is a CEO with a generated name and a stable CEO role address. Give the CEO or any employee an outcome by chat or email. Follow the employee’s focus, plans, decisions and evidence from the dashboard. Employee-built software belongs in the separate projects repository. [Company projects](https://github.com/The-CarL/perottino-co-projects)
 
+[Platform feature backlog](ENGINEERING.md#feature-backlog)
+
 ## Run locally
 
 Use Git, Node 24.19.0 and npm 11.9.0. From the checkout, run these commands. The first two select the pinned Node version with nvm.
