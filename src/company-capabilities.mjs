@@ -1,0 +1,297 @@
+import {interactiveResource} from './browser.mjs';
+import {isChiefExecutive} from './executive.mjs';
+import {transferWorkspaceFile} from './mail-workspace.mjs';
+// The runtime supplies the actor, lease and idempotency keys. Decisions
+// describe business inputs only; no decision can call a generic broker command.
+export const capabilityFields = {
+  'directory.team':{employeeId:'?string',after:'?string'},
+  'agenda.history':{after:'?string'}, 'agenda.entry':{revision:'integer'}, 'journal.inspect':{turnId:'string'},
+  'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
+  'cost.report':{start:'?string',end:'?string'},
+  'task.resume':{taskId:'string',clarification:'?string'},
+  'communications.list':{channel:'?string',employeeId:'?string',query:'?string',threadId:'?string',after:'?string'},
+  'communications.read':{channel:'string',threadId:'string',messageId:'string',offset:'?integer'},
+  'messages.receipts':{peerId:'?string',conversationId:'?string',messageId:'?string',expectedText:'?string',beforeSeq:'?integer'},
+  'files.list':{prefix:'?string',after:'?string'}, 'files.read':{path:'string',version:'?integer',offset:'?integer'},
+  'files.fromWorkspace':{localPath:'string',path:'string'}, 'files.toWorkspace':{path:'string',version:'integer',localPath:'string'},
+  'files.write':{path:'string',text:'string',expectedVersion:'?integer'}, 'files.versions':{path:'string',after:'?string'},
+  'soul.get':{}, 'settings.effective':{}, 'settings.summary':{employeeId:'string'}, 'settings.preferences':{},
+  'settings.prefer':{expectedVersion:'integer',field:'string',value:'?string'}, 'knowledge.list':{projectId:'?string',query:'?string',after:'?string'},
+  'knowledge.read':{projectId:'?string',memoryId:'string',revision:'integer',offset:'?integer'},
+  'knowledge.save':{text:'string',projectId:'?string'}, 'knowledge.forget':{memoryId:'string'},
+  'search':{query:'string'}, 'browser.list':{}, 'browser.start':{profileId:'?string',url:'?string'},
+  'browser.navigate':{sessionId:'string',url:'string'},'browser.read':{sessionId:'string'},
+  'browser.input':{sessionId:'string',kind:'inputKind',x:'?integer',y:'?integer',key:'?string',text:'?string'},
+  'browser.download':{sessionId:'string',url:'string',path:'string'},'browser.screenshot':{sessionId:'string',path:'string'},
+  'browser.stop':{sessionId:'string',saveProfile:'?boolean'},
+  'mail.send':{to:'string',subject:'string',text:'?mailBody',attachments:'?attachments'},
+  'mail.reply':{threadId:'string',messageId:'string',text:'?mailBody',attachments:'?attachments'}, 'mail.list':{}, 'mail.get':{threadId:'string'},
+  'promotion.list':{after:'?string'}, 'governance.get':{employeeId:'?string'}, 'promotion.propose':{employeeId:'string',evidenceTaskIds:'?array',evidenceAgendaRevisions:'?integerArray',
+    firstHireCase:'string',projectId:'string',roles:'array',maxDirectReports:'integer'},
+  'promotion.approve':{proposalId:'string'}, 'grant.revoke':{employeeId:'string'},
+  'project.create':{name:'string'}, 'project.list':{goalId:'?string'}, 'project.get':{projectId:'string'},
+  'project.history':{projectId:'string',after:'?string'}, 'project.attach':{projectId:'string',goalId:'string'},
+  'project.review.status':{projectId:'string',taskId:'?string',commitSha:'string'},
+  'project.review':{projectId:'string',taskId:'?string',commitSha:'string',decision:'codeReview',note:'string'},
+  'project.merge.confirm':{projectId:'string',taskId:'?string',commitSha:'string'},
+  'project.handoff':{projectId:'string',branch:'?string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
+};
+const read = ['communications.list','communications.read','directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','settings.summary','settings.preferences','knowledge.list','knowledge.read','search',
+  'governance.get','promotion.list','project.list','project.get','project.history','project.review.status'];
+const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.stop','browser.download','browser.screenshot'];
+const write = ['settings.prefer','payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
+
+// The mail broker identifies the enrolled owner and verified company senders.
+// Unverified external mail can receive a reply but cannot confer employee tool access.
+export function isExternalMail(ctx) {
+  return ctx.kind === 'mail' && ctx.trustedOwner !== true && ctx.externalMail !== false;
+}
+
+export function capabilitiesFor(ctx) {
+  if (isExternalMail(ctx)) return [];
+  if (ctx.kind === 'blocker') return ['files.list','files.read','task.resume'];
+  const ops = [...read,...write,'messages.receipts','project.create','project.handoff','project.review','project.merge.confirm'];
+  if (ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess === true) ops.push('files.fromWorkspace','files.toWorkspace');
+  if (ctx.canReadAwsCosts === true) ops.push('cost.report');
+  if (isChiefExecutive(ctx.agent)) ops.push('promotion.approve','grant.revoke');
+  // Historical work records can still be resumed by their original callers.
+  if (ctx.goal || ctx.task) ops.push('project.attach','task.resume');
+  return ops;
+}
+
+// Defend the journal's bounded footprint independently of any service's response.
+function small(value,budget=10000) {
+  let left=budget;
+  function visit(v) {
+    if (typeof v==='string') {
+      let end=0;
+      for (const char of v) {
+        const bytes=Buffer.byteLength(JSON.stringify(char))-2;
+        if (bytes>left || end+char.length>6000) break;
+        left-=bytes;
+        end+=char.length;
+      }
+      return v.slice(0,end);
+    }
+    if (v===null || typeof v!=='object') return v;
+    const result=Array.isArray(v)?[]:{};
+    for(const [key,child] of Object.entries(v).slice(0,28)) {
+      if(left<120) break;
+      if(child===undefined)continue;
+      if(['contentBase64','dataUrl','token','capability','providerId','claimToken','traceContext','pk','sk'].includes(key)) continue;
+      const overhead=Buffer.byteLength(JSON.stringify(key))+16;
+      if (overhead>left) break;
+      left-=overhead;
+      result[key]=visit(child);
+    }
+    return result;
+  }
+  return visit(value);
+}
+
+// Previous turns may contain private message bodies, artifact contents and
+// provider metadata. Only return the references needed to reconcile an action.
+function journalReferences(value = {}) {
+  const keys=['id','turnId','revision','version','status','role','peerId','employeeId','agentId','projectId','branch','prNumber',
+    'commitSha','sha','previousSha','messageId','conversationId','threadId','to','path','paymentId','proposalId','sessionId'];
+  return Object.fromEntries(keys.filter(key=>['number','string'].includes(typeof value[key])).map(key=>[key,value[key]]));
+}
+
+export async function useCapability(op,input,{ctx,unit,execute,call,browse,signal}) {
+  if (!Object.hasOwn(capabilityFields,op)) throw new Error('Unknown employee capability.');
+  if (op === 'files.fromWorkspace' || op === 'files.toWorkspace') {
+    if (!capabilitiesFor(ctx).includes(op)) throw new Error('This turn has no native employee workspace.');
+    return small(await transferWorkspaceFile(op,input,{execute,call,workspace:process.env.PEROTTINO_WORKSPACE,actorId:ctx.agent.id}));
+  }
+  if (op === 'journal.inspect') {
+    const {entry}=await execute('journal.get',{id:input.turnId});
+    return small({turnId:input.turnId,steps:entry.steps.map(({decision,result},index)=>{
+      const step={index,op:decision.op,input:journalReferences(decision.input),status:result ? 'confirmed' : 'unknown'};
+      if (result) {
+        step.result={...journalReferences(result),...(result.error && {returnedError:true})};
+        for (const kind of ['employee','project','handoff','review','merge','file','payment','proposal','session','thread','message'])
+          if (result[kind]) step.result[kind]=journalReferences(result[kind]);
+      }
+      return step;
+    })});
+  }
+  if (op === 'agenda.history') {
+    const {entries,next}=await execute(op,{...input,limit:10});
+    return {entries:entries.map(({revision,at,decision,evidence})=>({
+      revision,at,decision:decision.slice(0,240),evidenceCount:evidence.length,
+    })),...(next && {next})};
+  }
+  if (op === 'agenda.entry') {
+    const {entry}=await execute(op,input);
+    return small({entry:{revision:entry.revision,at:entry.at,evidence:entry.evidence,decision:entry.decision,reason:entry.reason}},20_000);
+  }
+  if (op === 'settings.prefer') {
+    const {field,expectedVersion}=input;
+    const numeric=['pulseSeconds','initiativeSeconds','maxSteps'].includes(field);
+    const value=input.value==null ? null : numeric && /^\d+$/.test(input.value) ? Number(input.value) : input.value;
+    return small(await call(op,{expectedVersion,preferences:{[field]:value}}));
+  }
+  if (op === 'directory.team') {
+    const {agents} = await execute('directory.list',{});
+    const people = agents.filter(person => person.desiredState !== 'fired');
+    const subject = people.find(person => person.id === (input.employeeId ?? ctx.agent.id));
+    if (!subject) return {error:'Current employee not found.'};
+    const describe = ({id,name,role,handle,managerId}) => ({id,name,role,handle,managerId:managerId ?? null});
+    const manager = people.find(person => person.id === subject.managerId);
+    const reports = people.filter(person => person.managerId === subject.id);
+    const eligible = reports.filter(person => !input.after || person.id > input.after)
+      .sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const page = eligible.slice(0,12);
+    return {employee:describe(subject),manager:manager ? describe(manager) : null,
+      totalReports:reports.length,directReports:page.map(describe),
+      ...(eligible.length > page.length && {nextAfter:page.at(-1).id})};
+  }
+  if (op === 'task.resume' && ctx.kind === 'blocker') {
+    if (input.taskId !== unit.task.id || !input.clarification?.trim()) return {error:'Clarify the blocked task in this notice, or pass.'};
+    const {task} = await call(op,{taskId:unit.task.id,clarification:input.clarification,ifWorkStep:unit.task.workStep});
+    return {taskId:task.id,status:task.status,finished:true};
+  }
+  if (op === 'cost.report') {
+    const {report}=await execute(op,input);
+    return small({report:{...report,serviceCount:report.services.length,services:report.services.slice(0,12)}});
+  }
+  if (op === 'search') {
+    const url='https://html.duckduckgo.com/html/?q='+encodeURIComponent(input.query.slice(0,360));
+    try {
+      const response=await interactiveResource({raw:url,method:'GET',signal});
+      if(response.status===200) {
+        const results=parseSearchResults(response.body.toString('utf8'));
+        if(results.length)return {provider:'DuckDuckGo',results};
+      }
+    }catch(error){signal?.throwIfAborted();}
+    // A credential-free search provider. Resolve and fetch through the ordinary
+    // public reader; result bodies are untrusted reference material.
+    const page=await browse('https://en.wikipedia.org/w/index.php?search='+encodeURIComponent(input.query),{signal});
+    return {provider:'Wikipedia',url:page.url,title:page.title,text:String(page.text).slice(0,4000)};
+  }
+  if (op === 'project.list') return small(await execute(op,{...input,goalId:input.goalId??ctx.goal?.id,limit:12}));
+  if (op === 'project.create' && ctx.goal?.id && unit?.task?.id)
+    return small(await call(op,{...input,goalId:ctx.goal.id,taskId:unit.task.id}));
+  if (op === 'project.handoff' && unit?.task?.id) return small(await call(op,{...input,taskId:unit.task.id}));
+  if (['project.review','project.merge.confirm'].includes(op) && unit?.task?.id) {
+    if (ctx.kind === 'review') {
+      if (input.taskId !== unit.task.id) return {error:'Use the producing task currently under review.'};
+      return small(await call(op,input));
+    }
+    return small(await call(op,{...input,reviewTaskId:unit.task.id}));
+  }
+  if (op === 'messages.receipts') {
+    const page=await call(op,input);
+    // Keep complete per-recipient results for one message even in a company-wide
+    // thread. For large pages expose every status count and allow drill-down by ID.
+    const receipts=page.receipts.map(({messageId,senderId,postedAt,textMatches,deliveries})=>({
+      messageId,senderId,postedAt,...(textMatches!==undefined && {textMatches}),
+      ...(deliveries && {deliveries:deliveries.map(({recipientId,status,attempts})=>({recipientId,status,attempts}))}),
+    }));
+    const result={conversationId:page.conversationId,receipts,...(page.previousBeforeSeq && {previousBeforeSeq:page.previousBeforeSeq})};
+    if(Buffer.byteLength(JSON.stringify(result))<=23_000) return result;
+    return {...result,receipts:receipts.map(({deliveries,...receipt})=>{
+      const counts={};
+      for(const {status} of deliveries ?? []) counts[status]=(counts[status] ?? 0)+1;
+      return {...receipt,deliveryCounts:counts};
+    }),detail:'Use messages.receipts with a messageId for each recipient’s status.'};
+  }
+  if (op === 'files.list' || op === 'files.versions') {
+    // Never clip a page and then give out a cursor past the omitted rows.
+    // A smaller request fits even maximally escaped 500-byte paths.
+    const key=op==='files.list'?'files':'versions';
+    const read=async limit=>{
+      const page=await call(op,{...input,limit});
+      const rows=page[key].map(({path,version,size,encoding,updatedAt,authorId,sha256,parts})=>
+        ({path,version,size,encoding,updatedAt,authorId,sha256,parts}));
+      return {[key]:rows,...(page.next && {next:page.next})};
+    };
+    const result=await read(25);
+    return Buffer.byteLength(JSON.stringify(result))<=10_000 ? result : read(6);
+  }
+  if (op === 'knowledge.list') {
+    const page=await call(op,{...input,limit:8});
+    const memories=page.memories.map(({id,revision,pinned,text,updatedAt,projectId})=>{
+      const excerpt=textChunk(text,0,800);
+      return {id,revision,pinned,updatedAt,...(projectId && {projectId}),text:excerpt.text,...(excerpt.nextOffset && {truncated:true})};
+    });
+    return {memories,...(page.next && {next:page.next})};
+  }
+  if (op === 'knowledge.read') {
+    const {offset=0,...selector}=input;
+    const {memory}=await call(op,selector);
+    const chunk=textChunk(memory.text,offset);
+    if(chunk.error) return chunk;
+    return {memory:{...memory,text:chunk.text},...(chunk.nextOffset && {next:{...selector,offset:chunk.nextOffset}})};
+  }
+  if (op === 'communications.list') {
+    const page=await execute(op,{...input,limit:6});
+    const messages=page.messages.map(({channel,id,conversationId,threadId,at,senderId,members,title,subject,from,to,text})=>({
+      channel,threadId:conversationId ?? threadId,messageId:id,at,senderId,members:members.slice(0,8),memberCount:members.length,
+      ...(title && {title}),...(subject && {subject}),...(from && {from,to}),excerpt:Array.from(text).slice(0,180).join(''),
+    }));
+    return {messages:messages.map(row=>small(row,2400)),...(page.next && {next:page.next})};
+  }
+  if (op === 'communications.read') {
+    const {offset=0,...selector}=input;
+    const {message}=await execute(op,selector);
+    const {text,...metadata}=message;
+    const chunk=textChunk(text,offset);
+    if (chunk.error) return chunk;
+    return {message:{...small(metadata),text:chunk.text},...(chunk.nextOffset && {next:{...selector,offset:chunk.nextOffset}})};
+  }
+  if(op==='mail.get') {
+    const result=await execute(op,input);
+    return small({thread:result.thread,messages:result.messages?.map(({id,subject,text,from,createdAt,attachments,status,processingStatus})=>({id,subject,from,createdAt,status,processingStatus,...(attachments?.length && {attachments}),text}))});
+  }
+  // SOUL is also a versioned text file. Continue a long tool response with
+  // files.read so the next portion stays pinned to the same revision.
+  if(op==='files.read' || op==='soul.get') {
+    const { offset = 0, ...selector } = input;
+    if (!Number.isSafeInteger(offset) || offset < 0 || (offset > 0 && !selector.version))
+      return {error:'Continue with the file version and byte offset supplied in next.'};
+    const {file} = await execute(op,selector);
+    const metadata = small({path:file.path,version:file.version,sha256:file.sha256,size:file.size,
+      ...(op==='soul.get' && {authorId:file.authorId,updatedAt:file.updatedAt,encoding:file.encoding,parts:file.parts})});
+    if (typeof file.text !== 'string') {
+      if (offset) return {error:'Byte offsets apply to text files.'};
+      return {file:{...metadata, ...((file.encoding === 'base64' || file.contentBase64) && {encoding:'binary'})}};
+    }
+    const chunk=textChunk(file.text,offset);
+    if (chunk.error) return chunk;
+    return {file:{...metadata,text:chunk.text},...(chunk.nextOffset && {next:{path:file.path,version:file.version,offset:chunk.nextOffset}})};
+  }
+  return small(await call(op,input));
+}
+
+// Message IDs, file versions and checked memory revisions pin byte-offset continuations.
+function textChunk(text,offset,budget=6000) {
+  const bytes=Buffer.from(text);
+  if (!Number.isSafeInteger(offset) || offset<0 || offset>bytes.length || (bytes[offset] & 0xc0)===0x80)
+    return {error:'The byte offset must be on a character boundary within the selected content.'};
+  let end=offset, serializedBytes=0;
+  for (const char of bytes.toString('utf8',offset)) {
+    serializedBytes+=Buffer.byteLength(JSON.stringify(char))-2;
+    if (serializedBytes>budget) break;
+    end+=Buffer.byteLength(char);
+  }
+  return {text:bytes.toString('utf8',offset,end),...(end<bytes.length && {nextOffset:end})};
+}
+
+export function parseSearchResults(html) {
+  const results=[];
+  const unescape=s=>s.replaceAll('&amp;','&').replaceAll('&quot;','"').replaceAll('&#39;',"'").replaceAll('&lt;','<').replaceAll('&gt;','>');
+  for(const match of html.matchAll(/<a\b([^>]{1,5000})>([\s\S]{1,1500}?)<\/a>/gi)) {
+    if(!/class=["'][^"']*\bresult__a\b/.test(match[1]))continue;
+    const href=/\bhref=["']([^"']+)["']/i.exec(match[1]);if(!href)continue;
+    try {
+      let url=new URL(unescape(href[1]),'https://duckduckgo.com');
+      if(['duckduckgo.com','www.duckduckgo.com'].includes(url.hostname)&&url.searchParams.has('uddg'))url=new URL(url.searchParams.get('uddg'));
+      if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.href.length>2000)continue;
+      const title=unescape(match[2].replace(/<[^>]*>/g,'')).trim().slice(0,240);
+      if(title)results.push({title,url:url.href});
+      if(results.length===8)break;
+    }catch{}
+  }
+  return results;
+}

@@ -1,0 +1,474 @@
+import { withEmployeeTurn } from './company-events.mjs';
+import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { checkCompanyDecision, companySdkDecision, localCompanyDecision } from './company-decisions.mjs';
+import { capabilitiesFor, useCapability, capabilityFields } from './company-capabilities.mjs';
+import { withSpan, operationEvent, spanAttributes } from './telemetry.mjs';
+import { retirementTeam } from './headcount.mjs';
+import { isChiefExecutive } from './executive.mjs';
+
+const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+const leaseMs = 300_000;
+const heartbeatMs = 120_000;
+const pick = (row,keys) => Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key,row[key]]));
+const employee = row => ({...pick(row,['id','handle','name','role','managerId','canHire']),isCeo:isChiefExecutive(row)});
+const message = row => pick(row,['id','senderId','text','seq','replyTo']);
+const terminal = ['agenda.save','ask.manager','reply','pass'];
+const managerCheckMs = 120_000;
+
+function permitted(ctx) {
+  if (ctx.kind === 'mail' && ctx.externalMail && !ctx.trustedOwner) return ctx.message.canReply ? ['reply','pass'] : ['pass'];
+  let ops = ['agenda.save','pass','dm.send','conversations.list','group.create','group.send','browse',...capabilitiesFor(ctx)];
+  if (ctx.agent.managerId || ctx.agent.isCeo) ops.push('ask.manager');
+  if (ctx.kind === 'message') ops.push('reply','memory.save','memory.list');
+  if (ctx.kind === 'mail' && ctx.message.canReply) ops.push('reply');
+  if (ctx.agent.canHire) ops.push('employee.hire','employee.fire');
+  if (ctx.runtime.settings.networkAccess === false) ops = ops.filter(op => !['search','browse'].includes(op) && !op.startsWith('browser.'));
+  return ops;
+}
+
+function inputFor(pulse) {
+  if (pulse.inbox?.delivery) return {kind:'message',...pulse.inbox};
+  if (pulse.mail?.delivery) return {kind:'mail',mail:pulse.mail.delivery};
+  return {kind:'pulse'};
+}
+
+async function contextFor(actor,unit,execute,nativeWorkspace) {
+  const externalMail = unit.kind === 'mail' && unit.mail.external !== false;
+  if (externalMail && !unit.mail.trustedOwner) {
+    const ctx = {kind:'mail',externalMail:true,trustedOwner:false,agent:employee(actor),
+      message:{...pick(unit.mail,['subject','text','canReply']),...(unit.mail.attachments?.length && {attachments:unit.mail.attachments.map(a=>pick(a,['filename','contentType','size']))})}};
+    return {...ctx,allowed:permitted(ctx)};
+  }
+  const [directory,memory,history,soul] = await Promise.all([
+    execute('directory.list',{}), execute('knowledge.list',{limit:8}), execute('agenda.history',{limit:6}),
+    // Embedded services may omit storage. A failed read from configured storage must retry.
+    execute('soul.get',{}).catch(error => { if (error.code !== 'FILES_NOT_CONFIGURED') throw error; }),
+  ]);
+  const people = directory.agents.filter(person => person.desiredState !== 'fired').map(employee);
+  const ctx = {kind:unit.kind,agent:people.find(p=>p.id === actor.id) ?? {...employee(actor),isCeo:false,canHire:false},directory:people,
+    runtime:unit.runtime,canReadAwsCosts:directory.canReadAwsCosts === true,agenda:unit.agenda,
+    recentDecisions:history.entries,memories:memory.memories.map(m=>({...pick(m,['id','pinned']),text:m.text.slice(0,800)})),
+    ...(soul && {soul:{version:soul.file.version,text:soul.file.text}}),
+    ...(nativeWorkspace && {nativeWorkspace:true})};
+  if (unit.kind === 'mail') {
+    ctx.trustedOwner=unit.mail.trustedOwner === true;
+    ctx.externalMail=externalMail;
+    ctx.message=pick(unit.mail,['threadId','messageId','senderId','subject','text','canReply','attachments']);
+    const thread=await execute('mail.get',{threadId:unit.mail.threadId,throughMessageId:unit.mail.messageId,limit:24});
+    ctx.history=(thread.messages ?? []).filter(m=>m.id!==unit.mail.messageId && (m.trustedOwner || ['internal','outbound'].includes(m.direction))).slice(-12)
+      .map(m=>({id:m.id,text:m.text.slice(0,1800),from:m.from}));
+  } else if (unit.kind === 'message') {
+    ctx.conversation=pick(unit.conversation,['id','title','type','members']);
+    ctx.message=message(unit.message);
+    ctx.history=(unit.history ?? []).slice(-16).map(row=>({...message(row),text:row.text.slice(0,2000)}));
+  }
+  return {...ctx,allowed:permitted(ctx)};
+}
+
+function sourceDelivery(unit) {
+  if (unit.kind === 'message') return {channel:'chat',...pick(unit.delivery,['messageId','conversationId','token'])};
+  if (unit.kind === 'mail') return {channel:'mail',deliveryId:unit.mail.id,token:unit.mail.token};
+}
+
+async function release(unit,execute) {
+  const delivery = sourceDelivery(unit);
+  if (!delivery) return;
+  const {channel,...input} = delivery;
+  await execute(channel === 'chat' ? 'deliveries.release' : 'mail.release',input);
+}
+
+function wakeTime(unit,requested,time) {
+  const {initiativeSeconds=900} = unit.runtime.settings;
+  // An employee reminder can be earlier than the next regular inbox poll.
+  if (requested !== undefined) return Math.max(time+5_000,requested);
+  if (unit.kind !== 'pulse' && unit.agenda.nextWakeAt != null) return Math.max(time,unit.agenda.nextWakeAt);
+  return time + initiativeSeconds * 1000;
+}
+
+function isManagerResponse(unit, wait) {
+  if (!wait) return false;
+  if (unit.kind === 'mail') {
+    // Use the immutable sender ID or verified founder route, never a From string.
+    const sender = unit.mail.trustedOwner ? 'owner' : unit.mail.external === false ? unit.mail.senderId : null;
+    return sender === wait.managerId && Date.parse(unit.mail.createdAt) >= wait.askedAt;
+  }
+  return unit.kind === 'message' && unit.message.senderId === wait.managerId &&
+    unit.conversation.id === wait.conversationId && (!unit.message.replyTo || unit.message.replyTo === wait.messageId);
+}
+
+async function checkpoint(unit,execute,id,decision,extra={}) {
+  const {op,input,nextWakeAt}=decision;
+  const state = op === 'agenda.save' ? input : unit.agenda;
+  const delivery = sourceDelivery(unit);
+  const reply = op === 'reply' ? input.text : op === 'agenda.save' ? input.reply : undefined;
+  const wait=unit.agenda.waitingForDirection;
+  const addressedReply=unit.kind==='message' && isManagerResponse(unit,wait) && unit.message.replyTo===wait.messageId;
+  const trusted=unit.kind!=='mail' || unit.mail.trustedOwner===true || unit.mail.external===false;
+  const resolved=wait && trusted && (input.directionResolved ?? addressedReply);
+  if (reply && (!delivery || (unit.kind === 'mail' && !unit.mail.canReply))) throw Object.assign(new Error('No reply route on this pulse.'),{status:400});
+  const note = op === 'reply' ? 'Replied to the incoming message.' : delivery ? 'Read the incoming message.' : 'Checked the personal agenda.';
+  const reason = op === 'reply' ? 'The message called for a response.' : 'No further action selected this turn.';
+  const {agenda} = await execute('agenda.save',{requestId:id,expectedRevision:unit.agenda.revision,
+    ...(decision.terminal && {terminal:decision.terminal}),
+    focus:state.focus,goals:state.goals,tasks:state.tasks,nextWakeAt,decision:input.decision ?? note,
+    reason:input.reason ?? reason,...(resolved && {waitingForDirection:null}),...(input.evidence && {evidence:input.evidence}),...extra,
+    ...(delivery && {delivery:{...delivery,...(reply && {reply})}})});
+  return {revision:agenda.revision,nextWakeAt:agenda.nextWakeAt,finished:true};
+}
+
+// Both the manager DM and checkpoint use the staged decision's stable identity.
+async function askManager(unit,execute,id,decision) {
+  const managerId=decision.managerId;
+  let wait=unit.agenda.waitingForDirection;
+  // Keep a single outstanding request on timer retries. An answer can prompt a
+  // distinct clarification in the same DM, including an unthreaded owner reply.
+  const responding=wait?.managerId===managerId && isManagerResponse(unit,wait);
+  let alreadyAsked=wait?.managerId===managerId;
+  if (responding) {
+    const {message}=await execute('messages.get',{conversationId:wait.conversationId,messageId:wait.messageId});
+    alreadyAsked=(unit.kind==='message' && unit.message.seq <= message.seq) || message.text===decision.input.question.trim();
+  }
+  if (!alreadyAsked) {
+    const {conversation}=await execute('conversations.dm',{peerId:managerId});
+    const {message}=await execute('messages.post',{conversationId:conversation.id,text:decision.input.question,
+      requestId:digest(id,'direction'),responders:managerId==='owner' ? [] : [managerId],
+      ...(responding && unit.kind==='message' && {replyTo:unit.message.id})});
+    wait={managerId,conversationId:conversation.id,messageId:message.id,askedAt:Date.parse(message.createdAt)};
+  }
+  return checkpoint(unit,execute,id,decision,{waitingForDirection:wait,
+    decision:alreadyAsked ? 'Continued waiting for direction.' : 'Asked for direction.',
+    reason:alreadyAsked ? 'The original question is still open.' : 'I need guidance for my next step.',
+    evidence:[wait.conversationId,wait.messageId]});
+}
+
+async function applyTool(unit,ctx,execute,browse,signal,requestId,{op,input}) {
+  const key=suffix=>digest(requestId,suffix);
+  const call=(name,args)=>execute(name,{...args,requestId:key(name)});
+  if (op==='browse'||op==='search') {
+    const {settings}=await execute('settings.effective',{});
+    if(settings.networkAccess===false) return {error:'Public network access is disabled for this employee.'};
+  }
+  const readDocument=(url,options)=>browse(url,{...options,requestId:key('document')});
+  if(Object.hasOwn(capabilityFields,op)) return useCapability(op,input,{ctx,unit,execute,call,browse:readDocument,signal});
+  if (op==='browse') {
+    const page=await readDocument(input.url,{signal});
+    return {url:page.url,title:String(page.title??'').slice(0,300),text:String(page.text??'').slice(0,4000)};
+  }
+  if (op==='employee.hire'||op==='employee.fire') return {employee:employee((await call(op,input)).employee)};
+  if (op==='conversations.list') {
+    const page=await execute(op,{limit:30,...(input.after && {after:input.after})});
+    return {conversations:page.conversations.map(row=>pick(row,['id','title','type'])),...(page.next && {next:page.next})};
+  }
+  if (op==='group.send') {
+    const {conversation}=await execute('conversations.get',{conversationId:input.conversationId});
+    if (conversation.type!=='group') return {error:'Choose a group conversation.'};
+    const {message}=await call('messages.post',input);
+    return {conversationId:conversation.id,messageId:message.id};
+  }
+  if (op === 'dm.send' || op === 'group.create') {
+    const group=op==='group.create';
+    const {conversation}=group ? await call('conversations.group',{title:input.title,members:input.members})
+      : await execute('conversations.dm',{peerId:input.peerId});
+    // A DM always appears in the recipient’s inbox. The recipient decides
+    // whether it needs a response. A group can address particular members.
+    const responders=group ? input.responders : input.peerId!=='owner' ? [input.peerId] : [];
+    const {message}=await call('messages.post',{conversationId:conversation.id,text:input.text,responders});
+    return {conversationId:conversation.id,messageId:message.id};
+  }
+  if (op==='memory.save') {
+    const {memory}=await call(op,{conversationId:ctx.conversation.id,text:input.text,sourceMessageId:ctx.message.id});
+    return {id:memory.id};
+  }
+  if (op==='memory.list') {
+    const {memories}=await execute(op,{conversationId:ctx.conversation.id});
+    return {memories:memories.slice(0,12).map(row=>({id:row.id,text:row.text.slice(0,600)}))};
+  }
+  throw new Error('Unknown company operation.');
+}
+
+// A permanently failing input must not occupy the employee's next turn forever.
+// Keep the original private journal, including any write whose outcome is unknown.
+async function deferFailedTurn(unit,entry,execute,id,{reason='retry_limit'}={}) {
+  const pending = entry.steps.findIndex(step=>!Object.hasOwn(step,'result'));
+  const unfinished = pending < 0 ? 'No final employee decision was confirmed.'
+    : 'The outcome of '+entry.steps[pending].decision.op+' at step '+(pending+1)+' is unknown.';
+  const source = unit.kind==='mail' ? 'mail '+unit.mail.threadId+' / '+unit.mail.messageId
+    : unit.kind==='message' ? 'chat '+unit.conversation.id+' / '+unit.message.id : 'a scheduled initiative';
+  const check = 'Inspect the receipts for turn '+id+' and verify external state before repeating unfinished work.';
+  const tasks = [...unit.agenda.tasks];
+  // Keep manually authored, full-size agendas intact. The failure record also
+  // carries the reconciliation reference when the personal task list is full.
+  if (tasks.length<80 && !tasks.includes(check) &&
+    Buffer.byteLength(JSON.stringify([unit.agenda.focus,unit.agenda.goals,tasks,check]))<23_500) tasks.push(check);
+  const guidanceChanged = reason === 'guidance_changed';
+  const wakeAt = guidanceChanged ? entry.steps[pending]?.decision.continueAt ?? entry.steps[pending]?.decision.nextWakeAt ?? entry.retryAt
+    : entry.retryAt+(unit.runtime.settings.initiativeSeconds ?? 900)*1000;
+  // Deferring an inbound message must never delay the employee's own reminder.
+  // A failed reminder itself still needs its backoff.
+  const nextWakeAt = unit.kind!=='pulse' && unit.agenda.nextWakeAt!=null
+    ? Math.min(unit.agenda.nextWakeAt,wakeAt) : wakeAt;
+  const decision = {op:'pass',input:{directionResolved:false},nextWakeAt};
+  const saved=await checkpoint(unit,execute,digest(id,'defer'),decision,{
+    tasks,deferral:{turnId:id,reasonCode:reason},
+    decision:'Deferred '+source+(guidanceChanged ? ' because operating guidance changed.' : ' after repeated failures.'),
+    reason:unfinished+' '+check,
+    evidence:['turnId='+id,...entry.steps.map((s,i)=>(i+1)+' '+s.decision.op+': '+
+      (!Object.hasOwn(s,'result')?'unconfirmed':s.result.error?'declined':'confirmed'))],
+  });
+  spanAttributes({outcome:'error',status:'deferred',reason,attempt:entry.failures});
+  return saved;
+}
+
+async function adoptSettings(runtime,execute) {
+  for (let attempt=0;attempt<3;attempt++) {
+    if (!runtime.desiredVersion || runtime.desiredVersion===runtime.appliedVersion) return runtime;
+    const adoption=await execute('settings.applied',{version:runtime.desiredVersion});
+    if (adoption.recorded) return {...runtime,appliedVersion:runtime.desiredVersion,appliedAt:adoption.appliedAt};
+    if (attempt<2) runtime=await execute('settings.effective',{});
+  }
+}
+
+export async function runCompanyPulse({actor,execute:command,decide,browse,signal:parentSignal,
+  mode='bedrock',workerId=actor.id,now=Date.now,onSettings=()=>{},onWakeAt=()=>{},nativeWorkspace=false}) {
+  if (!['local','bedrock'].includes(mode)) throw new Error('Invalid company worker mode.');
+  decide ??= mode === 'local' ? localCompanyDecision : companySdkDecision;
+  const lifetime=new AbortController();
+  const signals=parentSignal ? [parentSignal,lifetime.signal] : [lifetime.signal];
+  let signal=AbortSignal.any([...signals,AbortSignal.timeout(30_000)]);
+  const execute=(op,input)=>{signal.throwIfAborted();return command(op,input,signal);};
+  const {agenda,runtimeSettings:polled,...inboxes}=await execute('worker.pulse',{workerId,leaseMs});
+  const unit={...inputFor(inboxes),agenda};
+  const source=unit.message?.id ?? unit.mail?.messageId ?? agenda.revision;
+  const id=digest('employee-turn-v2',actor.id,unit.kind,source);
+  const processTurn=fn=>withEmployeeTurn(actor.id,id,()=>withSpan('work.process',{
+    work_id:id,agent_id:actor.id,work_kind:unit.kind,ecsTaskId:workerId.split('/').at(-1),
+  },fn,{links:unit.delivery?.traceparent ? [{traceparent:unit.delivery.traceparent}] : []}));
+  let runtimeSettings,entry;
+  try {
+    runtimeSettings=await adoptSettings(polled,execute);
+    if (!runtimeSettings) {
+      await release(unit,execute);
+      onWakeAt(now()+1000);
+      return 'idle';
+    }
+    onSettings(runtimeSettings);
+    if (inboxes.waitingForDelivery) return 'idle';
+    unit.runtime=runtimeSettings;
+    if (unit.kind === 'pulse' && !inboxes.resume && agenda.nextWakeAt > now()) {onWakeAt(agenda.nextWakeAt); return 'idle';}
+    ({entry}=await execute('journal.get',{id,expectedRevision:agenda.revision,source:sourceDelivery(unit) ?? {channel:'timer'}}));
+    if (entry.failures >= 3) {
+      const saved=await processTurn(()=>deferFailedTurn(unit,entry,execute,id));
+      onWakeAt(saved.nextWakeAt);
+      return 'deferred';
+    }
+    if (entry.retryAt > now()) {
+      await release(unit,execute);
+      onWakeAt(entry.retryAt);
+      return 'idle';
+    }
+  } catch (error) {
+    // The original signal may have timed out after the claim or agenda pin.
+    // Only release this token. A surviving pin will reclaim the same source.
+    if (error.code==='MANAGER_DENIED') throw error;
+    try {await release(unit,(op,input)=>command(op,input,AbortSignal.timeout(5000)));}
+    catch (cleanup) {
+      if (cleanup.code==='MANAGER_DENIED') throw cleanup;
+      if (![404,409].includes(cleanup.status)) throw new AggregateError([error,cleanup],'Turn setup and lease release failed.');
+    }
+    throw error;
+  }
+  const usableWorkspace=nativeWorkspace && runtimeSettings.settings.networkAccess === true &&
+    !(unit.kind==='mail' && unit.mail.external !== false && !unit.mail.trustedOwner);
+  signal=AbortSignal.any([...signals,AbortSignal.timeout(unit.kind==='pulse' && usableWorkspace ? 600_000 : leaseMs-30_000)]);
+  let heartbeat;
+  if (usableWorkspace) {
+    heartbeat=(async()=>{
+      try {
+        while(!signal.aborted) {
+          const {active}=await execute('worker.heartbeat',{summary:'busy',nextPulseAt:now()+heartbeatMs});
+          if (!active) throw Object.assign(new Error('Inactive employee binding.'),{code:'MANAGER_DENIED'});
+          operationEvent('resident.heartbeat',{agent_id:actor.id,ecsTaskId:workerId.split('/').at(-1),status:'busy'});
+          await sleep(heartbeatMs,undefined,{signal});
+        }
+      } catch(error) {if(!signal.aborted) lifetime.abort(error);}
+    })();
+  }
+  return processTurn(async()=>{
+    try {
+      const ctx=await contextFor(actor,unit,execute,usableWorkspace);
+      if (ctx.agenda) {
+        ctx.turnId=id;
+        ctx.resuming=Boolean(inboxes.resume || entry.steps.length || entry.failures || unit.delivery?.attempts>1 || unit.mail?.attempts>1);
+      }
+      const settings=runtimeSettings.settings;
+      const guidance={ownerVersion:runtimeSettings.ownerVersion,soulVersion:ctx.soul?.version ?? null};
+      if (mode==='bedrock' && !settings.modelId) throw new Error('Missing model configuration.');
+      // Inspect all prior receipts even if the owner reduced the step allowance.
+      // A one-step budget may take one action, then gets a terminal-only
+      // decision with its result. Also finish interrupted turns when the owner
+      // lowered the allowance after the previous tool was already dispatched.
+      const limit=Math.max(2,settings.maxSteps ?? 6,Math.min(6,entry.steps.length+1));
+      for (let index=0;index<limit;index++) {
+        let staged=entry.steps[index];
+        let choiceToStage;
+        if (!staged) {
+          const remaining=limit-index;
+          const allowed=remaining===1 ? ctx.allowed.filter(op=>terminal.includes(op)) : ctx.allowed;
+          const steps=entry.steps.map(s=>({op:s.decision.op,input:s.decision.input,result:s.result}));
+          const modelContext={...ctx,allowed,steps,remainingDecisions:remaining,now:now()};
+          // A reserved closing call after the action budget can only checkpoint
+          // or communicate the result. Do not grant another native execution.
+          if (index >= (settings.maxSteps ?? 6)) delete modelContext.nativeWorkspace;
+          // Native commands may run inside decide(), before journal.stage.
+          // Recheck the owner's settings and SOUL at every SDK boundary.
+          if ((await execute('journal.guidance',{id,guidance})).stale) {
+            await release(unit,execute);
+            onWakeAt(now()+1000);
+            return 'idle';
+          }
+          const choice=checkCompanyDecision(await decide(modelContext,signal,{settings:pick(settings,['modelId','reasoningEffort']),
+            onNativeActivity:event=>command('activity.record',{...event,turnId:id},AbortSignal.timeout(5000))}));
+          if (!allowed.includes(choice.op) || (choice.op==='agenda.save' && choice.input.reply && !ctx.allowed.includes('reply'))) throw new Error('Model selected an unavailable operation.');
+          // Bind a proposed dismissal to the tree the manager actually saw.
+          // A replacement process must never expand it to a newly hired team.
+          if (choice.op==='employee.fire')
+            choice.input.expectedEmployeeIds=retirementTeam(ctx.directory,choice.input.agentId).sort();
+          const chosenAt=now();
+          const askingManager=choice.op==='ask.manager';
+          const nextWakeAt=askingManager && choice.input.nextWakeAt===undefined ? chosenAt+managerCheckMs :
+            wakeTime(unit,choice.input.nextWakeAt,chosenAt);
+          choiceToStage={...choice,nextWakeAt,continueAt:chosenAt+settings.pulseSeconds*1000,
+            ...(askingManager && {managerId:ctx.agent.isCeo ? 'owner' : ctx.agent.managerId})};
+        }
+        if (!staged?.result) {
+          // Rechecking a pending step is idempotent. The broker verifies the
+          // owner revisions even on recovery, after the poll and context reads.
+          const stage=await execute('journal.stage',{id,index,decision:staged?.decision ?? choiceToStage,guidance});
+          if (stage.stale && !staged) {
+            // No broker action was staged. Reconsider the same input on the
+            // next pulse, keeping receipts and the native-work resume flag.
+            await release(unit,execute);
+            onWakeAt(now()+1000);
+            return 'idle';
+          }
+          if (!stage.stale) entry=stage.entry;
+          staged=entry.steps[index];
+          // A missing receipt is ambiguous, including for legacy decisions
+          // without version stamps. Preserve them for reconciliation, never
+          // substitute a fresh decision under a previously used request ID.
+          if (!staged.result && (stage.stale || staged.guidance?.ownerVersion!==guidance.ownerVersion ||
+              staged.guidance?.soulVersion!==guidance.soulVersion)) {
+            const saved=await deferFailedTurn(unit,entry,execute,id,{reason:'guidance_changed'});
+            onWakeAt(saved.nextWakeAt);
+            return 'deferred';
+          }
+        }
+        if (!staged.result) {
+          const {decision}=staged;
+          const requestId=digest(id,index);
+          const result=await withSpan('tool.execute',{command:decision.op,action:decision.op.split('.').at(-1)},async()=>{
+            if (!ctx.allowed.includes(decision.op)) return {error:'This operation is no longer permitted for this employee.'};
+            try {
+              if (terminal.includes(decision.op)) {
+                const finish={...decision,terminal:{id,index}};
+                return decision.op==='ask.manager' ? await askManager(unit,execute,requestId,finish)
+                  : await checkpoint(unit,execute,requestId,finish);
+              }
+              if (decision.op==='employee.fire' && !decision.input.expectedEmployeeIds)
+                return {error:'The previous dismissal lacked a confirmed team. Check the directory before deciding again.'};
+              return await applyTool(unit,ctx,execute,browse,signal,requestId,decision);
+            }
+            catch (error) {
+              // A terminal conflict may be a lease race. Let the resident reclaim
+              // the original source before changing anything else.
+              if (![400,403,404,409,415,422].includes(error.status) || error.code==='MANAGER_DENIED' ||
+                (terminal.includes(decision.op) && error.status!==400)) throw error;
+              if (decision.op==='employee.fire' && error.status===409) {
+                const directory=await execute('directory.list',{});
+                ctx.directory=directory.agents.filter(person=>person.desiredState!=='fired').map(employee);
+                return {error:'Dismissal conflicted with the current team. Review the refreshed directory before deciding again.'};
+              }
+              return {error:error.code==='BROWSER_DOCUMENT_UNREADABLE' ? 'The URL did not return a readable document. Choose another source.' : 'The service declined this action ('+error.status+').'};
+            }
+          });
+          // The agenda transaction already confirmed the terminal step.
+          if (terminal.includes(decision.op) && result.finished) {onWakeAt(result.nextWakeAt);return 'worked';}
+          entry=(await execute('journal.confirm',{id,index,result})).entry;
+          staged=entry.steps[index];
+        }
+        if (staged.result.finished) {onWakeAt(staged.result.nextWakeAt);return 'worked';}
+      }
+      // A declined terminal action can exhaust the allowance. Preserve the
+      // source and confirmed receipts so the next initiative can continue.
+      const brief=unit.kind==='message' ? 'Chat '+unit.conversation.id+' / '+unit.message.id : unit.kind==='mail' ? 'Mail '+unit.mail.threadId+' / '+unit.mail.messageId : 'Personal agenda';
+      const evidence=entry.steps.map(({decision:{op},result})=>JSON.stringify({op,...pick(result,['id','messageId','conversationId','url','status','error']),
+        ...(result.employee && {employeeId:result.employee.id}),...(result.file && {path:result.file.path,version:result.file.version}),
+        ...(result.project && {projectId:result.project.id}),...(result.handoff && {branch:result.handoff.branch,sha:result.handoff.sha})}).slice(0,500));
+      const fallback={op:'pass',input:{directionResolved:false},nextWakeAt:entry.steps.at(-1).decision.continueAt ?? now()+30_000};
+      const saved=await checkpoint(unit,execute,digest(id,'continue'),fallback,{decision:'Continue work from '+brief+'.',
+        reason:'The configured decision allowance was used. Inspect the receipts before continuing.',evidence});
+      onWakeAt(saved.nextWakeAt);
+      return 'worked';
+    } catch (error) {
+      if (!parentSignal?.aborted && error.code!=='MANAGER_DENIED') {
+        const failed=await command('journal.fail',{id,attemptId:randomUUID(),kind:unit.kind,workId:String(source)});
+        const committed=failed.entry.steps.at(-1)?.result;
+        if (committed?.finished) {onWakeAt(committed.nextWakeAt);return 'worked';}
+        if (failed.entry.failures >= 3) {
+          const saved=await deferFailedTurn(unit,failed.entry,command,id);
+          onWakeAt(saved.nextWakeAt);
+          return 'deferred';
+        }
+        try {await release(unit,command);} catch(releaseError) {if (![404,409].includes(releaseError.status)) throw releaseError;}
+      }
+      throw error;
+    }
+  }).finally(async()=>{
+    lifetime.abort();
+    await heartbeat;
+  });
+}
+
+export async function runCompanyResident({ actor, execute, workerId, browse, signal, now = Date.now,
+  wait = (ms,s) => sleep(ms,undefined,{signal:s}), reportFailure = () => {} }) {
+  let heartbeat = 0, failures = 0, idleMs=30_000;
+  const startupDeadline = now() + 30_000;
+  let bound = false;
+  while (!signal.aborted) {
+    let delay = 30_000;
+    try {
+      let nextWakeAt;
+      const state = await runCompanyPulse({ actor,execute,workerId,browse,signal,now,
+        nativeWorkspace:Boolean(process.env.PEROTTINO_WORKSPACE),
+        onWakeAt:value=>{nextWakeAt=value;},
+        onSettings:runtime=>{if(runtime?.settings?.pulseSeconds)idleMs=runtime.settings.pulseSeconds*1000;} });
+      bound = true;
+      delay = state === 'idle' ? Math.min(idleMs,Math.max(1000,(nextWakeAt ?? Infinity)-now())) : 1000;
+      if (state === 'deferred' || now()+delay > heartbeat) {
+        const { active } = await execute('worker.heartbeat',{ summary:state,nextPulseAt:now()+delay },signal);
+        if (!active) return;
+        operationEvent('resident.heartbeat',{agent_id:actor.id,ecsTaskId:workerId.split('/').at(-1),status:state});
+        heartbeat = now()+heartbeatMs;
+      }
+      failures = 0;
+    } catch (error) {
+      if (signal.aborted) return;
+      // A newly launched task can reach the broker before ECS RunTask and the
+      // directory transaction have both published its ARN. All access is gated
+      // during this short grace period; later revocation terminates immediately.
+      if (error.code === 'MANAGER_DENIED' && (bound || now() >= startupDeadline)) return;
+      failures++;
+      const status = error?.status ?? error?.$metadata?.httpStatusCode;
+      const reasons = { 403:'denied', 409:'conflict', 429:'throttled' };
+      let reason = reasons[status] ?? 'other';
+      if (error?.code === 'BINDING_PENDING') reason = 'binding';
+      else if (error instanceof SyntaxError) reason = 'decision_format';
+      else if (error?.name === 'TimeoutError') reason = 'timeout';
+      else if (status >= 500) reason = 'service_unavailable';
+      reportFailure({category:'company_worker',attempt:failures,reason,httpStatus:status});
+      delay = Math.min(300_000,2 ** Math.min(failures,9) * 1000);
+    }
+    try { await wait(delay,signal); } catch (error) { if (!signal.aborted) throw error; }
+  }
+}

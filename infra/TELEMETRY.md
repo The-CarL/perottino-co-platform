@@ -1,0 +1,46 @@
+# Observing active company work
+
+The hosted stack sends application OpenTelemetry spans to AWS X-Ray using signed `PutTraceSegments` calls under the workload role. A bounded in-process batch processor allows 256 queued spans and 25 per export. Set `traceSampleRate` in the private hosted configuration to a number between 0 and 1 to control the fraction of newly created traces recorded. Its default is 1. Workers and the broker emit telemetry for active operations. Residents log startup and stop, and a content-free heartbeat after broker acknowledgement every two minutes while polling. An idle poll does not create an inference or a span. Lambda handlers flush the pending batch before returning.
+
+To follow one employee, open their agenda in the owner portal for focus, reminders, evidence and decisions. In the Fargate worker log group, filter `work.process` by `agent_id` for their timer, chat and mail turns. The ECS task ID distinguishes worker replacements. A `resident.heartbeat` records process liveness. A quiet heartbeat and a future reminder explain why an active employee has made no new model call. A `work.failure` identifies an interrupted turn for follow-up. Agenda text, email bodies, prompts and credential values stay out of operational telemetry.
+
+Use the workload purpose to find a function, for example `employee-api` for employee commands or `mail-outbound` for SES dispatch. Look up its physical resource in the stack when the destination enforces a factory prefix. [Function directory](HOSTED.md#resource-names)
+
+Use the stack’s `OperationsDashboard` and `ResidentFailureAlarmName` outputs to locate the CloudWatch dashboard and alarm. The alarm counts three failed resident operations in five minutes. Nested failures can contribute individually. It records alarm state in CloudWatch. An operator can connect an approved notification destination. Amazon bills custom dashboards, metrics, alarms, logs and traces according to account usage. Sampling reduces trace exports. Structured operation logs and the metrics derived from them are independent of trace sampling.
+
+The dashboard shows worker-reported token usage, failures, HTTP API errors and Lambda errors. Metrics under `Perottino/Company` use the project scope and service as dimensions. Token fields appear only when the native SDK returns usage. Token counts cover the SDK-reported turn and can include cached input. The dashboard provides an operational estimate. AWS billing records remain the source for actual charges.
+
+From the owner portal open **Activity**, then **CloudWatch logs**, **Operations dashboard** or **ECS tasks**. The AWS console uses the operator's own AWS login. The stack output `CompanyLogGroup` identifies the 14-day group. Inside that group, each standalone ECS task writes to `employee/worker/<ECS task ID>`. The same stream is visible in **ECS → cluster → task → Logs**, including stopped tasks while ECS retains their metadata. CloudWatch retains the stream independently. If the roster is empty, set the time range to include a previous run.
+
+The dashboard shows a recent employee activity table and a failures table. Select a time range when an employee was running; each dashboard log widget issues a CloudWatch Logs Insights query. Search for `resident.start`, `resident.heartbeat` or `resident.stop` to see which tasks actually ran. Search by `agent_id`, `ecsTaskId` or `taskId` to follow model usage and tool effects. Nested model and tool spans carry the parent work identifiers. HTTP failures include a numeric status when the provider or broker exposes it.
+
+In the project's 14-day CloudWatch log group, find a failed operation and use its trace ID to inspect related spans. Work that resumes in a fresh trace carries the previous trace and span IDs in the X-Ray segment’s `perottino.links` metadata when the producer supplied a link. Search CloudWatch Logs for `upstreamTraceId` or X-Ray for the `upstream_trace_id` annotation to locate downstream work from the producer. A rejected X-Ray export records a content-free warning at most once per minute per process. The authenticated company's durable events and retry receipts provide the history of committed operations. API Gateway access logs record the request ID, configured route, response status and latency.
+
+```text
+fields @timestamp, service, operation, outcome, reason, attempt, traceId, work_id
+| filter outcome = "error" or operation = "work.failure"
+| sort @timestamp desc
+| limit 50
+```
+
+The application allowlists operation names, identifiers and reason codes. Company text, browser destinations, model output, caller headers, credential overrides and exception text stay out of application telemetry. Internal records may carry W3C `traceparent`. Only the trusted producer or its durable record supplies the parent or link. Keep logs and traces restricted to authorized operators because identifiers reveal relationships among employee activities.
+
+## Employee activity timeline
+
+The owner’s Activity view reads the company’s DynamoDB table. Each personal turn has a stable ID. Opening the turn shows linked business events, broker tool receipts and observed native actions across employee process replacements. Filter by employee, event kind, outcome or time. Turn lookups use their own chronological partition. Other filters read bounded pages of the company event partition, including compatible historical records. The response cursor belongs to the original run and filters.
+
+A native callback consumes the pinned Codex SDK’s shell and file-change lifecycle events. It records an opaque item ID, observed state, and an exit code or file count when supplied. Simple commands may be labeled as tests, Git commits and pushes, or GitHub PR operations. A successful shell exit describes that command. A provider receipt establishes the state of the remote PR, deployment or email. An interrupted stream records an unknown outcome for an open item when possible. A start without a terminal record leaves the outcome unconfirmed. A recording outage emits a telemetry failure and the employee can continue its work.
+
+Company tool starts and returns are committed with their employee journal entries. The timeline links an available trace ID and resource identifiers such as a chat thread, PR and SHA or file checksum and version. Messages, command lines, output, diffs and paths stay in their appropriate company records and employee workspace.
+
+## Local development
+
+To send the same sanitized work spans to a developer-operated OTLP HTTP receiver, start the app with `PEROTTINO_TELEMETRY=otlp`, `PEROTTINO_SERVICE=local` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces`. Without an explicit telemetry mode, applications run locally without exporting. Run `node --test test/telemetry.test.mjs` to exercise W3C propagation, asynchronous links, export to a temporary receiver, dropped private fields, and quiet idle processing.
+
+## Git and email operations
+
+The GitHub review Lambda writes structured records to the hosted company log group under the `git` service. A Git handoff, peer review or merge carries the employee, available work identifiers, exact commit SHA, PR number and outcome. A confirmed merge adds the merge SHA. Use `projectId`, `taskId` and `commitSha` to match these records to the resident employee’s work. Employees record test commands, results and project deployment identifiers in task evidence. Application runtime logs live with the AWS resources that each project provisions.
+
+The mail stack's `mail-in` service records accepted company message IDs and counts ignored recipients or receipts. The `mail-out` service records dispatch attempts, a queued message awaiting sender verification, uncertain sends and SES delivery events. Search for the company's `messageId` to follow a dispatch through its provider receipt. An empty scheduled drain emits no application record. Outbound mail awaiting verification has no send attempt. The `sent` status follows SES acceptance and the `delivered` status follows a matching provider delivery event.
+
+These three provider services use `PEROTTINO_TELEMETRY=logs` and their existing log-writing roles. Correlation fields are searchable in CloudWatch Logs Insights. The exporter and per-operation custom metrics are disabled in this mode. The provider records use the same field allowlist as the company runtime. Mail addresses, subjects, message text, GitHub tokens, review text and submitted files stay in their authorized systems.

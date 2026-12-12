@@ -1,0 +1,60 @@
+.directory-tools, .directory-toggle, .directory-heading, .directory-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.directory-tools {
+  justify-content: space-between;
+  gap: .8rem;
+  margin-bottom: 1.25rem;
+}
+.directory-tools input { width: min(24rem, 100%); }
+.directory-toggle button[aria-pressed="true"] {
+  color: var(--blue);
+  background: var(--wash);
+  border-color: var(--blue);
+}
+.directory-heading { justify-content: space-between; gap: .75rem; margin-bottom: .75rem; }
+.directory-heading h2 { margin: 0; }
+.directory-heading span, .directory-manager, .directory-identity > span { color: var(--soft); }
+.directory-tree, .directory-list, .directory-children { list-style: none; padding: 0; margin: 0; }
+.directory-tree > li + li, .directory-list > li + li, .directory-children > li + li { margin-top: .5rem; }
+.directory-person {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: .4rem .75rem;
+  padding: .8rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+}
+.directory-identity { display: grid; gap: .1rem; min-width: 0; overflow-wrap: anywhere; }
+.directory-identity strong { font-size: 1.06rem; }
+.directory-actions { grid-column: 4; }
+.directory-team { margin: .35rem 0 .7rem; }
+.directory-team > summary {
+  width: fit-content;
+  margin-inline-start: 1.25rem;
+  padding: .25rem .2rem;
+  color: var(--soft);
+  cursor: pointer;
+}
+.directory-children {
+  border-inline-start: 2px solid var(--line);
+  margin-inline-start: 1.4rem;
+  padding: .15rem 0 0 1.3rem;
+}
+.directory-children .directory-children .directory-children .directory-children {
+  margin-inline-start: 0;
+  padding-inline-start: 0;
+  border-inline-start: 0;
+}
+@media (max-width: 700px) {
+  .directory-tools { align-items: stretch; }
+  .directory-person { grid-template-columns: auto minmax(0, 1fr) auto; padding: .65rem; }
+  .directory-actions { grid-column: 2 / -1; }
+  .directory-team > summary { margin-inline-start: .45rem; }
+  .directory-children { margin-inline-start: .55rem; padding-inline-start: .55rem; }
+}
