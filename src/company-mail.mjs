@@ -1,3 +1,4 @@
+import { deliveryBudget } from './foundation-records.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
 import { inCompanyRun } from './company-run.mjs';
@@ -95,7 +96,7 @@ export async function retireMailDeliveries(records,employeeId) {
       !await records.get('mail-references',key)) return false;
   const pk='mail-inbox#'+employeeId;
   const {items,next}=await records.list(pk,{limit:16});
-  if(!items.length) return true;
+  if(!items.length) return !next;
   const changes=await Promise.all(items.map(async delivery=>{
     const msg=await records.get('mail-messages',delivery.messageId);
     if(!msg || msg.recipient!==employeeId) throw failMail(409,'Inconsistent mail delivery.');
@@ -273,14 +274,16 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     if(!msg||msg.recipient!==actor) throw failMail(409,'Inconsistent mail delivery.');
     return msg;
   }
-  async function work(actor,op,input,{checkpoint,durable=false,source}={}) {
+  async function work(actor,op,input,{checkpoint,durable=false,source,reserve,release=[]}={}) {
     if(actor==='owner') throw failMail(403,'Employee mail delivery requires a worker.');
     const pk='mail-inbox#'+actor;
     if(op==='mail.claim') {
       const lease=input.leaseMs??150000;
       if(!Number.isInteger(lease)||lease<1000||lease>300000) throw failMail(400,'Invalid mail lease.');
+      const budget=deliveryBudget();
       return mailRetry(async()=>{
-        const d=source ? await records.get(pk,source.deliveryId) : (await records.list(pk,{limit:1})).items[0];
+        if(!source && !budget.available()) return {delivery:null};
+        const d=source ? await records.get(pk,source.deliveryId) : (await records.list(pk,{limit:1,budget})).items[0];
         if(!d || d.until>now()) return {delivery:null};
         const msg=await deliveryMessage(actor,d);
         if(!durable && !d.durable && d.attempts>=3) {
@@ -288,7 +291,8 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
           return;
         }
         const token=randomUUID(),expires=now()+lease;
-        if(await commitClaim(records,[writeMail(pk,d.sk,{...mailValue(d),until:expires,token,attempts:d.attempts+1,...(durable && {durable:true})},d.version)]))
+        if(await commitClaim(records,[writeMail(pk,d.sk,{...mailValue(d),until:expires,token,attempts:d.attempts+1,...(durable && {durable:true})},d.version),
+            ...(reserve ? [reserve(token,expires)] : [])]))
           return {delivery:{id:d.sk,token,threadId:msg.threadId,messageId:msg.id,createdAt:msg.createdAt,from:msg.from,to:msg.to,subject:msg.subject,text:msg.text,...attachmentFields(msg),
             senderId:msg.sender,external:msg.direction==='inbound',trustedOwner:msg.trustedOwner,canReply:msg.canReply && (msg.direction!=='inbound'||outbound!=='disabled')}};
       });
@@ -301,7 +305,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     }
     activeLease(d,input.token);
     if(op==='mail.release') {
-      const ok=await records.transact([writeMail(pk,d.sk,{id:d.id,messageId:d.messageId,attempts:d.attempts,...(d.durable && {durable:true})},d.version)]);
+      const ok=await records.transact([writeMail(pk,d.sk,{id:d.id,messageId:d.messageId,attempts:d.attempts,...(d.durable && {durable:true})},d.version),...release]);
       if(!ok) throw failMail(409,'Mail delivery lease changed.');
       return {ok:true};
     }
@@ -356,12 +360,14 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       ...(msg.processingStatus && {processingStatus:msg.processingStatus})};
   }
   return {receive,routesForReceipt,canUseSource,inspectMessage,
-    claimForPulse:(actor,input,source)=>work(actor,'mail.claim',input,{durable:true,source}),
+    claimForPulse:(actor,input,source,reserve)=>work(actor,'mail.claim',input,{durable:true,source,reserve}),
+    releaseForPulse:(actor,input,release)=>work(actor,'mail.release',input,{release}),
     async checkLease(actor,source,token) {
       const delivery=await records.get('mail-inbox#'+actor,source.deliveryId);
       activeLease(delivery,token);
       const msg=await deliveryMessage(actor,delivery);
-      return {threadId:msg.threadId,messageId:msg.id};
+      return {threadId:msg.threadId,messageId:msg.id,restricted:msg.direction==='inbound' && !msg.trustedOwner,
+        expiresAt:delivery.until,check:{pk:delivery.pk,sk:delivery.sk,expect:delivery.version,checkOnly:true,value:null}};
     },
     finishWithAgenda:(actor,input,changes)=>work(actor,'mail.finish',input,{checkpoint:changes}),
     async execute(actor,op,input={}) {

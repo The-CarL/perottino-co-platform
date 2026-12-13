@@ -1,3 +1,4 @@
+import { browserOutcome } from './browser-outcome.mjs';
 import { activeEmployeeTurn } from './company-events.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, readFileSync } from 'node:fs';
@@ -398,7 +399,7 @@ export function companyCommand(binding, { client, InvokeCommand, functionName, c
     if (response.FunctionError || !response.Payload?.length) throw new Error('Company broker invocation failed.');
     const body = JSON.parse(Buffer.from(response.Payload).toString('utf8'));
     if (!body.ok) throw Object.assign(new Error('Company broker declined the operation.'),
-      { status:body.status, code:body.code });
+      { status:body.status, code:body.code, ...browserOutcome(body) });
     return body.result;
   };
 }

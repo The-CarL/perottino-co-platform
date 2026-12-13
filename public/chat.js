@@ -64,17 +64,38 @@ async function request(path, body) {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || 'Unable to load this record. Please retry.');
+  if (!response.ok) {
+    const error = new Error(data.error || 'Unable to load this record. Please retry.');
+    error.status = response.status;
+    if (data.code === 'BROWSER_ACTION_UNCERTAIN' || data.code === 'BROWSER_ACTION_REJECTED')
+      Object.assign(error, { outcome: data.outcome, actionId: data.actionId });
+    throw error;
+  }
   return data;
 }
 // An ambiguous response can be retried without creating a duplicate record.
 async function change(op, input, transport = api) {
   const key = JSON.stringify([op, input]);
   const requestId = requestKeys.get(key) || crypto.randomUUID();
+  const browserInput = op === 'browser.input' || op === 'browser.navigate';
   requestKeys.set(key, requestId);
-  const result = await transport(op, { ...input, requestId });
-  requestKeys.delete(key);
-  return result;
+  try {
+    const result = await transport(op, { ...input, requestId });
+    if (browserInput && result.outcome !== 'succeeded') throw new Error('Missing browser receipt.');
+    requestKeys.delete(key);
+    if (op === 'browser.resolve') {
+      for (const [pending, id] of requestKeys)
+        if (id === input.actionId) requestKeys.delete(pending);
+    }
+    return result;
+  } catch (error) {
+    // A lost HTTP response can also hide a successful provider submission.
+    if (browserInput && !error.outcome && (!error.status || error.status >= 500))
+      Object.assign(error, { outcome: 'unknown', actionId: requestId });
+    // Only a confirmed rejection makes a fresh attempt safe.
+    if (error.outcome === 'rejected') requestKeys.delete(key);
+    throw error;
+  }
 }
 const person = (id) => roster.find((a) => a.id === id);
 const isChiefExecutive = (agent) => agent?.isCeo === true || (agent?.isCeo === undefined && agent?.id === 'ceo');
@@ -317,6 +338,7 @@ function auditEventDetails(event) {
     ['messageId', 'Message ID'],
     ['browserSessionId', 'Browser session ID'],
     ['browserProfileId', 'Browser profile ID'],
+    ['browserActionId', 'Browser action ID'],
     ['traceId', 'Trace ID'],
   ]) {
     const value = event[key];
@@ -457,10 +479,10 @@ async function activityPage(token) {
   const filters = Object.fromEntries(['employeeId','kind','status','turnId','since','until']
     .map(key=>[key,routeOption(key)]).filter(([,value])=>value));
   const employee=optionSelect('employeeId',[['','All employees'],['owner','Owner'],...roster.map(a=>[a.id,a.name+' · '+a.role])],filters.employeeId,false);
-  const kinds=['turn.started','turn.deferred','native.shell','native.file','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved'];
+  const kinds=['turn.started','turn.deferred','native.shell','native.file','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved','browser.action','browser.resolved'];
   const kind=textControl('kind',filters.kind,{required:false,max:80});
   kind.setAttribute('list','activity-kinds');
-  const statuses=['started','succeeded','failed','unknown'];
+  const statuses=['started','succeeded','rejected','failed','unknown'];
   if(filters.status&&!statuses.includes(filters.status)) statuses.push(filters.status);
   const outcome=optionSelect('status',[['','All outcomes'],...statuses.map(s=>[s,label(s)])],filters.status,false);
   const timeInput = key => {
@@ -664,10 +686,10 @@ async function profile(a) {
       ['Handle', a.handle],
       ['Manager', nameOf(a.managerId || 'owner')],
       ['Employment', label(a.desiredState || 'active')],
-      ['Runtime', a.runtimeStatus],
+      ['Runtime', a.health ? null : a.runtimeStatus],
       ['Last pulse', [a.lastPulseAt && date(a.lastPulseAt), a.pulseState].filter(Boolean).join(' · ')],
     ]),
-    runtimeSettings,controls,
+    employeeHealth(a), runtimeSettings,controls,
   );
   const {summary}=await api('settings.summary',{employeeId:a.id});
   if(runtimeSettings.isConnected) runtimeSettings.append(facts([['Model',summary.modelId],

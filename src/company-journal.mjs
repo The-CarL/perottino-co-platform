@@ -10,11 +10,12 @@ function bad(message, status = 400) {
   return Object.assign(new Error(message), { status });
 }
 
-function toolEvent(actor,turnId,index,action,status,result={}) {
+function toolEvent(actor,turnId,index,step,status,result={}) {
+  const {decision:{op:action},guidance}=step;
   const receipt=result.handoff??result.review??result.merge??{};
   const reference=(value,shape)=>typeof value==='string' && shape.test(value) ? value : undefined;
   const sha=receipt.sha??receipt.commitSha;
-  return eventRows('tool.executed',{actor,employeeId:actor,turnId,status,...(knownActivityAction(action) && {action}),
+  return eventRows('tool.executed',{actor,employeeId:actor,turnId,status,guidance,...(knownActivityAction(action) && {action}),
     itemId:createToolId(turnId,index),projectId:reference(receipt.projectId??result.project?.id,/^p-[a-f0-9]{32}$/),
     commitSha:reference(sha,/^[a-f0-9]{40}$/),
     prNumber:Number.isSafeInteger(receipt.pr?.number??receipt.prNumber) ? receipt.pr?.number??receipt.prNumber : undefined,
@@ -35,14 +36,16 @@ export async function terminalReceiptWrites(records,actor,requestId,{id,index},r
   if (!step || index!==entry.steps.length-1 || !['agenda.save','ask.manager','pass','reply'].includes(step.decision.op))
     throw bad('Missing terminal decision.',409);
   if (step.result) throw bad('Terminal decision already confirmed.',409);
+  if (step.agendaRevision!==undefined && step.agendaRevision!==result.revision-1)
+    throw bad('The staged agenda decision belongs to an older revision.',409);
   step.result=result;
   entry.failures=entry.retryAt=0;
-  return [{pk,sk:id,expect:row.version,value:{entry}},...toolEvent(actor,id,index,step.decision.op,'succeeded',result)];
+  return [{pk,sk:id,expect:row.version,value:{entry}},...toolEvent(actor,id,index,step,'succeeded',result)];
 }
 
 // Private to the bound worker. Model decisions are durable before any external
 // write. Results contain only bounded, projected receipts, never credentials.
-export function makeCompanyJournal({ records, now = Date.now }) {
+export function makeCompanyJournal({ records, decisionChecks, now = Date.now }) {
   return { async execute(actor, op, input = {}) {
     const id = typeof actor === 'string' ? actor : actor?.id;
     if (!id || id === 'owner') throw bad('Worker identity required.', 403);
@@ -55,6 +58,7 @@ export function makeCompanyJournal({ records, now = Date.now }) {
       if (op === 'journal.get') return { entry };
       const next = structuredClone(entry);
       const events = [];
+      let checks = [];
       if (op === 'journal.fail') {
         if (typeof input.attemptId !== 'string' || input.attemptId.length > 100) throw bad('Invalid attempt.');
         if (next.lastAttempt === input.attemptId || next.steps.at(-1)?.result?.finished) return { entry };
@@ -63,7 +67,7 @@ export function makeCompanyJournal({ records, now = Date.now }) {
         next.retryAt = now() + Math.min(300_000, 2000 * 2 ** Math.min(8, next.failures));
         if (next.failures===3) {
           const index=next.steps.findIndex(step=>!Object.hasOwn(step,'result'));
-          if (index>=0) events.push(...toolEvent(id,sk,index,next.steps[index].decision.op,'unknown'));
+          if (index>=0) events.push(...toolEvent(id,sk,index,next.steps[index],'unknown'));
         }
         if (next.failures === 3 && ['plan','close','task','review','blocker'].includes(input.kind)) {
           const resource = ['plan','close'].includes(input.kind) ? 'goal' : 'task';
@@ -74,32 +78,37 @@ export function makeCompanyJournal({ records, now = Date.now }) {
         const { index } = input;
         if (!Number.isInteger(index) || index < 0 || index >= maxSteps) throw bad('Invalid step.');
         if (op === 'journal.stage') {
-          if (entry.steps[index]) return { entry };
+          const prior=entry.steps[index];
+          // Completed receipts survive guidance changes. An unresolved step
+          // needs a fresh authorization even though it produces no new event.
+          if (prior?.result) return { entry };
+          checks=await decisionChecks(actor,input);
+          if (!checks) return {stale:true};
+          const {ownerVersion,soulVersion}=input.guidance;
+          if (prior) {
+            if (prior.guidance?.ownerVersion!==ownerVersion || prior.guidance?.soulVersion!==soulVersion ||
+                (prior.agendaRevision!==undefined && prior.agendaRevision!==input.expectedRevision)) return {stale:true};
+            if (await records.transact([{pk,sk,expect:row.version,checkOnly:true,value:null},...checks])) return {entry};
+            continue;
+          }
           if (index !== entry.steps.length || (index > 0 && !Object.hasOwn(entry.steps[index - 1], 'result'))) throw bad('Step is not ready.', 409);
           if (!input.decision || typeof input.decision.op !== 'string' || Buffer.byteLength(JSON.stringify(input.decision)) > 20_000) throw bad('Invalid decision.');
           const {op:action,input:details}=input.decision;
           const decision=action.startsWith('payment.') ? {op:action,input:paymentDecisionInput(action,details)} : input.decision;
-          const step={decision};
-          if (input.guidance) {
-            const {ownerVersion,soulVersion}=input.guidance;
-            if (!/^[a-f0-9]{64}$/.test(ownerVersion) ||
-                (soulVersion!==null && (!Number.isSafeInteger(soulVersion) || soulVersion<1)))
-              throw bad('Invalid decision guidance.');
-            step.guidance={ownerVersion,soulVersion};
-          }
+          const step={decision,agendaRevision:input.expectedRevision,guidance:{ownerVersion,soulVersion}};
           next.steps.push(step);
-          events.push(...toolEvent(id,sk,index,action,'started'));
+          events.push(...toolEvent(id,sk,index,step,'started'));
         } else if (op === 'journal.confirm') {
           if (!entry.steps[index]) throw bad('Step has not been staged.', 409);
           if (Object.hasOwn(entry.steps[index], 'result')) return { entry };
           if (!input.result || Buffer.byteLength(JSON.stringify(input.result)) > 24_000) throw bad('Invalid receipt.');
           next.steps[index].result = input.result;
-          events.push(...toolEvent(id,sk,index,next.steps[index].decision.op,input.result.error ? 'failed' : 'succeeded',input.result));
+          events.push(...toolEvent(id,sk,index,next.steps[index],input.result.outcome==='unknown' ? 'unknown' : input.result.error ? 'failed' : 'succeeded',input.result));
           next.failures = 0;
           next.retryAt = 0;
         } else throw bad('Unknown journal command.', 404);
       }
-      if (await records.transact([{ pk, sk, expect: row?.version ?? null, value: { entry: next } },...events])) return { entry: next };
+      if (await records.transact([{ pk, sk, expect: row?.version ?? null, value: { entry: next } },...events,...checks])) return { entry: next };
     }
     throw bad('Concurrent worker journal update.', 503);
   } };

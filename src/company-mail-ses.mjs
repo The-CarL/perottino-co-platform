@@ -55,8 +55,7 @@ export function createMailSender({records,store,transport,attachments,domain,top
     if(event?.operation==='dispatch' && !event.Records) {
       // EventBridge invokes this role-isolated function with a fixed payload once per minute.
       const canStartSend=()=>!context?.getRemainingTimeInMillis || context.getRemainingTimeInMillis()>20000;
-      for(let i=0;i<10 && canStartSend();i++)
-        if(!await dispatchCompanyMail({records,store,transport,attachments,domain,claimRecordsFor,canStartSend})) break;
+      await dispatchCompanyMail({records,store,transport,attachments,domain,claimRecordsFor,canStartSend,limit:10});
       return {ok:true};
     }
     if(!Array.isArray(event?.Records)||!event.Records.length) throw new Error('Unexpected outbound mail event.');

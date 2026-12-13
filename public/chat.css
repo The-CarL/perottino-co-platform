@@ -1043,6 +1043,11 @@ dialog::backdrop {
 .browser-screen:focus-visible {
   outline: 3px solid var(--blue);
 }
+.browser-id, .action-ids code {
+  word-break: break-all;
+  font-size: .82rem;
+}
+.panel:has(.browser-holds) + .resource-grid { margin-block-start: 1rem; }
 @media (max-height: 780px) {
   .sidebar .brand {
     padding-bottom: 15px;
@@ -1072,6 +1077,49 @@ dialog::backdrop {
 }
 .agenda-summary .badge {
   margin-inline-start: 8px;
+}
+.employee-health {
+  margin-block-start: .6rem;
+  padding: .5rem .7rem;
+  background: var(--paper);
+  border-radius: 6px;
+  font-size: .875rem;
+}
+.employee-health dl {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .4rem 1rem;
+  margin: 0;
+}
+.employee-health dt {
+  color: var(--soft);
+  font-weight: 600;
+  font-size: .8rem;
+}
+.employee-health dd { margin: 0; }
+.employee-health dd span { display: inline-block; }
+.action-ids {
+  list-style: none;
+  border-top: 1px solid var(--line);
+  margin-top: .45rem;
+  padding: .4rem 0 0;
+  color: var(--soft);
+}
+.health-warning, .shutdown-pending {
+  color: #785b17;
+  font-weight: 600;
+}
+.shutdown-pending {
+  padding: .75rem 1rem;
+  margin-bottom: 1rem;
+  border: 1px solid #eadcb4;
+  background: #faf2dd;
+  border-radius: 8px;
+}
+@media (max-width: 560px) {
+  .employee-health dl { display: grid; gap: .3rem; }
+  .employee-health dl > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .65rem; }
 }
 .agenda-detail > p, .agenda-items, .agenda-decisions p {
   white-space: pre-wrap;

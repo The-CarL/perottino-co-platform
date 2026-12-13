@@ -221,7 +221,11 @@ export function createCompanyFiles({records,blobs,employee,listEmployees,now=Dat
     fail(409,'SOUL.md changed concurrently. Retry.');
   }
   const ensureSoul = async person => (await soulRevision(person)).path;
-  const currentSoulVersion = async person => (await records.get('file-index','agents/'+person.handle+'/SOUL.md'))?.revision;
+  async function soulSnapshot(person) {
+    const pk='file-index',sk='agents/'+person.handle+'/SOUL.md';
+    const row=await records.get(pk,sk);
+    return {soulVersion:row?.revision ?? null,check:{pk,sk,expect:row?.version ?? null,checkOnly:true,value:null}};
+  }
   async function execute(actor,op,input) {
     if(op === 'soul.get') return read(await soulRevision(await employee(input.employeeId ?? actor)));
     if(op === 'files.write' || op === 'files.commit') return write(actor,input,op === 'files.commit');
@@ -255,5 +259,5 @@ export function createCompanyFiles({records,blobs,employee,listEmployees,now=Dat
     if(hash(body)!==r.parts[i]) fail(503,'File checksum mismatch.');
     return {file:{...file,...(r.encoding==='utf8' && part === undefined ? {text:body.toString()} : {contentBase64:body.toString('base64')})}};
   }
-  return {execute,ensureSoul,currentSoulVersion,repair};
+  return {execute,ensureSoul,soulSnapshot,repair};
 }

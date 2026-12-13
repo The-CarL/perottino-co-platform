@@ -9,12 +9,15 @@ import {createPayments} from '../src/company-payments.mjs';
 import {hostedPaymentSlots,localPaymentSlots} from '../src/payment-slots.mjs';
 import {capabilitiesFor} from '../src/company-capabilities.mjs';
 import {checkCompanyDecision} from '../src/company-decisions.mjs';
-import {makeCompanyJournal} from '../src/company-journal.mjs';
 
 test('invalid payment data is rejected before a worker decision reaches durable storage',async t=>{
   const records=makeSqliteRecords({filename:':memory:'});t.after(()=>records.close());
-  const journal=makeCompanyJournal({records}), id='1'.repeat(64);
-  const stage=decision=>journal.execute('cfo','journal.stage',{id,index:0,decision});
+  const {execute}=createCompanyService({records,store:{employee:id=>({id,role:'CFO',desiredState:'active'})}});
+  const {ownerVersion}=await execute('cfo','settings.effective');
+  const id='1'.repeat(64),guidance={ownerVersion,soulVersion:null};
+  const turn={id,expectedRevision:0,source:{channel:'timer'}};
+  await execute('cfo','journal.get',turn);
+  const stage=decision=>execute('cfo','journal.stage',{...turn,index:0,guidance,decision});
   const reason='A card for a business subscription';
   const cases=[
     ['payment.request',{reason:'Synthetic security code: 123'}],
@@ -33,7 +36,7 @@ test('invalid payment data is rejected before a worker decision reaches durable 
   const decision={op:'payment.request',input:{reason}};
   assert.deepEqual(checkCompanyDecision({op:decision.op,input:{reason,projectId:null}}),decision);
   const stored=await stage({...decision,ignored:'untrusted envelope data'});
-  assert.deepEqual(stored.entry.steps,[{decision}]);
+  assert.deepEqual(stored.entry.steps,[{decision,agendaRevision:0,guidance}]);
 });
 
 test('employees request and track methods privately; owner decisions and local enrollment survive restart',async t=>{

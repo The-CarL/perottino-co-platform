@@ -28,7 +28,7 @@ const knownValues = new Set([
   'navigate','download','screenshot','input','review','close','confirm','active','stopped','expired','granted','revoked',
   'browser_connect','browser_connect_denied','browser_connect_http','browser_connect_network','browser_connect_filesystem',
   'browser_connect_protocol','browser_context','browser_page_origin','browser_action_protocol','browser_action',
-  'idle', 'worked', 'busy', 'deferred', 'retry_limit', 'guidance_changed', 'shutdown', 'binding', 'throttled', 'timeout', 'service_unavailable',
+  'idle', 'worked', 'busy', 'deferred', 'retry_limit', 'guidance_changed', 'agenda_changed', 'shutdown', 'binding', 'throttled', 'timeout', 'service_unavailable',
   'decision_format', 'decision_provider', 'store', 'store_retry', 'store_access', 'aborted', 'other',
   'empty_response', 'invalid_json', 'invalid_action', 'invalid_value', 'invalid_target', 'invalid_delay',
 ]);
@@ -42,7 +42,7 @@ const commandNames = new Set([
   'files.list','files.read','files.write','files.versions','files.part','files.commit','files.fromWorkspace','files.toWorkspace','soul.get',
   'settings.preferences','settings.prefer','settings.summary','settings.applied','settings.effective','settings.get','settings.history','settings.update','settings.restore',
   'knowledge.list','knowledge.read','knowledge.save','knowledge.forget','browser.list','browser.view','browser.start','browser.stop',
-  'browser.takeover','browser.release','browser.profile.grant','browser.profile.revoke','browser.navigate','browser.input',
+  'browser.takeover','browser.release','browser.resolve','browser.profile.grant','browser.profile.revoke','browser.navigate','browser.input',
   'browser.document','browser.read','browser.frame','browser.screenshot','browser.download','governance.get','policy.get','policy.set',
   'promotion.list','promotion.propose','promotion.approve','grant.revoke',
   'project.create','project.list','project.get','project.history',

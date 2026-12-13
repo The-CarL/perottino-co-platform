@@ -143,7 +143,9 @@ test('a replacement finishes an interrupted timer and its staged action before a
   await records.transact([{pk:'work:goals',sk:'old-unit',expect:null,value:{status:'open',accountableId:'engineer'}}]);
   const initial=await pulse('engineer');
   await run('engineer','journal.get',{id,expectedRevision:initial.agenda.revision,source:{channel:'timer'}});
-  await run('engineer','journal.stage',{id,index:0,decision:{op:'dm.send',input:{peerId:'ceo',text:'Work is ready.'}}});
+  await run('engineer','journal.stage',{id,index:0,expectedRevision:initial.agenda.revision,source:{channel:'timer'},
+    guidance:{ownerVersion:initial.runtimeSettings.ownerVersion,soulVersion:null},
+    decision:{op:'dm.send',input:{peerId:'ceo',text:'Work is ready.'}}});
   const message=await post('ceo','engineer');
   const resumed=await reconnect()('engineer','worker.pulse',{workerId:'replacement'});
   assert.equal(resumed.resume,true);

@@ -51,9 +51,13 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
   // A permitted self-preference applies on the next pulse. Only owner changes
   // can invalidate the employee's outstanding decisions within this pulse.
   const ownerVersion=(scopes,rows)=>fingerprint([defaults,revisions(scopes,rows)]);
-  async function currentOwnerVersion(person) {
+  async function ownerSnapshot(person) {
     const scopes=ownerScopes(person);
-    return ownerVersion(scopes,await Promise.all(scopes.map(scope=>records.get('settings',scope))));
+    const rows=await Promise.all(scopes.map(scope=>records.get('settings',scope)));
+    // The public fingerprint uses logical revisions. Fence those very reads,
+    // including absent overrides, with the store's compare-and-swap versions.
+    return {ownerVersion:ownerVersion(scopes,rows),
+      checks:scopes.map((sk,i)=>({pk:'settings',sk,expect:rows[i]?.version ?? null,checkOnly:true,value:null}))};
   }
   async function resolve(actor,input,summary=false) {
     const id=input.employeeId ?? actor;
@@ -166,5 +170,5 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
       ...eventRows(personal?'settings.preference_saved':'settings.published',{actor},requestId)])) return result;
     return (await replay()) ?? fail(409,'Retry after refreshing the settings.');
   }
-  return {execute,effective,currentOwnerVersion};
+  return {execute,effective,ownerSnapshot};
 }

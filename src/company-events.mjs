@@ -9,7 +9,13 @@ export function withEmployeeTurn(employeeId,turnId,fn) {
 }
 export const activeEmployeeTurn = () => turnContext.getStore();
 
-const fields = ['runId','actor','threadId','browserSessionId','browserProfileId','resourceId','managerId','proposalId','reservationId','purpose','amountKind','amountCents', 'projectId', 'commitSha', 'mergeSha', 'prNumber', 'jobId', 'buildId', 'grantId', 'fundingGrantId', 'policyVersion', 'conversationId', 'messageId', 'goalId', 'taskId', 'employeeId', 'assigneeId', 'reviewerId', 'accountableId', 'status', 'reasonCode', 'turnId', 'agendaRevision', 'itemId', 'action', 'exitCode', 'fileCount', 'fileSha256', 'fileVersion'];
+export function validGuidance(value) {
+  return typeof value?.ownerVersion==='string' && /^[a-f0-9]{64}$/.test(value.ownerVersion) &&
+    (value.soulVersion===null || (Number.isSafeInteger(value.soulVersion) && value.soulVersion>0)) &&
+    Object.keys(value).length===2;
+}
+
+const fields = ['runId','actor','threadId','browserSessionId','browserProfileId','browserActionId','resourceId','managerId','proposalId','reservationId','purpose','amountKind','amountCents', 'projectId', 'commitSha', 'mergeSha', 'prNumber', 'jobId', 'buildId', 'grantId', 'fundingGrantId', 'policyVersion', 'conversationId', 'messageId', 'goalId', 'taskId', 'employeeId', 'assigneeId', 'reviewerId', 'accountableId', 'status', 'reasonCode', 'turnId', 'agendaRevision', 'itemId', 'action', 'exitCode', 'fileCount', 'fileSha256', 'fileVersion'];
 
 // This allowlist is the public audit schema. Business content belongs in its
 // access-controlled record, never inside a company activity row.
@@ -18,6 +24,10 @@ export function eventRows(kind, attributes, eventId, timestamp = Date.now()) {
   const id = createHash('sha256').update(JSON.stringify([kind, attributes.actor, eventId])).digest('hex');
   const scope = activeEmployeeTurn();
   const value = { id, kind, at: new Date(timestamp).toISOString(), ...(scope && {turnId:scope.turnId}) };
+  if (validGuidance(attributes.guidance)) {
+    const {ownerVersion,soulVersion}=attributes.guidance;
+    value.guidance={ownerVersion,soulVersion};
+  }
   for (const key of fields) {
     const item = attributes[key];
     if (key==='exitCode' && Number.isSafeInteger(item) && item>=-255 && item<=255) value[key]=item;

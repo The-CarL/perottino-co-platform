@@ -1,3 +1,4 @@
+import { deliveryBudget } from './foundation-records.mjs';
 import { operationEvent, operationFailure } from './telemetry.mjs';
 import { mailActivity, mailRoute, mailRetry, mailValue, writeMail } from './company-mail.mjs';
 
@@ -99,10 +100,26 @@ async function finishAttempt(records,id,kind,now,diagnostic,reason=kind,httpStat
   });
 }
 
-export async function dispatchCompanyMail({records,store,domain,transport,attachments,now=Date.now,claimRecordsFor,canStartSend}) {
-  const {items:[stale]}=await records.list('mail-attempts',{limit:1});
+export async function dispatchCompanyMail(options) {
+  const {records,now=Date.now,canStartSend,limit=1}=options;
+  const budget=deliveryBudget({canRead:canStartSend});
+  if(!budget.available()) return false;
+  // Reserve one page for stale attempts so a cold index cannot starve sends.
+  const {items:[stale]}=await records.list('mail-attempts',{limit:1,budget:{...budget,remaining:1}});
+  budget.remaining--;
   if(stale && stale.deadline<=now()) await finishAttempt(records,stale.id,'uncertain',now,undefined,'stale_attempt');
-  const {items:[q]}=await records.list('mail-outbox',{limit:1});
+  if(!budget.available()) return false;
+  const {items}=await records.list('mail-outbox',{limit,budget});
+  let dispatched=false;
+  for(const q of items) {
+    if(canStartSend && !canStartSend()) break;
+    if(!await dispatchOne(q,options)) break;
+    dispatched=true;
+  }
+  return dispatched;
+}
+
+async function dispatchOne(q,{records,store,domain,transport,attachments,now=Date.now,claimRecordsFor,canStartSend}) {
   if(!q || q.at>now()) return false;
   const m=await records.get('mail-messages',q.id);
   if(!m||m.status!=='queued') {await records.transact([drop(q)]);return true;}

@@ -17,7 +17,7 @@ async function browsersPage(token) {
   who.onchange = () => {
     location.hash = routeTo('browsers', { employeeId: who.value });
   };
-  const { sessions, profiles, catalog = [] } = await api('browser.list', { employeeId });
+  const { sessions, profiles, catalog = [], holds = [] } = await api('browser.list', { employeeId });
   if (token !== revision) return;
   if (person(employeeId)?.desiredState === 'active')
     actions.append(btn('Start browser', () => startBrowser(employeeId, profiles), { class: 'primary' }));
@@ -27,7 +27,7 @@ async function browsersPage(token) {
       rowChoice(
         nameOf(s.employeeId),
         [s.profileId || 'Clean profile', 'Expires ' + date(s.expiresAt)].join(' · '),
-        () => browserDialog(s),
+        () => browserDialog(s, holds),
         status(s.status),
       ),
     'No browser sessions.',
@@ -57,6 +57,7 @@ async function browsersPage(token) {
   );
   content.replaceChildren(
     el('div', { class: 'resource-toolbar' }, field('Employee browsers', who)),
+    ...(holds.length ? [panel('Unresolved browser actions', el('ul', { class: 'rows browser-holds' }, holds.map(browserHold)))] : []),
     el(
       'div',
       { class: 'resource-grid' },
@@ -68,7 +69,60 @@ async function browsersPage(token) {
       ),
     ),
   );
-  if (selected) await browserDialog(selected);
+  if (selected) await browserDialog(selected, holds);
+}
+
+function browserHold(hold) {
+  return el('li', { class: 'row' },
+    el('strong', {}, label(hold.op) + (hold.busyUntil > Date.now() ? ' · Awaiting confirmation' : ' · Outcome unknown')),
+    browserActionFacts(hold),
+    btn('Review outcome', () => reviewBrowserOutcome(hold)));
+}
+
+function browserActionFacts(hold) {
+  return facts([
+    ['Employee', nameOf(hold.employeeId)],
+    ['Attempted', date(hold.at)],
+    ['Action ID', el('code', { class: 'browser-id' }, hold.actionId)],
+    ['Session ID', el('code', { class: 'browser-id' }, hold.sessionId)],
+  ]);
+}
+
+function reviewBrowserOutcome(hold) {
+  const outcome = optionSelect('outcome', [
+    ['', 'Select a verified result'],
+    ['succeeded', 'Succeeded · Action took place'],
+    ['rejected', 'Rejected · Action did not take place'],
+  ]);
+  const evidence = textControl('evidence', '', { multiline: true, max: 1000 });
+  form('Review browser outcome', [
+    browserActionFacts(hold),
+    sectionNote('Check the page, receipt or order history without submitting again. If the outcome is still unknown, cancel to keep the hold.'),
+    field('Verified outcome', outcome),
+    sectionNote('A confirmed rejection allows another attempt.'),
+    field('Evidence', evidence),
+    sectionNote('Record how you verified the result. Omit passwords and payment details.'),
+  ], 'Record outcome', async (data) => {
+    const notes = data.get('evidence').trim();
+    if (!notes) throw new Error('Describe the evidence for this result.');
+    const result = await change('browser.resolve', {
+      sessionId: hold.sessionId, actionId: hold.actionId, outcome: data.get('outcome'), evidence: notes,
+    });
+    await render();
+    if (page === 'browsers')
+      content.prepend(el('p', { class: 'section-note', role: 'status' },
+        'Outcome recorded · ' + label(result.outcome) + ' · Action ID ', el('code', { class: 'browser-id' }, hold.actionId)));
+  });
+  if (hold.busyUntil > Date.now()) {
+    const submit = dialog.querySelector('button[type="submit"]');
+    const notice = el('p', { class: 'health-warning', role: 'status' }, 'The action may still be running. Wait for it to finish before recording an outcome.');
+    submit.disabled = true;
+    outcome.closest('label').before(notice);
+    setTimeout(() => {
+      notice.remove();
+      submit.disabled = false;
+    }, hold.busyUntil - Date.now());
+  }
 }
 function grantBrowserProfile(employeeId, catalog) {
   const profile = optionSelect(
@@ -142,10 +196,10 @@ const browserKeys = [
   'PageUp',
   'PageDown',
 ];
-async function browserDialog(session) {
+async function browserDialog(session, holds = person(session.employeeId)?.health?.unresolved) {
   const sessionId = session.id,
     active = session.status === 'active';
-  let owned = session.controller === 'owner',
+  let held = Boolean(holds?.length), owned = session.controller === 'owner',
     timer,
     pendingFrame,
     commands = Promise.resolve(),
@@ -160,6 +214,7 @@ async function browserDialog(session) {
   });
   const state = el('p', { class: 'section-note', role: 'status' });
   const message = el('p', { class: 'error', role: 'alert', hidden: true });
+  const frameError = el('p', { class: 'error', role: 'alert', hidden: true });
   const controls = el('div', { class: 'actions' });
   const inputForm = el('div', { class: 'stack' });
   const address = textControl('url', '', { type: 'url' }),
@@ -169,14 +224,14 @@ async function browserDialog(session) {
     browserKeys.map((k) => [k, k]),
   );
   const enable = () => {
-    state.textContent = active
+    state.textContent = held ? 'Browser input is on hold until the outcome is verified.' : active
       ? owned
         ? 'You have control.'
         : 'Employee has control.'
       : 'Session ' + label(session.status).toLowerCase() + '.';
-    frame.classList.toggle('owner', owned && active);
-    inputForm.hidden = !owned || !active;
-    frame.tabIndex = owned && active ? 0 : -1;
+    frame.classList.toggle('owner', owned && active && !held);
+    inputForm.hidden = !owned || !active || held;
+    frame.tabIndex = owned && active && !held ? 0 : -1;
   };
   const live = () => frame.isConnected && dialog.open && !document.hidden;
   async function refresh() {
@@ -206,12 +261,12 @@ async function browserDialog(session) {
         draw();
       }
       failedFrames = 0;
-      message.hidden = true;
+      frameError.hidden = true;
     } catch (err) {
       if (!live()) return;
       failedFrames++;
-      message.textContent = err.message;
-      message.hidden = false;
+      frameError.textContent = err.message;
+      frameError.hidden = false;
     } finally {
       pendingFrame = undefined;
     }
@@ -223,15 +278,25 @@ async function browserDialog(session) {
     queuedCommands++;
     commands = commands.then(async () => {
       await pendingFrame?.catch(() => {});
-      message.hidden = true;
       try {
-        await change(op, { sessionId, ...data });
+        if (held && ['browser.input', 'browser.navigate'].includes(op)) return;
+        message.hidden = true;
+        const result = await change(op, { sessionId, ...data });
         if (op === 'browser.takeover') owned = true;
         if (op === 'browser.release') owned = false;
         enable();
+        if (result.outcome === 'succeeded') state.append(' Succeeded · Action ID ', el('code', { class: 'browser-id' }, result.actionId));
         draw();
       } catch (err) {
-        message.textContent = err.message;
+        if (err.outcome === 'unknown') {
+          held = true;
+          enable();
+          draw();
+        }
+        message.textContent = err.outcome
+          ? label(err.outcome) + (err.actionId ? ' · Action ID ' + err.actionId : '') +
+            (held ? '. Check the result without reloading or resubmitting.' : '. The action did not take place.')
+          : err.message;
         message.hidden = false;
       } finally {
         queuedCommands--;
@@ -243,7 +308,13 @@ async function browserDialog(session) {
   }
   function draw() {
     controls.replaceChildren(btn('Refresh view', refresh));
-    if (active)
+    if (held)
+      controls.append(btn('Review unresolved actions', () => {
+        const target = routeTo('browsers', { employeeId: session.employeeId });
+        if (location.hash === target) return render();
+        location.hash = target;
+      }));
+    else if (active)
       controls.append(
         owned
           ? btn('Hand back control', () => action('browser.release'))
@@ -284,7 +355,7 @@ async function browserDialog(session) {
       );
   }
   frame.onclick = (event) => {
-    if (!owned || !frameWidth || !frameHeight) return;
+    if (held || !owned || !frameWidth || !frameHeight) return;
     const rect = frame.getBoundingClientRect();
     const x = Math.max(
       0,
@@ -297,7 +368,7 @@ async function browserDialog(session) {
     void action('browser.input', { kind: 'click', x, y });
   };
   frame.onkeydown = (e) => {
-    if (owned && browserKeys.includes(e.key) && e.key !== 'Tab') {
+    if (!held && owned && browserKeys.includes(e.key) && e.key !== 'Tab') {
       e.preventDefault();
       void action('browser.input', { kind: 'key', key: e.key });
     }
@@ -340,6 +411,7 @@ async function browserDialog(session) {
     el('a', { href: '/chat' + routeTo('browsers', { sessionId }) }, 'Link to this session'),
     state,
     message,
+    frameError,
     controls,
     frame,
     inputForm,

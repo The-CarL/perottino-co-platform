@@ -37,17 +37,45 @@ document.addEventListener('visibilitychange', () => refreshAgendaVisibility?.())
 function directionWait(agenda) {
   const waiting = agenda.waitingForDirection;
   if (!waiting) return null;
+  const checkAt = waiting.checkAt === undefined ? agenda.nextWakeAt : waiting.checkAt;
   return el('div', {class:'agenda-wait'},
     el('strong', {}, 'Waiting for direction from ' + nameOf(waiting.managerId)),
     el('small', {}, 'Asked ' + date(waiting.askedAt) +
-      (agenda.nextWakeAt ? ' · Next check ' + date(agenda.nextWakeAt) : '')),
+      (checkAt ? ' · Next check ' + date(checkAt) : '')),
     el('a', {href:routeTo('chat', {channel:'chat',threadId:waiting.conversationId})}, 'Open conversation'));
+}
+
+function personalReminder(agenda) {
+  // Before separate timers, the only wake during a wait was the manager check.
+  if (agenda.personalWakeAt !== undefined) return agenda.personalWakeAt;
+  return agenda.waitingForDirection ? null : agenda.nextWakeAt;
+}
+
+function employeeHealth(employee) {
+  const { compute, chat, mail, unresolved } = employee.health || {};
+  const signal = (value, prefix = '') => {
+    const warn = ['overdue', 'stop_pending', 'delayed', 'uncertain'].includes(value);
+    return el('span', { class: warn ? 'health-warning' : null },
+      prefix ? prefix + ' ' + (value || 'unknown') : label(value || 'unknown'));
+  };
+  const measure = (title, ...value) => el('div', {}, el('dt', {}, title), el('dd', {}, ...value));
+  const pending = unresolved?.length;
+  return el('div', { class: 'employee-health' },
+    el('dl', {},
+      measure('Compute', signal(compute)),
+      measure('Inboxes', signal(chat, 'Chat'), ' · ', signal(mail, 'Mail')),
+      measure('Unresolved actions', pending
+        ? el('a', { href: routeTo('browsers', { employeeId: employee.id }) }, pending + ' unknown · Review')
+        : pending === 0 ? 'None' : 'Unknown')),
+    pending ? el('ul', { class: 'action-ids' }, unresolved.map((action) =>
+      el('li', {}, label(action.op), ' · ', date(action.at), ' · Action ID ', el('code', {}, action.actionId)))) : null);
 }
 
 function dashboardRows(employees, summaries) {
   return employees.flatMap((employee) => {
     const agenda = summaries.get(employee.id);
     if (!agenda) return [];
+    const reminder = personalReminder(agenda);
     return [el('li', { class: 'row agenda-summary' },
       el('div', { class: 'item-line' },
         el('strong', {}, employeeAgendaLink(employee)),
@@ -57,8 +85,10 @@ function dashboardRows(employees, summaries) {
       agenda.revision ? el('small', { class: 'sub' },
         [agenda.goalCount + (agenda.goalCount === 1 ? ' goal' : ' goals'),
           agenda.taskCount + (agenda.taskCount === 1 ? ' task' : ' tasks'),
-          !agenda.waitingForDirection && agenda.nextWakeAt && 'Next initiative ' + date(agenda.nextWakeAt)].filter(Boolean).join(' · ')) : null,
-      employee.desiredState === 'paused' ? status('paused') : null)];
+          reminder && 'Next initiative ' + date(reminder)].filter(Boolean).join(' · ')) : null,
+      employee.desiredState === 'paused' && employee.health?.compute !== 'paused'
+        ? el('span', { class: 'badge paused' }, 'Pause requested') : null,
+      employeeHealth(employee))];
   });
 }
 
@@ -67,6 +97,7 @@ async function dashboard(token) {
   let visibleCount = pageSize, version = 0, lastRows, lastActivity;
   const list = el('ul', { class: 'rows', 'aria-label': 'Employee agendas' });
   const blank = empty('No current employees.');
+  const shutdown = el('div', { class: 'shutdown-pending', role: 'status', hidden: true });
   const activity = el('div');
   const more = btn('More employees', async () => {
     const count = visibleCount + pageSize;
@@ -85,8 +116,13 @@ async function dashboard(token) {
     if (token !== revision || request !== version || !available()) return;
     roster = people;
     visibleCount = count;
+    // Include the whole roster, even former employees and pages not yet opened.
+    const pending = people.filter((employee) => employee.health?.compute === 'stop_pending');
+    const warning = pending.length ? 'Waiting for task shutdown · ' + pending.map((p) => p.name).join(', ') : '';
+    if (warning !== shutdown.textContent) shutdown.textContent = warning;
+    shutdown.hidden = !warning;
     const summaries = new Map(pages.flatMap(({agendas}) => agendas.map((agenda) => [agenda.employeeId, agenda])));
-    const rows = JSON.stringify(visible.map(({id,name,role,desiredState}) => [id,name,role,desiredState,summaries.get(id)]));
+    const rows = JSON.stringify(visible.map(({id,name,role,desiredState,health}) => [id,name,role,desiredState,health,summaries.get(id)]));
     if (rows !== lastRows) {
       const focusHref = list.contains(document.activeElement) && document.activeElement.getAttribute('href');
       list.replaceChildren(...dashboardRows(visible, summaries));
@@ -105,7 +141,7 @@ async function dashboard(token) {
     }
   }
   blank.hidden = more.hidden = true;
-  content.replaceChildren(el('div', { class: 'dashboard-grid' },
+  content.replaceChildren(shutdown, el('div', { class: 'dashboard-grid' },
     panel('Employee agendas', el('div', {}, list, blank, el('div', { class: 'page-more' }, more)), link('directory', 'Org chart')),
     panel('Recent activity', activity, link('activity', 'View activity'))));
   await load(roster, visibleCount);
@@ -188,20 +224,23 @@ async function agendaPage(token) {
       : empty(blank);
   }
   const focus = el('div', { class: 'panel-pad agenda-detail' }), goals = el('div'), tasks = el('div');
-  let lastRevision, lastPulse;
+  let lastRevision, lastStatus;
   function draw(current, person) {
     message.hidden = person.desiredState === 'fired';
-    if (current.revision !== lastRevision || [person.lastPulseAt,person.pulseState].join('|') !== lastPulse) {
+    const status = JSON.stringify([person.lastPulseAt, person.pulseState, person.health]);
+    if (current.revision !== lastRevision || status !== lastStatus) {
+      const reminder = personalReminder(current);
       focus.replaceChildren(
         el('p', {}, current.focus || (current.revision ? 'No current focus.' : 'No agenda recorded yet.')),
         ...(current.waitingForDirection ? [directionWait(current)] : []),
+        employeeHealth(person),
         facts([
           ['Role', person.role],
           ['Last pulse', [person.lastPulseAt && date(person.lastPulseAt), person.pulseState && label(person.pulseState)].filter(Boolean).join(' · ')],
           ['Agenda updated', current.updatedAt && date(current.updatedAt)],
-          ['Next initiative', current.waitingForDirection ? null : current.nextWakeAt ? date(current.nextWakeAt) : 'None scheduled'],
+          ['Next initiative', reminder ? date(reminder) : 'None scheduled'],
         ]));
-      lastPulse = [person.lastPulseAt,person.pulseState].join('|');
+      lastStatus = status;
     }
     if (current.revision !== lastRevision) {
       goals.replaceChildren(agendaItems(current.goals, 'No goals recorded.'));

@@ -43,7 +43,18 @@ async function deliverInput(page, input) {
   }
 }
 
-async function operate(context,op,input,{origins,fixtureOrigin}={}) {
+// Only an error before entering Playwright's input/navigation call is proof
+// that the requested action was never dispatched. A later disconnect is not.
+async function trackDispatch(op,run) {
+  let dispatched=false;
+  try {return await run(()=>{dispatched=true;});}
+  catch(error) {
+    if(!dispatched&&(op==='browser.input'||op==='browser.navigate'))error.actionRejected=true;
+    throw error;
+  }
+}
+
+async function operate(context,op,input,{origins,fixtureOrigin,onDispatch}={}) {
   const signal=AbortSignal.timeout(12_000);
   let count=0,bytes=0;
   async function guard(route) {
@@ -75,6 +86,7 @@ async function operate(context,op,input,{origins,fixtureOrigin}={}) {
     await page.setViewportSize(viewport);
     if(op==='browser.navigate') {
       await validatePublicPage(input.url,{origins,fixtureOrigin});
+      onDispatch?.();
       await page.goto(input.url,{waitUntil:'domcontentloaded',timeout:10_000});
     } else if(op==='browser.download') {
       await validatePublicPage(input.url,{origins,fixtureOrigin});
@@ -95,6 +107,7 @@ async function operate(context,op,input,{origins,fixtureOrigin}={}) {
       return {url:page.url().split(/[?#]/)[0],title:(await page.title()).slice(0,250),
         text:(await page.locator('body').innerText({timeout:2000})).slice(0,4000)};
     } else if(op==='browser.input') {
+      onDispatch?.();
       await deliverInput(page,input);
     }
     return {ok:true};
@@ -124,7 +137,7 @@ export function agentCoreInteractiveBrowser({region=process.env.AWS_REGION||'us-
   if(browserIdentifier!=='aws.browser.v1'||!/^[a-z]{2}(?:-[a-z]+)+-\d$/.test(region))throw new Error('Invalid public browser configuration.');
   async function service(fn){const api=await control(region,browserIdentifier);try{return await fn(api);}finally{api.close();}}
   async function act(sessionId,op,input,origins) {
-    return service(async api=>{
+    return trackDispatch(op,onDispatch=>service(async api=>{
       let stage='browser_connect',browser;
       try {
         browser=await api.connect(sessionId);
@@ -132,13 +145,13 @@ export function agentCoreInteractiveBrowser({region=process.env.AWS_REGION||'us-
         const context=browser.contexts()[0];
         if(!context)throw new Error('Browser session unavailable.');
         stage='browser_action';
-        return await operate(context,op,input,{origins});
+        return await operate(context,op,input,{origins,onDispatch});
       } catch(error) {
         // WebSocket exceptions may include the entire signed handshake. Export only fixed categories.
         spanAttributes({reason:browserFailure(stage,error)});
         throw error;
       } finally {if(browser)await browser.close();}
-    });
+    }));
   }
   async function allocate(s) {
     // The AgentCore client token and all start parameters remain identical on
@@ -211,7 +224,7 @@ export function localInteractiveBrowser({dataDir,fixtureOrigin}={}) {
   const session=id=>{const s=sessions.get(id);if(!s)throw Object.assign(new Error('Local browser process ended. Stop the session and start again.'),{status:409});return s;};
   return {validate:(url,origins)=>validatePublicPage(url,{origins,fixtureOrigin}),start,stop,
     discardStart:async s=>{await starts.get(s.id)?.catch(()=>{});await stop(s.id);},
-    action:async(id,op,input,origins)=>operate(session(id).context,op,input,{origins,fixtureOrigin}),
+    action:(id,op,input,origins)=>trackDispatch(op,onDispatch=>operate(session(id).context,op,input,{origins,fixtureOrigin,onDispatch})),
     async save(id,profile){const dir=join(dataDir,'browser-profiles');await mkdir(dir,{recursive:true,mode:0o700});
       const temporary=join(dir,randomUUID()+'.tmp');
       try{await writeFile(temporary,JSON.stringify(await session(id).context.storageState()),{mode:0o600,flag:'wx'});

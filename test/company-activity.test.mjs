@@ -60,6 +60,8 @@ test('runtime streams native lifecycle into durable activity, filters by turn an
   await assert.rejects(execute('chief','activity.timeline',{}),{status:403});
   await assert.rejects(execute('owner','activity.record',{}),{status:403});
   await assert.rejects(command('activity.record',{turnId,kind:'native.shell',itemId:turnId,status:'started',command:'forbidden'}),{status:400});
+  await assert.rejects(command('activity.record',{turnId,kind:'native.shell',itemId:turnId,status:'started',
+    guidance:{ownerVersion:'a'.repeat(64),soulVersion:1,instructions:'private text'}}),{status:400});
   assert.equal((await records.list('activity-turn#'+turnId)).items.length,4);
   await observeNativeTurn(stream([{type:'item.started',item:{...native,command:'node --test'}}],true),'',{},publish)
     .then(()=>assert.fail('Expected interruption'),e=>assert.match(e.message,/Interrupted/));

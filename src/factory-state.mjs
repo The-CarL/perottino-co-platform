@@ -3,7 +3,7 @@ import { dynamoRecordWrites } from './foundation-records.mjs';
 import { successorRegistration } from './employee-store.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DeleteCommand, DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
 // Only the factory roles can read this partition. Launch capabilities never enter DIRECTORY,
 // inboxes, public employee responses, or an employee's workspace.
@@ -14,6 +14,27 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
   if (!tableName) throw new Error('Missing factory state table');
   const db = client ?? DynamoDBDocumentClient.from(new DynamoDBClient({}));
   const get = async sk => (await db.send(new GetCommand({ TableName: tableName, Key: key(sk), ConsistentRead: true }))).Item;
+  async function page(prefix, cursor) {
+    return db.send(new QueryCommand({ TableName: tableName, ConsistentRead: true, Limit: 50,
+      KeyConditionExpression: 'pk=:pk AND begins_with(sk,:prefix)', ExpressionAttributeValues: { ':pk':'FACTORY#CONTROL', ':prefix':prefix },
+      ...(cursor && { ExclusiveStartKey:key(cursor) }) }));
+  }
+  const pulseCheck = (id, pulse) => ({ConditionCheck:{TableName:tableName, Key:{pk:'AGENT#'+id,sk:'PULSE'},
+    ...(pulse ? {ConditionExpression:'#at=:at AND generation=:g AND taskArn=:arn',ExpressionAttributeNames:{'#at':'at'},
+      ExpressionAttributeValues:{':at':pulse.at,':g':pulse.generation,':arn':pulse.taskArn}}
+      : {ConditionExpression:'attribute_not_exists(pk)'})}});
+  const replaceRun = (id,lease,run) => ({Update:{TableName:tableName,Key:key('RUN#'+id),ConditionExpression:'lockOwner=:owner',
+    UpdateExpression:'SET #r=:run',ExpressionAttributeNames:{'#r':'run'},ExpressionAttributeValues:{':owner':lease,':run':run}}});
+  async function fence(items) {
+    try {
+      await db.send(new TransactWriteCommand({TransactItems:items}));
+      return true;
+    } catch (error) {
+      if (error.name === 'TransactionCanceledException' &&
+          error.CancellationReasons?.some(reason => reason.Code === 'ConditionalCheckFailed')) return false;
+      throw error;
+    }
+  }
   const gate = company => ({ Put: { TableName: tableName, Item: { pk: 'COMPANY#GATE', sk: 'STATE',
     running: company.enabled && !company.suspended, epoch: company.epoch, version: company.version } } });
   return {
@@ -137,10 +158,38 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
     },
     async run(id) { return (await get('RUN#' + id))?.run; },
     async runPage(cursor) {
-      const rows = await db.send(new QueryCommand({ TableName: tableName, ConsistentRead: true, Limit: 50,
-        KeyConditionExpression: 'pk=:pk AND begins_with(sk,:prefix)', ExpressionAttributeValues: { ':pk':'FACTORY#CONTROL', ':prefix':'RUN#' },
-        ...(cursor && { ExclusiveStartKey:key(cursor) }) }));
+      const rows = await page('RUN#',cursor);
       return { ids: (rows.Items ?? []).map(row => row.sk.slice(4)), cursor: rows.LastEvaluatedKey?.sk };
+    },
+    async loadStopPending() {
+      const ids = new Set();
+      for (const prefix of ['RUN#','LOST#']) {
+        let cursor;
+        do {
+          const rows = await page(prefix,cursor);
+          for (const {sk,run,pending,id} of rows.Items ?? []) {
+            if (run?.arn || run?.capability) ids.add(sk.slice(4));
+            if (pending) ids.add(id);
+          }
+          cursor = rows.LastEvaluatedKey?.sk;
+        } while (cursor);
+      }
+      return ids;
+    },
+    async lostPage(cursor) {
+      const rows = await page('LOST#',cursor);
+      return { items:rows.Items ?? [], cursor:rows.LastEvaluatedKey?.sk };
+    },
+    async lost(arn,token) {
+      return await get('LOST#'+arn) ?? (token ? get('LOST#'+token) : null);
+    },
+    async updateLost(row, next) {
+      const guard = { TableName:tableName, ConditionExpression:'revisionId=:old', ExpressionAttributeValues:{':old':row.revisionId} };
+      try {
+        await db.send(next ? new PutCommand({...guard,Item:{...next,revisionId:randomUUID()}})
+          : new DeleteCommand({...guard,Key:key(row.sk)}));
+        return true;
+      } catch (error) { if (contended(error)) return false; throw error; }
     },
     async lock(id, time) {
       const lease = randomUUID();
@@ -161,24 +210,30 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
     // (directory binding) before stopping a stalled worker. A heartbeat that
     // races the sweep must win or be refused after this transaction.
     async fenceExpired(id, lease, run, pulse) {
-      try {
-        await db.send(new TransactWriteCommand({TransactItems:[
-          {ConditionCheck:{TableName:tableName,Key:{pk:'AGENT#'+id,sk:'PULSE'},
-            ...(pulse ? {ConditionExpression:'#at=:at',ExpressionAttributeNames:{'#at':'at'},ExpressionAttributeValues:{':at':pulse.at}}
-              : {ConditionExpression:'attribute_not_exists(pk)'})}},
-          {Update:{TableName:tableName,Key:{pk:'DIRECTORY',sk:'AGENT#'+id},
-            ConditionExpression:'desiredState=:active AND generation=:g AND taskGeneration=:g AND taskArn=:arn',
-            UpdateExpression:'SET runtimeStatus=:status REMOVE taskArn, taskGeneration, taskBoundAt',
-            ExpressionAttributeValues:{':active':'active',':g':run.generation,':arn':run.arn,':status':'Replacing stalled employee task'}}},
-          {Update:{TableName:tableName,Key:key('RUN#'+id),ConditionExpression:'lockOwner=:owner',
-            UpdateExpression:'SET #r=:run',ExpressionAttributeNames:{'#r':'run'},ExpressionAttributeValues:{':owner':lease,':run':run}}}
-        ]}));
-        return true;
-      } catch (error) {
-        if (error.name === 'TransactionCanceledException' &&
-            error.CancellationReasons?.some(reason => reason.Code === 'ConditionalCheckFailed')) return false;
-        throw error;
-      }
+      return fence([pulseCheck(id,pulse),
+        {Update:{TableName:tableName,Key:{pk:'DIRECTORY',sk:'AGENT#'+id},
+          ConditionExpression:'desiredState=:active AND generation=:g AND taskGeneration=:g AND taskArn=:arn',
+          UpdateExpression:'SET runtimeStatus=:status REMOVE taskArn, taskGeneration, taskBoundAt',
+          ExpressionAttributeValues:{':active':'active',':g':run.generation,':arn':run.arn,':status':'Replacing stalled employee task'}}},
+        replaceRun(id,lease,run)]);
+    },
+    // A missing launch may still exist. Remember how to stop it, never its
+    // capability. Remove only the observed binding, even across pause/resume.
+    async fenceMissing(id, lease, run, profile, pulse, next, time) {
+      const directory = {TableName:tableName,Key:{pk:'DIRECTORY',sk:'AGENT#'+id}};
+      const match = {':g':profile?.generation,':state':profile?.desiredState};
+      const guard = 'generation=:g AND desiredState=:state AND ';
+      const binding = profile?.taskArn
+        ? {Update:{...directory,ConditionExpression:guard+'taskGeneration=:tg AND taskArn=:arn',
+          ExpressionAttributeValues:{...match,':tg':run.generation,':arn':run.arn},
+          UpdateExpression:'REMOVE taskArn, taskGeneration, taskBoundAt'}}
+        : {ConditionCheck:{...directory,...(profile
+          ? {ConditionExpression:guard+'attribute_not_exists(taskArn)',ExpressionAttributeValues:match}
+          : {ConditionExpression:'attribute_not_exists(pk)'})}};
+      const {arn,token,generation} = run;
+      return fence([pulseCheck(id,pulse),binding,replaceRun(id,lease,next),
+        {Put:{TableName:tableName,Item:{...key('LOST#'+(arn ?? token)),id,generation,confirmedAt:time,
+          revisionId:randomUUID(),...(arn && {arn}),...(token && {token})}}}]);
     },
     async recordLaunch(id, lease, run, company) {
       try {
@@ -187,8 +242,9 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
             ExpressionAttributeNames:{ '#v':'version', '#e':'enabled', '#s':'suspended' },
             ExpressionAttributeValues:{ ':v':company.version, ':yes':true, ':no':false } } },
           { ConditionCheck: { TableName:tableName, Key:{pk:'DIRECTORY',sk:'AGENT#'+id},
-            ConditionExpression:'desiredState=:active AND generation=:g',
-            ExpressionAttributeValues:{ ':active':'active', ':g':run.generation } } },
+            ConditionExpression:'desiredState=:active AND generation=:g AND '+
+              (run.arn ? 'taskArn=:arn AND taskGeneration=:g' : 'attribute_not_exists(taskArn)'),
+            ExpressionAttributeValues:{ ':active':'active', ':g':run.generation, ...(run.arn && {':arn':run.arn}) } } },
           { Update: { TableName:tableName, Key:key('RUN#'+id), ConditionExpression:'lockOwner=:owner',
             UpdateExpression:'SET #r=:r', ExpressionAttributeNames:{ '#r':'run' },
             ExpressionAttributeValues:{ ':owner':lease, ':r':run } } },

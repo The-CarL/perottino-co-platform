@@ -23,6 +23,7 @@ export const capabilityFields = {
   'browser.navigate':{sessionId:'string',url:'string'},'browser.read':{sessionId:'string'},
   'browser.input':{sessionId:'string',kind:'inputKind',x:'?integer',y:'?integer',key:'?string',text:'?string'},
   'browser.download':{sessionId:'string',url:'string',path:'string'},'browser.screenshot':{sessionId:'string',path:'string'},
+  'browser.resolve':{sessionId:'string',actionId:'string',outcome:'browserOutcome',evidence:'verification'},
   'browser.stop':{sessionId:'string',saveProfile:'?boolean'},
   'mail.send':{to:'string',subject:'string',text:'?mailBody',attachments:'?attachments'},
   'mail.reply':{threadId:'string',messageId:'string',text:'?mailBody',attachments:'?attachments'}, 'mail.list':{}, 'mail.get':{threadId:'string'},
@@ -38,7 +39,7 @@ export const capabilityFields = {
 };
 const read = ['communications.list','communications.read','directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','settings.summary','settings.preferences','knowledge.list','knowledge.read','search',
   'governance.get','promotion.list','project.list','project.get','project.history','project.review.status'];
-const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.stop','browser.download','browser.screenshot'];
+const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.resolve','browser.stop','browser.download','browser.screenshot'];
 const write = ['settings.prefer','payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
 
 // The mail broker identifies the enrolled owner and verified company senders.
@@ -93,7 +94,7 @@ function small(value,budget=10000) {
 // provider metadata. Only return the references needed to reconcile an action.
 function journalReferences(value = {}) {
   const keys=['id','turnId','revision','version','status','role','peerId','employeeId','agentId','projectId','branch','prNumber',
-    'commitSha','sha','previousSha','messageId','conversationId','threadId','to','path','paymentId','proposalId','sessionId'];
+    'commitSha','sha','previousSha','messageId','conversationId','threadId','to','path','paymentId','proposalId','sessionId','actionId','outcome'];
   return Object.fromEntries(keys.filter(key=>['number','string'].includes(typeof value[key])).map(key=>[key,value[key]]));
 }
 
@@ -103,10 +104,15 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     if (!capabilitiesFor(ctx).includes(op)) throw new Error('This turn has no native employee workspace.');
     return small(await transferWorkspaceFile(op,input,{execute,call,workspace:process.env.PEROTTINO_WORKSPACE,actorId:ctx.agent.id}));
   }
+  if (op === 'browser.list') {
+    const {holds,...rest}=await call(op,input);
+    // Put the unresolved ID ahead of potentially long session history.
+    return small({...(holds && {holds}),...rest});
+  }
   if (op === 'journal.inspect') {
     const {entry}=await execute('journal.get',{id:input.turnId});
     return small({turnId:input.turnId,steps:entry.steps.map(({decision,result},index)=>{
-      const step={index,op:decision.op,input:journalReferences(decision.input),status:result ? 'confirmed' : 'unknown'};
+      const step={index,op:decision.op,input:journalReferences(decision.input),status:!result || result.outcome==='unknown' ? 'unknown' : result.superseded ? 'superseded' : result.outcome==='rejected' ? 'rejected' : 'confirmed'};
       if (result) {
         step.result={...journalReferences(result),...(result.error && {returnedError:true})};
         for (const kind of ['employee','project','handoff','review','merge','file','payment','proposal','session','thread','message'])

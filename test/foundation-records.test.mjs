@@ -152,6 +152,38 @@ test('DynamoDB Local has the same contract, guards, key isolation and pagination
   assert.deepEqual(await racing.list(racedPk,{limit:1}),{items:[]});
   assert.equal((await counted.list(racedPk,{limit:1})).items[0].id,1);
 
+  // Continuously append ahead of a shared queue while an employee catches up.
+  // An in-flight read may need a second pass, but appends cannot starve it.
+  const shard='QUEUE#b', peer='pat', actor='jo';
+  const post=(n,id)=>change(shard,'P#'+sk(n),null,{pendingFor:[id]});
+  for (let i=0;i<480;i+=80)
+    assert.equal(await counted.transact(Array.from({length:80},(_,j)=>post(i+j+1,peer))),true);
+  assert.equal(await counted.transact([post(481,actor)]),true);
+  let sequence=481;
+  const busy = () => open({client:{async send(command,options){
+    if (command.constructor.name==='QueryCommand') {
+      assert.equal(command.input.ConsistentRead,true);
+      assert.equal(command.input.Limit,100);
+      assert.ok(++queries<=4);
+      assert.equal(await counted.transact([post(++sequence,peer)]),true);
+    }
+    return client.send(command,options);
+  }}});
+  const poll=(records,recipient)=>records.list(shard,{prefix:'P#',recipient,limit:1});
+  for(let i=0;i<2;i++) {
+    queries=0;
+    const empty=await poll(busy(),actor);
+    assert.deepEqual(empty,{items:[],next:'P#'+sk(400)});
+    assert.equal(queries,4);
+  }
+  queries=0;
+  assert.equal((await poll(busy(),actor)).items[0].sk,'P#'+sk(481));
+  assert.equal(queries,1);
+  assert.equal((await poll(counted,peer)).items[0].sk,'P#'+sk(1));
+  assert.equal(await counted.transact([post(0,actor)]),true);
+  assert.equal((await poll(counted,actor)).items[0].sk,'P#'+sk(0));
+  assert.equal((await poll(counted,peer)).items[0].sk,'P#'+sk(1));
+
   const condition = { ConditionCheck: { Key: { pk: 'DIRECTORY', sk: 'AGENT#test' },
     ConditionExpression: '#g = :generation', ExpressionAttributeNames: { '#g': 'generation' },
     ExpressionAttributeValues: { ':generation': 1 } } };
@@ -173,7 +205,7 @@ test('a cold delivery index makes durable progress despite repeated poll timeout
   const pk='V2#mail-inbox#pilot';
   let position, calls=0;
   const starts=[];
-  const records=makeDynamoRecords({tableName:'pilot',client:{async send(command){
+  const records=makeDynamoRecords({tableName:'pilot',client:{async send(command,options){
     if(command.constructor.name==='GetCommand')return {Item:position};
     if(command.constructor.name==='TransactWriteCommand'){
       const update=command.input.TransactItems[0].Update;
@@ -181,11 +213,70 @@ test('a cold delivery index makes durable progress despite repeated poll timeout
       return {};
     }
     const current=command.input.ExclusiveStartKey?.sk ?? '000000';
-    if(calls%5===0)starts.push(current);
-    if(++calls%5===0)throw new Error('Poll deadline reached');
+    assert.ok(options.abortSignal instanceof AbortSignal);
+    assert.equal(command.input.ConsistentRead,true);
+    assert.equal(command.input.Limit,100);
+    if(calls%3===0)starts.push(current);
+    if(++calls%3===0)throw new Error('Poll deadline reached');
     const sk=String(Number(current)+command.input.Limit).padStart(6,'0');
     return {Items:[{pk,sk,version:2,deleted:true}],LastEvaluatedKey:{pk,sk}};
   }}});
   for(let i=0;i<2;i++)await assert.rejects(records.list('mail-inbox#pilot',{limit:1}),/Poll deadline reached/);
-  assert.ok(starts[1]>starts[0]);
+  assert.deepEqual(starts,['000000','000200']);
+});
+
+test('a ready item needs no lookahead, and explicit queue continuations obey both budgets',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000});
+  const pk='V2#mail-outbox';
+  let calls=0;
+  const records=makeDynamoRecords({tableName:'pilot',client:{async send(command){
+    if(command.constructor.name==='GetCommand')return {};
+    assert.equal(command.constructor.name,'QueryCommand');
+    assert.equal(command.input.Limit,100);
+    const at=Number(command.input.ExclusiveStartKey?.sk ?? 0);
+    calls++;
+    t.mock.timers.tick(10);
+    const Items=Array.from({length:100},(_,i)=>({pk,sk:String(at+i+1).padStart(6,'0'),version:2,
+      ...(at+i===0?{data:'{"id":"ready"}'}:{deleted:true})}));
+    return {Items,LastEvaluatedKey:{pk,sk:Items.at(-1).sk}};
+  }}});
+  const first=await records.list('mail-outbox',{limit:1});
+  assert.equal(first.items[0].id,'ready');
+  assert.equal(first.next,'000001');
+  assert.equal(calls,1);
+  const empty=await records.list('mail-outbox',{after:first.next,limit:1});
+  assert.deepEqual(empty,{items:[],next:'000401'});
+  assert.equal(calls,5);
+  const short=await records.list('mail-outbox',{after:empty.next,limit:1,deadline:Date.now()+15});
+  assert.deepEqual(short,{items:[],next:'000601'});
+  assert.equal(calls,7);
+});
+
+test('shared queue cursors survive restarts and 15,000 tombstones without skipping an older insertion',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'queue-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const open=()=>makeSqliteRecords({filename:join(dir,'records.sqlite')});
+  let records=open();
+  t.after(()=>records.close());
+  const pk='QUEUE#a', key=n=>'P#'+String(n).padStart(6,'0');
+  const pending=(n,actor)=>change(pk,key(n),null,{pendingFor:[actor]});
+  const poll=recipient=>records.list(pk,{prefix:'P#',recipient,limit:1});
+  assert.equal(await records.transact([pending(1,'paused'),pending(15002,'ready')]),true);
+  for (let i=2;i<15002;i+=75) {
+    const batch=Array.from({length:75},(_,j)=>pending(i+j,'peer'));
+    assert.equal(await records.transact(batch),true);
+    assert.equal(await records.transact(batch.map(({sk})=>change(pk,sk,1,null))),true);
+  }
+  for (let i=1;i<=37;i++) {
+    assert.deepEqual(await poll('ready'),{items:[],next:key(i*400)});
+    assert.equal(await records.transact([pending(16000+i,'paused')]),true);
+    records.close();
+    records=open();
+  }
+  assert.equal((await poll('ready')).items[0].sk,key(15002));
+  assert.equal((await poll('ready')).items[0].sk,key(15002));
+  assert.equal((await poll('paused')).items[0].sk,key(1));
+  assert.equal(await records.transact([pending(4,'ready')]),true);
+  assert.equal((await poll('ready')).items[0].sk,key(4));
+  assert.equal((await poll('paused')).items[0].sk,key(1));
 });

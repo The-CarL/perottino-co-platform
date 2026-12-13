@@ -1,3 +1,4 @@
+import { browserOutcome } from './browser-outcome.mjs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 
@@ -182,7 +183,7 @@ export function createConsoleHandler({ store, auth, publicDir, mode, onEnqueued,
     } catch (error) {
       if (error.code === 'EMPLOYEE_FIRED' && !res.headersSent) return json(res, 409, { error: 'This employee has left the company.' });
       const known = error instanceof HttpError || (company && [400,403,404,409,429,503].includes(error.status));
-      if (!res.headersSent && !res.destroyed) json(res, known ? error.status : 500, { error: known ? error.message : 'The request could not be completed.' });
+      if (!res.headersSent && !res.destroyed) json(res, known ? error.status : 500, { error: known ? error.message : 'The request could not be completed.', ...(known && browserOutcome(error)) });
       if (!known) console.error('Request failed:', error.code || error.name);
     }
   };

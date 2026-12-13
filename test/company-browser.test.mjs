@@ -91,7 +91,7 @@ test('browser audit commits one metadata-only event per outcome, including disco
   let time=Date.now();
   const secret='private-account-canary';
   const resource='https://'+secret+'.example';
-  const provider={validate:async()=>{},start:async()=>secret,action:async()=>({dataUrl:secret}),stop:async()=>{},save:async()=>{}};
+  const provider={validate:async()=>{},start:async()=>secret,action:async()=>({ok:true,dataUrl:secret}),stop:async()=>{},save:async()=>{}};
   const {invoke,records}=await fixture(t,provider,[{id:secret,label:secret,origins:[resource]}],{now:()=>time});
   const grant={profileId:secret,employeeId:'eng',requestId:randomUUID()};
   await invoke('owner','profile.grant',grant); await invoke('owner','profile.grant',grant);
@@ -107,7 +107,7 @@ test('browser audit commits one metadata-only event per outcome, including disco
   await invoke('eng','list');await invoke('eng','list');
   const {items}=await records.list('company-events');
   const events=items.map(r=>r.kind).sort();
-  assert.deepEqual(events,['browser.profile.granted','browser.started','browser.taken_over','browser.handed_back',
+  assert.deepEqual(events,['browser.profile.granted','browser.started','browser.taken_over','browser.action','browser.handed_back',
     'browser.stopped','browser.profile.revoked','browser.started','browser.expired'].sort());
   for(const row of items){assert.equal(row.employeeId,'eng');assert.ok(!JSON.stringify(row).includes(secret));}
   const started=items.find(r=>r.kind==='browser.started'&&r.browserSessionId===session.id);

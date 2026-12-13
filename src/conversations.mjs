@@ -1,3 +1,4 @@
+import { deliveryBudget } from './foundation-records.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { commitClaim } from './inbox-health.mjs';
 import { eventRows } from './company-events.mjs';
@@ -67,7 +68,8 @@ async function retirementGuard(records) {
 
 // Retirement changes live scheduling only. Keep the transcript and one durable
 // outcome per recipient. Co-located live responders keep their original order.
-export async function retireChatDeliveries(records, employeeIds, {after}={}) {
+export async function retireChatDeliveries(records, employeeIds, {after,deadline}={}) {
+  const budget = deliveryBudget({deadline});
   if (!after && employeeIds.length) await retry(async()=>{
     const {pk,sk,expect}=await retirementGuard(records);
     if (await records.transact([{pk,sk,expect,value:{}}])) return true;
@@ -78,11 +80,13 @@ export async function retireChatDeliveries(records, employeeIds, {after}={}) {
   for (const pk of buckets) {
     if (after && pk < after.pk) continue;
     const start = pk === after?.pk ? after.sk : undefined;
-    const page = await records.list(pk,{prefix:'P#',after:start,limit:25});
+    if (!budget.available()) return {next:{pk,...(start && {sk:start})}};
+    const page = await records.list(pk,{prefix:'P#',after:start,limit:25,budget});
     const result = await retry(async () => {
-      let left = remaining, cursor = start;
+      let left = remaining, cursor = start, partial = false;
       const changes = [];
       for (const initial of page.items) {
+        if (Date.now() >= budget.deadline) {partial=true;break;}
         if (!initial.pendingFor.some(id=>retired.has(id))) {cursor=initial.sk;continue;}
         const pending = await records.get(pk,initial.sk);
         if (!pending) {cursor=initial.sk;continue;}
@@ -101,15 +105,21 @@ export async function retireChatDeliveries(records, employeeIds, {after}={}) {
           }
           left-=selected.length;
         }
-        if (selected.length<ids.length) break;
+        if (selected.length<ids.length) {partial=true;break;}
         cursor=initial.sk;
       }
       if (changes.length && !await records.transact(changes)) return;
-      return {left,cursor};
+      // A physical page can end in tombstones, or contain no deliveries.
+      // Only publish its continuation after every selected write has committed.
+      return {left,partial,cursor:partial ? cursor : page.next};
     });
     remaining=result.left;
-    if (page.next || !remaining)
+    if (result.partial || result.cursor)
       return {next:{pk,...(result.cursor && {sk:result.cursor})}};
+    if (!remaining) {
+      const next = buckets[buckets.indexOf(pk)+1];
+      return next ? {next:{pk:next}} : {};
+    }
   }
   return {};
 }
@@ -300,16 +310,6 @@ export function createConversations({ records, employee, getRun, now = Date.now 
   function activeLease(row, token) {
     if (!row || row.status !== 'working' || row.token !== token || row.expiresAt <= now()) throw error(409, 'Delivery lease lost.');
   }
-  async function firstScheduled(actor) {
-    let after;
-    do {
-      const page = await records.list(queue(actor), { prefix: 'P#', after, limit: 50 });
-      const item = page.items.find(row => row.pendingFor.includes(actor));
-      if (item) return item;
-      after = page.next;
-    } while (after);
-    return null;
-  }
   function endRows(schedule, row, status, extra = {}) {
     const pendingFor = schedule.pendingFor.filter(id => id !== row.recipientId);
     return [update(schedule, pendingFor.length ? { ...strip(schedule), pendingFor } : null), update(row, {
@@ -317,14 +317,17 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       status, attempts: row.attempts, ...extra,
     })];
   }
-  async function claim(actor, input, {durable = false, source} = {}) {
+  async function claim(actor, input, {durable = false, source, reserve} = {}) {
     if (actor === owner) throw error(403, 'Employee delivery requires a bound employee.');
     const workerId = string(input.workerId, 512, 'worker ID');
     const leaseMs = input.leaseMs ?? 150_000;
     if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 300_000) throw error(400, 'Invalid lease duration.');
+    const budget = deliveryBudget();
     return retry(async () => {
+      if (!source && !budget.available()) return {delivery:null};
       const schedule = source
-        ? await records.get(queue(actor),queued((await deliverable(actor,source)).msg)) : await firstScheduled(actor);
+        ? await records.get(queue(actor),queued((await deliverable(actor,source)).msg)) :
+          (await records.list(queue(actor), {prefix:'P#', recipient:actor, limit:1, budget})).items[0];
       if (!schedule?.pendingFor.includes(actor)) return { delivery: null };
       const pk = inbox(actor), key = deliveryKey(schedule.messageId);
       const row = await records.get(pk, key);
@@ -341,7 +344,8 @@ export function createConversations({ records, employee, getRun, now = Date.now 
         attempts, token, workerId, expiresAt, status: 'working', ...(durable && {durable:true}) };
       const history = msg.seq === 1 ? [] : (await records.list(stream(conv.id), { prefix: 'S#',
         after: sequence(Math.max(0, msg.seq - 17)), limit: Math.min(16, msg.seq - 1) })).items.map(strip);
-      if (await commitClaim(records,[row ? update(row, next) : insert(pk, key, next)])) return { delivery: { id: msg.id, messageId: msg.id,
+      if (await commitClaim(records,[row ? update(row, next) : insert(pk, key, next),
+          ...(reserve ? [reserve(token,expiresAt)] : [])])) return { delivery: { id: msg.id, messageId: msg.id,
         conversationId: conv.id, token, attempts, expiresAt, ...(schedule.traceparent && { traceparent: schedule.traceparent }),
         ...(row?.plan !== undefined && { plan: row.plan }) },
         message: msg, conversation: publicConversation(conv), history };
@@ -386,7 +390,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
           { actor, conversationId: conv.id, messageId: msg.id, status: 'failed' }, 'failed-' + msg.id + '-' + actor)])) return { ok: true };
       } else {
         const { token: oldToken, workerId, expiresAt, ...data } = strip(row);
-        if (await records.transact([update(row, { ...data, status: 'queued' })])) return { ok: true };
+        if (await records.transact([update(row, { ...data, status: 'queued' }), ...checkpoint])) return { ok: true };
       }
     });
   }
@@ -440,12 +444,30 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       members:thread.members,conversationId:thread.id,conversationType:thread.type,title:thread.title,
       ...(admin && msg.responders.length && {deliveries:await deliveryOutcomes(msg)})};
   }
-  return {execute,inspectMessage,
-    claimForPulse:(actor,input,source) => claim(actor,input,{durable:true,source}),
+  // Recover a committed post by the stable key of its original tool step.
+  // This is a read only. A missing receipt never authorizes a second post.
+  async function stagedPost(actor,turnId,index,decision) {
+    const asking=decision.op==='ask.manager';
+    if (!asking && !['dm.send','group.send'].includes(decision.op)) return;
+    const peer=asking ? decision.managerId : decision.input.peerId;
+    const conversationId=decision.op==='group.send' ? decision.input.conversationId : dmId([actor,peer].sort());
+    const requestId=hash(hash(turnId,index),asking?'direction':'messages.post');
+    const messageId='m-'+hash('post',conversationId,actor,requestId).slice(0,40);
+    if (!await records.get(stream(conversationId),messageIndex(messageId))) return;
+    const posted=await message(await conversation(actor,conversationId),messageId);
+    const expected=asking ? decision.input.question : decision.input.text;
+    if (posted.senderId!==actor || posted.text!==expected.trim()) return;
+    return {index,conversationId,messageId,...(asking && {managerId:peer,askedAt:Date.parse(posted.createdAt)})};
+  }
+  return {execute,inspectMessage,stagedPost,
+    claimForPulse:(actor,input,source,reserve) => claim(actor,input,{durable:true,source,reserve}),
+    releaseForPulse:(actor,input,changes) => finish(actor,input,'release',changes),
     async checkLease(actor,source,token) {
       const {msg} = await deliverable(actor,source);
-      activeLease(await records.get(inbox(actor),deliveryKey(msg.id)),token);
-      return {conversationId:source.conversationId,messageId:msg.id};
+      const delivery=await records.get(inbox(actor),deliveryKey(msg.id));
+      activeLease(delivery,token);
+      return {conversationId:source.conversationId,messageId:msg.id,restricted:false,expiresAt:delivery.expiresAt,
+        check:{pk:delivery.pk,sk:delivery.sk,expect:delivery.version,checkOnly:true,value:null}};
     },
     finishWithAgenda:(actor,input,changes) => finish(actor,input,'ack',changes),
   };

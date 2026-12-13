@@ -57,13 +57,15 @@ test('mail turns link the exact incoming message from Activity and the agenda, i
 
   const received=await mail.receive({employeeId:'noor',providerId:'external-source',from:'reader@example.org',to:'noor@company.test',
     subject:'private subject',text:'External private body.'});
-  const leased=await execute('noor','worker.pulse',{workerId:'original'});
-  const {id:deliveryId,token}=leased.mail.delivery;
+  const leased=await execute('noor','agenda.get');
+  const {delivery:{id:deliveryId,token}}=await mail.claimForPulse('noor',{workerId:'original'});
   // Old residents persisted only the local inbox key, then staged their decision.
   const id=createHash('sha256').update(JSON.stringify(['employee-turn-v2','noor','mail',received.messageId])).digest('hex');
   assert.ok(await records.transact([{pk:'agenda#noor',sk:'current',expect:null,
     value:{...leased.agenda,activeTurn:{channel:'mail',deliveryId}}}]));
-  await execute('noor','journal.stage',{id,index:0,decision:{op:'pass',input:{},nextWakeAt:Date.now()+60_000}});
+  const decision={op:'pass',input:{},nextWakeAt:Date.now()+60_000};
+  assert.ok(await records.transact([{pk:'JOURNAL#noor',sk:id,expect:null,
+    value:{entry:{steps:[{decision}],failures:0,retryAt:0}}}]));
   await execute('noor','mail.release',{deliveryId,token});
   // The source still resolves, but the old resident never recorded which
   // owner instructions that unconfirmed decision was made under.

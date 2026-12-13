@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { createConversations, retireChatDeliveries } from '../src/conversations.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 
@@ -205,7 +206,14 @@ test('retiring a recipient settles claimed and queued deliveries across pages wi
     assert.ok(++passes<25);
   }while(after);
   assert.ok(passes>1);
-  assert.deepEqual(await retireChatDeliveries(records,retired),{});
+  // A repeat is idempotent, including across empty shards. Each pass visits
+  // at most four physical pages even when all 16 shards have already drained.
+  let repeated=0;
+  do {
+    ({next:after}=await retireChatDeliveries(records,retired,{after}));
+    assert.ok(++repeated<=4);
+  } while (after);
+  assert.equal(repeated,4);
   const {deliveries}=await run('owner','messages.status',{conversationId:thread.id,messageId:posted.id});
   assert.equal(deliveries.filter(r=>r.status==='retired').length,99);
   assert.equal(deliveries.find(r=>r.recipientId===retired[0]).attempts,1);
@@ -255,4 +263,38 @@ test('a recipient retired between the employment read and enqueue cannot acquire
   }});
   await fail(send(raced.execute,'owner',id,'Should never enqueue','race'),404);
   assert.deepEqual(await read(run,'owner',id),[]);
+});
+
+test('retirement resumes empty pages and a partly retired shared row only after its writes commit',async t=>{
+  const {records}=fixture(t);
+  const pk='QUEUE#a', retired=[];
+  for (let i=0;retired.length<42;i++) {
+    const id='member-'+i;
+    if (createHash('sha256').update(JSON.stringify([id])).digest('hex')[0]==='a') retired.push(id);
+  }
+  const key=n=>'P#'+String(n).padStart(6,'0');
+  const schedule=(n,pendingFor)=>({pk,sk:key(n),expect:null,value:{pendingFor,conversationId:'thread',messageId:'mail-'+n}});
+  for(let i=1;i<=800;i+=80) {
+    const batch=Array.from({length:80},(_,j)=>schedule(i+j,['other']));
+    assert.equal(await records.transact(batch),true);
+    assert.equal(await records.transact(batch.map(c=>({...c,expect:1,value:null}))),true);
+  }
+  assert.equal(await records.transact([schedule(801,['other']),schedule(802,[...retired,'other'])]),true);
+  let {next:after}=await retireChatDeliveries(records,retired);
+  assert.deepEqual(after,{pk,sk:key(400)});
+  ({next:after}=await retireChatDeliveries(records,retired,{after}));
+  assert.deepEqual(after,{pk,sk:key(800)});
+  const interrupted={...records,transact:async()=>{throw Error('interrupted');}};
+  await assert.rejects(retireChatDeliveries(interrupted,retired,{after}),/interrupted/);
+  assert.equal((await records.get(pk,key(802))).pendingFor.length,43);
+  ({next:after}=await retireChatDeliveries(records,retired,{after}));
+  assert.deepEqual(after,{pk,sk:key(801)});
+  assert.deepEqual((await records.get(pk,key(802))).pendingFor,[...retired.slice(40),'other']);
+  assert.deepEqual(await retireChatDeliveries(records,retired,{after}),{});
+  assert.deepEqual((await records.get(pk,key(802))).pendingFor,['other']);
+  for (const actor of retired) {
+    const receipt=await records.get('INBOX#'+actor,'DELIVERY#mail-802');
+    assert.equal(receipt.status,'retired');
+    assert.equal(receipt.version,1);
+  }
 });

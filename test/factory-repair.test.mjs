@@ -39,7 +39,7 @@ function fixture(t, { count = 2, describe, publish } = {}) {
     const [id] = command.input.tasks;
     checked.push(id);
     await describe?.(id);
-    return { tasks: [{ lastStatus: 'RUNNING', desiredStatus: 'RUNNING' }] };
+    return { tasks: [{ taskArn:id,lastStatus: 'RUNNING', desiredStatus: 'RUNNING' }] };
   } };
   const factory = createEmployeeFactory({ store, state, ecs, config: { clusterArn: 'test' },
     recordsFor: () => records, adapters: { blobs: { publish } } });
@@ -154,7 +154,7 @@ test('the independent inventory drain continues across lookup errors, task failu
   const result=await factory.owner({operation:'pause-company',requestId:'pause'});
   assert.equal(result.status,503);
   assert.equal(result.suspended,true);
-  assert.deepEqual(result.unconfirmed,['a','b']);
+  assert.deepEqual(result.unconfirmed,['a','b','c','d']);
   assert.deepEqual(stops.sort(),['task/b','task/c','task/d']);
 });
 
@@ -165,10 +165,12 @@ test('a stalled task missing from ECS must stay absent across two sweeps before 
   const state={
     company:async()=>company,lock:async()=>({lease:'test',run}),
     save:async(_,lease,value)=>{run=value;},unlock:async()=>{},advance:async()=>{},
+    fenceMissing:async(_,lease,prior,profile,pulse,next)=>{run=next;return true;},
   };
   const employee={id:'employee',desiredState:'active',generation:1};
   const store={employee:async()=>employee,employeePage:async()=>({employees:[employee]}),recordPlacementStatus:async()=>true};
   const ecs={send:async command=>{
+    if(command.constructor.name==='ListTasksCommand') return {taskArns:[]};
     assert.equal(command.constructor.name,'DescribeTasksCommand');
     return {failures:[{reason:'MISSING',arn:'old'}]};
   }};
@@ -199,4 +201,34 @@ for(const unseen of [true,false]) test('a pause reports an unresolved '+(unseen?
   assert.equal(result.suspended,true);
   assert.equal(result.code,'COMPANY_STOPS_PENDING');
   assert.deepEqual(result.unconfirmed,[]);
+});
+
+test('a transient ECS miss while a running employee is overdue keeps the binding and resets both checks',async()=>{
+  let time=1_000_000;
+  let run={generation:1,revision:'release',epoch:2,startedAt:1,stage:'started',arn:'old',token:'launch'};
+  const company={enabled:true,suspended:false,epoch:2,deployment:{revision:'release'}};
+  const state={company:async()=>company,lock:async()=>({lease:'test',run}),
+    save:async(_,lease,value)=>{run=value;},unlock:async()=>{},advance:async()=>{}};
+  const employee={id:'employee',desiredState:'active',generation:1,taskGeneration:1,taskArn:'old',taskBoundAt:1};
+  const store={employee:async()=>employee,employeePage:async()=>({employees:[employee]})};
+  let reads=0;
+  const ecs={send:async cmd=>{
+    assert.equal(cmd.constructor.name,'DescribeTasksCommand');
+    return ++reads===2 ? {failures:[{arn:'old',reason:'MISSING'}]} :
+      {tasks:[{taskArn:'old',lastStatus:'RUNNING',desiredStatus:'RUNNING'}]};
+  }};
+  const factory=createEmployeeFactory({state,store,ecs,now:()=>time,config:{clusterArn:'test'}});
+  await factory.repair();
+  assert.equal(run.overdueSince,time);
+  time+=300_000;
+  await factory.repair();
+  assert.equal(run.absentSince,time);
+  assert.equal(run.token,'launch');
+  assert.equal(run.arn,employee.taskArn);
+  time+=300_000;
+  await factory.repair();
+  assert.equal(run.absentSince,undefined);
+  assert.equal(run.overdueSince,time);
+  assert.equal(run.stage,'started');
+  assert.equal(reads,3);
 });

@@ -1,4 +1,5 @@
-import { pulseStatus } from './employee-pulse.mjs';
+import { browserOutcome } from './browser-outcome.mjs';
+import { currentPulse, pulseStatus } from './employee-pulse.mjs';
 import { repairRetirements } from './retirement.mjs';
 import { withEmployeeTurn } from './company-events.mjs';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -21,6 +22,7 @@ import { isValidEmployeeLimit, maxCompanyEmployees } from './headcount.mjs';
 const stableRuntime = 10 * 60_000;
 // Require two distinct observations before retiring a stalled worker.
 const recheckMs = 120_000;
+const retainLostMs = 24 * 60 * 60_000;
 const replayWindow = 45 * 60_000;
 const maxPage = 12;
 const hash = value => createHash('sha256').update(value).digest();
@@ -58,9 +60,29 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
   };
   const describe = async arns => {
     const result = await call(new DescribeTasksCommand({ cluster: config.clusterArn, tasks: arns }));
-    if (result.failures?.some(failure => failure.reason !== 'MISSING')) throw new Error('ECS task status could not be verified');
+    // Only an explicit MISSING for the requested ARN counts. A partial or
+    // malformed response cannot establish absence.
+    const unresolved = new Set(arns);
+    for (const task of result.tasks ?? []) {
+      if (!task.lastStatus || !unresolved.delete(task.taskArn)) throw new Error('Invalid ECS task response');
+    }
+    for (const failure of result.failures ?? []) {
+      if (failure.reason !== 'MISSING' || !unresolved.delete(failure.arn)) throw new Error('ECS task status could not be verified');
+    }
+    if (unresolved.size) throw new Error('Incomplete ECS task response');
     return result.tasks ?? [];
   };
+  async function lookup({token,arn}) {
+    // Older private runs may have only the ARN.
+    let nextToken;
+    do {
+      const result = await call(new ListTasksCommand({ cluster:config.clusterArn, startedBy:token, maxResults:100, nextToken }));
+      if (!Array.isArray(result.taskArns)) throw new Error('Incomplete ECS inventory');
+      const found = result.taskArns.find(value => token || value === arn);
+      if (found) return found;
+      nextToken = result.nextToken;
+    } while (nextToken);
+  }
   async function stop(arn) {
     try { await call(new StopTaskCommand({ cluster: config.clusterArn, task: arn, reason: 'Employee lifecycle change' })); }
     catch (error) {
@@ -69,7 +91,57 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     }
   }
 
-  async function reconcile(id, { stoppedArn, allowLaunch = true } = {}) {
+  // Retired launches never regain a capability. If an old container appears,
+  // keep it pending until it stops or passes the same two absence checks again.
+  async function stopLost(row, task) {
+    if (!row.pending || row.absentSince !== undefined) {
+      const next = {...row,pending:true,arn:task.taskArn};
+      delete next.absentSince;
+      await state.updateLost(row,next);
+    }
+    if (task.desiredStatus !== 'STOPPED') await stop(task.taskArn);
+  }
+  async function checkLost(deadline, pending, failure, inventoryTask) {
+    if (!state.lostPage) return;
+    async function check(row) {
+      const arn = row.arn ?? await lookup(row);
+      const task = (arn && (await describe([arn]))[0]) ?? await inventoryTask?.(row.id,arn ?? row.token);
+      if (task?.lastStatus === 'STOPPED') return state.updateLost(row,null);
+      const expired = now()-row.confirmedAt >= retainLostMs;
+      const second = row.absentSince !== undefined && now()-row.absentSince >= recheckMs;
+      // Token inventory can identify a returned task before DescribeTasks sees it.
+      const listed = !row.arn ? arn : !task && (row.pending ? second : expired) && await lookup(row);
+      if (task || listed) {
+        pending(row.id);
+        if (!task && listed !== arn) throw new Error('Unexpected task for retired employee launch');
+        return stopLost(row,task ?? {taskArn:arn});
+      }
+      if (!row.pending) {
+        if (expired) await state.updateLost(row,null);
+      } else if (!second) {
+        pending(row.id);
+        if (row.absentSince === undefined) await state.updateLost(row,{...row,absentSince:now()});
+      } else {
+        const next = {...row,pending:false,confirmedAt:now()};
+        delete next.absentSince;
+        if (!await state.updateLost(row,next)) pending(row.id);
+      }
+    }
+    let cursor;
+    do {
+      const page = await state.lostPage(cursor);
+      for (let i=0; i<page.items.length; i+=8) {
+        if (Date.now() >= deadline) return failure();
+        await Promise.all(page.items.slice(i,i+8).map(async row => {
+          try { await check(row); }
+          catch { failure(row.id); }
+        }));
+      }
+      cursor = page.cursor;
+    } while (cursor);
+  }
+
+  async function reconcile(id, { stoppedArn, allowLaunch = true, inventoryTask } = {}) {
     const lock = await state.lock(id, now());
     if (!lock) return 'busy';
     let empty = !lock.run;
@@ -84,13 +156,15 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       // launch as inactive before an empty installation is retired or commissioned.
       const employee = profile ?? { desiredState: 'fired' };
       let run = lock.run;
+      if (!run && employee.taskArn) run = {arn:employee.taskArn,generation:employee.taskGeneration,stage:'stopping'};
       const active = allowed(company) && employee.desiredState === 'active';
       const revision = company?.deployment?.revision;
       const current = run?.generation === employee.generation && run?.revision === revision && run?.epoch === company?.epoch;
       const arn = run?.arn ?? employee.taskArn;
       if (stoppedArn && stoppedArn !== arn) return 'stale';
+      const bind = taskArn => store.bindEmployeeTask({agentId:id,generation:employee.generation,taskArn,lease:lock.lease});
 
-      async function failedAttempt(previous, definitive) {
+      function retry(previous, definitive) {
         const failures = (previous.failures ?? 0) + 1;
         const stage = definitive ? 'backoff' : 'launching';
         const next = { ...previous, failures, stage, retryAt: now() + Math.min(900_000, 15_000 * 2 ** (failures - 1)) };
@@ -101,25 +175,63 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
           delete next.overdueSince;
           delete next.absentSince;
         }
+        return next;
+      }
+
+      async function failedAttempt(previous, definitive) {
+        const next = retry(previous,definitive);
         await save(next);
-        operationFailure('factory.reconcile',{agentId:id,action:'retry',attempt:failures,outcome:'error'});
-        await store.recordPlacementStatus(id, previous.generation, definitive ? 'Retrying employee task' : 'Verifying employee task placement');
-        return stage;
+        operationFailure('factory.reconcile',{agentId:id,action:'retry',attempt:next.failures,outcome:'error'});
+        await store.recordPlacementStatus(id,previous.generation,definitive ? 'Retrying employee task' : 'Verifying employee task placement');
+        return next.stage;
+      }
+
+      async function visible() {
+        if (run.absentSince !== undefined) {
+          run = {...run};
+          delete run.absentSince;
+          await save(run);
+        }
+      }
+
+      async function missing() {
+        const second = run.absentSince !== undefined && now()-run.absentSince >= recheckMs;
+        if (second && arn && await lookup(run)) {
+          await visible();
+          if (!active || !current || run.stage === 'stopping') await stop(arn);
+          return 'verifying';
+        }
+        const pulse = await store.getPulse?.(id);
+        if (currentPulse(employee,pulse) && pulse.taskArn === arn && pulse.generation === run.generation &&
+            (pulse.at >= run.absentSince || pulseStatus(employee,pulse,now()) !== 'overdue')) {
+          await visible();
+          return 'verifying';
+        }
+        if (run.absentSince === undefined) {
+          const absent = {...run,absentSince:now()};
+          if (!arn) absent.stage = 'blocked';
+          if (run.stage !== 'stopping') delete absent.overdueSince;
+          await save(absent);
+        }
+        if (!second) return 'verifying';
+        const next = active && current ? retry(run,true) : null;
+        if (!await state.fenceMissing(id,lock.lease,run,profile,pulse,next,now())) {
+          await visible();
+          return 'verifying';
+        }
+        empty = !next;
+        if (!next) return active ? 'deferred' : 'inactive';
+        await store.recordPlacementStatus(id,run.generation,'Retrying employee task');
+        return 'backoff';
       }
 
       if (arn) {
-        const task = stoppedArn ? { lastStatus: 'STOPPED' } : (await describe([arn]))[0];
-        // ECS is eventually consistent immediately after RunTask.
-        if (!task && run && now() - run.startedAt < 120_000) return active && current ? 'starting' : 'settling';
-        if (!task && run?.stage === 'stopping' && run.overdueSince !== undefined) {
-          // ECS can lag a stop. Require a second absence before replacing a
-          // stalled task when no STOPPED event or final status was observed.
-          if (run.absentSince === undefined) await save({...run,absentSince:now()});
-          if (run.absentSince === undefined || now() - run.absentSince < recheckMs) return 'settling';
-        }
-        if (!task || task.lastStatus === 'STOPPED') {
-          if (employee.taskArn === arn) await store.clearEmployeeTask({ agentId: id,
-            generation: employee.taskGeneration ?? run?.generation, taskArn: arn });
+        const task = stoppedArn ? { lastStatus: 'STOPPED' } : (await describe([arn]))[0] ?? await inventoryTask?.(id,arn);
+        if (!task) return await missing();
+        await visible();
+        if (task.lastStatus === 'STOPPED') {
+          if (employee.taskArn === arn && !await store.clearEmployeeTask({agentId:id,
+            generation:run.generation,taskArn:arn})) return 'verifying';
           if (active && current && (run.stage !== 'stopping' || run.overdueSince !== undefined)) {
             return await failedAttempt({ ...run, failures: run.healthySince && now() - run.healthySince >= stableRuntime ? 0 : run.failures }, true);
           }
@@ -132,7 +244,7 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
           await save(stopping);
           return 'stopping';
         } else {
-          if (employee.taskArn !== arn && !await store.bindEmployeeTask({ agentId: id, generation: employee.generation, taskArn: arn })) {
+          if (employee.taskArn !== arn && !await bind(arn)) {
             await stop(arn);
             await save({ ...run, stage: 'stopping' });
             return 'stopping';
@@ -173,27 +285,16 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
         // Reconcile an uncertain RunTask by its private launch ID. Never replay an
         // old client token past ECS's deduplication window or start after a pause.
         if (['launching', 'blocked'].includes(run.stage) && run.capability) {
-          const found = await call(new ListTasksCommand({ cluster: config.clusterArn, startedBy: run.token, maxResults: 10 }));
-          const foundArn = found.taskArns?.[0];
+          const foundArn = await lookup(run) ?? (await inventoryTask?.(id,run.token))?.taskArn;
           if (foundArn) {
+            await visible();
             await save({ ...run, arn: foundArn, stage: active && current ? 'started' : 'stopping' });
-            if (!active || !current) await stop(foundArn);
-            else if (!await store.bindEmployeeTask({ agentId: id, generation: employee.generation, taskArn: foundArn })) await stop(foundArn);
-            return active && current ? 'starting' : 'stopping';
+            if (active && current && await bind(foundArn)) return 'starting';
+            await stop(foundArn);
+            return 'stopping';
           }
-          if (active && current) {
-            // Before the replay deadline the original token still identifies this request.
-            // After it, two independent ECS inventories must show the launch absent.
-            if (now() - run.startedAt < replayWindow) run = { ...run, stage: 'launching' };
-            else if (!run.absentSince || now() - run.absentSince < 120_000) {
-              if (!run.absentSince) await save({ ...run, stage: 'blocked', absentSince: now() });
-              return 'verifying';
-            } else {
-              await failedAttempt(run, true);
-              return 'backoff';
-            }
-          }
-          if (now() - run.startedAt < 120_000) return 'settling';
+          if (!active || !current || now()-run.startedAt >= replayWindow) return await missing();
+          run = { ...run, stage:'launching' };
         }
         if (!current || !active) { await save(null); run = null; }
       }
@@ -237,7 +338,7 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       await save({ ...run, arn: newArn, stage: 'started' });
       const fresh = await state.company();
       if (!allowed(fresh) || fresh.deployment.revision !== revision || fresh.epoch !== run.epoch ||
-          !await store.bindEmployeeTask({ agentId: id, generation: run.generation, taskArn: newArn })) {
+          !await bind(newArn)) {
         await stop(newArn);
         await save({ ...run, arn: newArn, stage: 'stopping' });
         return 'stopping';
@@ -299,25 +400,28 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       await repairRetirements(recordsFor(),store);
     }
     // Keep projections and retirement receipts out of the employee lifecycle.
-    const [employees, files, retirements] = await Promise.allSettled([repairEmployees(),repairFiles(),repairHistory()]);
+    const [employees, files, retirements, lost] = await Promise.allSettled([repairEmployees(),repairFiles(),repairHistory(),
+      allowed(company) && checkLost(deadline,()=>{},()=>{ failed++; })]);
     if (files.status === 'rejected' || retirements.status === 'rejected')
       operationFailure('factory.reconcile', { action: 'retry', reason: 'store' });
     if (employees.status === 'rejected') throw employees.reason;
+    if (lost.status === 'rejected') throw lost.reason;
     if (failed) throw new Error('Employee reconciliation needs retry for ' + failed + ' employee(s).');
   }
 
   // Use live cluster inventory to drain even when there are many historical fired
   // employees. Both the employee group and the factory's launch ID/ARN must match.
   async function drain({ confirm = false, deadline = Date.now() + 180_000 } = {}) {
-    // Pause acknowledges accepted stops. Deletion must also observe the final
-    // status since neither the event rule nor the factory will survive.
+    // Pause returns pending while any known task is unresolved. Deletion also
+    // waits here because neither the event rule nor the factory will survive.
     for (let round = 0; round < 26; round++) {
       let pending = false, incomplete = false;
-      const failed = new Set();
+      const unconfirmed = new Set(), observed = new Map();
+      const waiting = id => { pending = true; unconfirmed.add(id); };
       const expired = () => Date.now() >= deadline;
       const failure = id => {
         incomplete = true;
-        if (id) failed.add(id);
+        if (id) unconfirmed.add(id);
         operationFailure('factory.reconcile',{...(id && {agentId:id}),action:'stop',outcome:'error'});
       };
       async function each(items, idOf, attempt) {
@@ -332,15 +436,25 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       // The two sources are independent. A failed run lookup must not prevent
       // the inventory pass, or a single failed StopTask hide the next page.
       async function runs() {
+        const checked = new Set();
+        async function check(id) {
+          checked.add(id);
+          const status = await reconcile(id, {allowLaunch:false,inventoryTask});
+          if (!['inactive','absent'].includes(status)) waiting(id);
+        }
         let cursor;
         do {
           if (expired()) { failure(); return; }
           const page = await state.runPage(cursor);
-          await each(page.ids, id => id, async id => {
-            const status = await reconcile(id, { allowLaunch: false });
-            if (!['inactive','absent'].includes(status)) pending = true;
-            if (!['inactive','absent','stopping'].includes(status)) failure(id);
-          });
+          await each(page.ids, id => id, check);
+          cursor = page.cursor;
+        } while (cursor);
+        // A directory binding on its own is still evidence of ownership.
+        if (store.employeePage) do {
+          if (expired()) { failure(); return; }
+          const page = await store.employeePage({cursor,limit:30});
+          const orphaned = page.employees.filter(e=>e.taskArn && !checked.has(e.id));
+          await each(orphaned,e=>e.id,e=>check(e.id));
           cursor = page.cursor;
         } while (cursor);
       }
@@ -352,34 +466,48 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
           try { response = await call(new ListTasksCommand({ cluster: config.clusterArn, maxResults: 100, nextToken })); }
           catch (error) { if (error.name === 'ClusterNotFoundException') return; throw error; }
           nextToken = response.nextToken;
-          if (!response.taskArns?.length) continue;
+          if (!Array.isArray(response.taskArns)) { failure(); continue; }
+          if (!response.taskArns.length) continue;
           let tasks;
           try { tasks = await describe(response.taskArns); }
           catch { failure(); continue; }
           if (tasks.length !== response.taskArns.length) {pending = true; failure();}
           const owned = tasks.filter(task => task.lastStatus !== 'STOPPED' && task.group?.startsWith('employee-')
             && idFormat.test(task.group.slice('employee-'.length)));
+          if (owned.length !== tasks.filter(t=>t.lastStatus !== 'STOPPED').length) failure();
           const idOf = task => task.group.slice('employee-'.length);
           await each(owned, idOf, async task => {
+            observed.set(task.taskArn,task);
+            if (task.startedBy) observed.set(task.startedBy,task);
             const [run,company] = await Promise.all([state.run(idOf(task)),state.company()]);
             if (allowed(company)) return; // An owner may already have resumed.
             if (run && (run.arn === task.taskArn || (run.token && run.token === task.startedBy))) {
-              pending = true;
+              waiting(idOf(task));
               if (task.desiredStatus !== 'STOPPED') await stop(task.taskArn);
-            } else if (task.taskDefinitionArn?.split(':').slice(0,-1).join(':') === config.taskDefinitionArn.split(':').slice(0,-1).join(':')) {
-              // Uncertain ownership must prevent deletion, never authorize a stop.
-              pending = true; failure();
+            } else {
+              const lost = await state.lost?.(task.taskArn,task.startedBy);
+              if (lost?.id !== idOf(task)) return failure();
+              waiting(lost.id);
+              await stopLost(lost,task);
             }
           });
         } while (nextToken);
       }
       // A slow directory partition must leave the inventory path time to act.
       // ECS StopTask is safe to retry for the same exact task ARN.
-      const attempts=await Promise.allSettled([runs(),(async()=>{
+      const listing = (async()=>{
         if (!allowed(await state.company())) await inventory();
-      })()]);
+      })();
+      // Reconcile contradictory results within this sweep. A second inventory
+      // sighting wins over a direct MISSING, even if the stop was just accepted.
+      async function inventoryTask(id,key) {
+        await listing;
+        const task = observed.get(key);
+        if (task?.group === 'employee-'+id) return task;
+      }
+      const attempts=await Promise.allSettled([runs(),checkLost(deadline,waiting,failure,inventoryTask),listing]);
       if(attempts.some(attempt=>attempt.status==='rejected')) failure();
-      if (!confirm || (!pending && !incomplete)) return {incomplete,unconfirmed:[...failed].sort()};
+      if (!confirm || (!pending && !incomplete)) return {incomplete,pending,unconfirmed:[...unconfirmed].sort()};
       if (Date.now()+5_000 >= deadline) break;
       await sleep(5_000);
     }
@@ -469,6 +597,7 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     // All work and queue queries in this one authorized broker command share its run boundary.
     let runSnapshot;
     const service = createCompanyService({ records, store, adapters, getRun:() => runSnapshot ??= currentCompanyRun(store),
+      loadStopPending: actor === 'owner' && company?.suspended ? state.loadStopPending : undefined,
       heartbeat: data => store.recordPulse(common.binding,data,company.version),
       control: async (_actor, command, args, permit) => {
         if (!allowed(company) && command === 'employee.hire') reject(409,'COMPANY_SUSPENDED');
@@ -502,8 +631,8 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     if (['pause-company', 'resume-company'].includes(event.operation)) {
       const company = await state.suspend(event.requestId, event.operation === 'pause-company');
       if (company.suspended) {
-        const { incomplete, unconfirmed } = await drain({deadline:Date.now()+35_000});
-        if (incomplete) return {ok:false,status:503,code:'COMPANY_STOPS_PENDING',suspended:true,unconfirmed};
+        const { incomplete, pending, unconfirmed } = await drain({deadline:Date.now()+35_000});
+        if (incomplete || pending) return {ok:false,status:503,code:'COMPANY_STOPS_PENDING',suspended:true,unconfirmed};
       } else await repair({budgetMs:25_000,publish:false});
       return { ok: true, suspended: company.suspended };
     }
@@ -534,7 +663,7 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     try { return await operation(event); }
     catch (error) {
       const status = [400, 403, 404, 409, 429].includes(error.status) ? error.status : 503;
-      return { ok: false, status, ...(event?.operation === 'company' && status !== 503 && {message:error.message}), code: (status !== 503 || error.code === 'BINDING_PENDING') && /^[A-Z_]{2,60}$/.test(error.code ?? '') ? error.code : 'FACTORY_ACTION_FAILED' };
+      return { ok: false, status, ...browserOutcome(error), ...(event?.operation === 'company' && status !== 503 && {message:error.message}), code: (status !== 503 || error.code === 'BINDING_PENDING') && /^[A-Z_]{2,60}$/.test(error.code ?? '') ? error.code : 'FACTORY_ACTION_FAILED' };
     }
   }
   return {
@@ -546,7 +675,14 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
       if (event?.source === 'aws.ecs' && d?.lastStatus === 'STOPPED' && d.clusterArn === config.clusterArn
           && typeof d.taskArn === 'string' && d.group?.startsWith('employee-')) {
         const id = d.group.slice('employee-'.length);
-        if (idFormat.test(id)) return reconcile(id, { stoppedArn: d.taskArn });
+        if (idFormat.test(id)) {
+          const result = await reconcile(id, { stoppedArn: d.taskArn });
+          if (result === 'stale' || result === 'absent') {
+            const lost = await state.lost?.(d.taskArn,d.startedBy);
+            if (lost?.id === id && (!lost.arn || lost.arn === d.taskArn)) await state.updateLost(lost,null);
+          }
+          return result;
+        }
       }
       throw new Error('Unrecognized factory event');
     },

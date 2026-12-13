@@ -97,7 +97,7 @@ class Fake(Assessment):
             else:self.state["status"]={"S":"completed"}
 
 def guards():
-    for pk,sk in [("FACTORY#CONTROL","CF#release"),("FACTORY#CONTROL","OWNER#commission"),("COMPANY#GATE","STATE"),
+    for pk,sk in [("FACTORY#CONTROL","LOST#task"),("FACTORY#CONTROL","CF#release"),("FACTORY#CONTROL","OWNER#commission"),("COMPANY#GATE","STATE"),
                     ("V2#settings","company"),("V2#settings","role#cto"),("V2#governance:policy","company")]:
         assert not target(pk,sk)
     for pk,sk in [("FACTORY#CONTROL","CHIEF_EXECUTIVE"),("V2#settings","employee#ceo"),("FACTORY#CONTROL","RETIREMENT#prior"),

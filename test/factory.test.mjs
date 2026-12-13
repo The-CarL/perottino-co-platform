@@ -48,9 +48,16 @@ async function fixture(t, foundations = false, overrides = {}) {
       case 'StopTaskCommand':
         if (flags.failStop === p.task) throw new Error('synthetic StopTask outage');
         tasks.get(p.task).desiredStatus='STOPPED'; return {};
-      case 'DescribeTasksCommand':
-        return { tasks:p.tasks.map(arn=>tasks.get(arn)).filter(Boolean) };
+      case 'DescribeTasksCommand': {
+        if (flags.failDescribe) throw new Error('temporary DescribeTasks failure');
+        if (flags.partial) return {tasks:[]};
+        const missing=arn=>!tasks.has(arn) || (p.tasks.length===1 && arn===flags.hidden);
+        return { tasks:p.tasks.filter(arn=>!missing(arn)).map(arn=>tasks.get(arn)),
+          failures:p.tasks.filter(missing).map(arn=>({arn,reason:'MISSING'})) };
+      }
       case 'ListTasksCommand':
+        if (p.startedBy && flags.failLookup) throw new Error('temporary ListTasks failure');
+        if (p.startedBy) flags.lookup=p.startedBy;
         return { taskArns:[...tasks.values()].filter(task => task.desiredStatus === 'RUNNING' &&
           (!p.startedBy || task.startedBy === p.startedBy)).map(task => task.taskArn) };
       default: assert.fail(command.constructor.name);
@@ -67,7 +74,8 @@ async function fixture(t, foundations = false, overrides = {}) {
   };
   const stopped = task => {
     task.lastStatus='STOPPED'; task.desiredStatus='STOPPED';
-    return factory.handler({ source:'aws.ecs',detail:{ clusterArn:config.clusterArn,group:task.group,taskArn:task.taskArn,lastStatus:'STOPPED' } });
+    return factory.handler({ source:'aws.ecs',detail:{ clusterArn:config.clusterArn,group:task.group,taskArn:task.taskArn,
+      startedBy:task.startedBy,lastStatus:'STOPPED' } });
   };
   return { clock, flags, state, store, tasks, launches, launchConfig, factory, custom, stopped, client, tableName };
 }
@@ -195,10 +203,12 @@ test('company pause drains a worker whose private binding outlived its directory
     const run=await f.state.run('ceo');
     const worker=f.tasks.get(run.arn);
     await f.client.send(new DeleteCommand({TableName:f.tableName,Key:{pk:'DIRECTORY',sk:'AGENT#ceo'}}));
-    assert.equal((await f.factory.owner({operation:'pause-company',requestId:'drain-orphan'})).ok,true);
+    const pause = {operation:'pause-company',requestId:'drain-orphan'};
+    assert.deepEqual((await f.factory.owner(pause)).unconfirmed,['ceo']);
     assert.equal(worker.desiredStatus,'STOPPED');
     await f.stopped(worker);
     assert.equal(await f.state.run('ceo'),undefined);
+    assert.equal((await f.factory.owner(pause)).ok,true);
     await f.factory.handler(scheduled);
     assert.equal(f.launches.length,1);
   });
@@ -553,7 +563,8 @@ test('pause attempts every task despite an ECS error and retries suspended runs 
     }
     f.flags.failStop=chief.taskArn;
     const result=await f.factory.owner({operation:'pause-company',requestId:'stop-all'});
-    assert.deepEqual(result,{ok:false,status:503,code:'COMPANY_STOPS_PENDING',suspended:true,unconfirmed:[chief.id]});
+    const ids=(await f.store.listEmployees()).map(e=>e.id).sort();
+    assert.deepEqual(result,{ok:false,status:503,code:'COMPANY_STOPS_PENDING',suspended:true,unconfirmed:ids});
     assert.equal((await f.state.company()).suspended,true);
     const active=()=>[...f.tasks.values()].filter(task=>task.desiredStatus==='RUNNING').map(task=>task.taskArn);
     assert.equal(f.tasks.size,3);
@@ -619,5 +630,214 @@ test('absence and stale heartbeats require two checks, fence the old binding and
     assert.equal(await f.store.recordPulse({...binding,taskArn:fresh.arn},
       {summary:'busy',nextPulseAt:f.clock.time+120_000},(await f.state.company()).version),true);
     assert.equal((await sweep(1000)).healthySince,f.clock.time);
+    assert.equal(f.launches.length,2);
+  });
+
+test('one missing result, failed checks and renewed visibility preserve the same active launch',
+  {skip:!endpoint}, async t=>{
+    const f=await fixture(t);
+    await f.custom('Create');
+    const initial=await f.state.run('ceo'), task=f.tasks.get(initial.arn);
+    const sweep=async advance=>{
+      f.clock.time+=advance;
+      await f.factory.handler(scheduled);
+      return f.state.run('ceo');
+    };
+    assert.ok((await sweep(660_000)).overdueSince);
+    for (const error of ['failDescribe','partial']) {
+      f.flags[error]=true;
+      await assert.rejects(sweep(120_000),/retry for 1 employee/);
+      f.flags[error]=false;
+      assert.equal((await f.state.run('ceo')).absentSince,undefined);
+    }
+    f.flags.hidden=initial.arn;
+    const missing=await sweep(300_000);
+    assert.equal(missing.absentSince,f.clock.time);
+    assert.equal(missing.arn,initial.arn);
+    assert.equal(missing.token,initial.token);
+    assert.equal(missing.capability,initial.capability);
+    assert.equal(missing.generation,initial.generation);
+    assert.equal((await f.store.employee('ceo')).taskArn,initial.arn);
+    f.flags.hidden=null;
+    assert.equal((await sweep(300_000)).absentSince,undefined);
+    assert.equal(task.desiredStatus,'RUNNING');
+    f.flags.hidden=initial.arn;
+    await sweep(1);
+    await sweep(119_999);
+    assert.equal(f.flags.lookup,undefined);
+    f.flags.failLookup=true;
+    await assert.rejects(sweep(1),/retry for 1 employee/);
+    assert.equal((await f.state.run('ceo')).arn,initial.arn);
+    f.flags.failLookup=false;
+    assert.equal((await sweep(1)).absentSince,undefined);
+    assert.equal(f.flags.lookup,initial.token);
+    assert.equal((await f.store.employee('ceo')).taskArn,initial.arn);
+    assert.equal(f.launches.length,1);
+  });
+
+test('a matching heartbeat clears an absence and a racing heartbeat defeats a missing-task fence',
+  {skip:!endpoint},async t=>{
+    const f=await fixture(t);
+    await f.custom('Create');
+    const run=await f.state.run('ceo');
+    const heartbeat=async()=>f.store.recordPulse({agentId:'ceo',generation:run.generation,taskArn:run.arn},
+      {summary:'busy',nextPulseAt:f.clock.time+30_000},(await f.state.company()).version);
+    f.tasks.delete(run.arn);
+    await f.factory.repair();
+    f.clock.time+=120_000;
+    assert.equal(await heartbeat(),true);
+    await f.factory.repair();
+    assert.equal((await f.state.run('ceo')).absentSince,undefined);
+    f.clock.time+=600_000;
+    await f.factory.repair();
+    assert.equal((await f.state.run('ceo')).absentSince,f.clock.time);
+    const fence=f.state.fenceMissing;
+    let raced=false;
+    f.state.fenceMissing=async(...args)=>{
+      assert.equal(await heartbeat(),true);
+      raced=true;
+      return fence(...args);
+    };
+    f.clock.time+=120_000;
+    await f.factory.repair();
+    assert.equal(raced,true);
+    await f.factory.repair();
+    assert.equal((await f.state.run('ceo')).absentSince,undefined);
+    assert.equal((await f.store.employee('ceo')).taskArn,run.arn);
+    assert.equal((await f.state.lostPage()).items.length,0);
+    assert.equal(f.launches.length,1);
+  });
+
+test('confirmed loss fences the old binding before one replacement and stops a returning worker',
+  {skip:!endpoint},async t=>{
+    const f=await fixture(t,true);
+    await f.custom('Create');
+    const run=await f.state.run('ceo'), task=f.tasks.get(run.arn);
+    const binding={agentId:'ceo',generation:run.generation,taskArn:run.arn};
+    const version=(await f.state.company()).version;
+    // A fresh heartbeat from a superseded generation cannot rescue this launch.
+    await f.client.send(new PutCommand({TableName:f.tableName,Item:{pk:'AGENT#ceo',sk:'PULSE',
+      taskArn:run.arn,generation:run.generation-1,at:f.clock.time,summary:'busy'}}));
+    f.tasks.delete(run.arn);
+    await f.factory.repair();
+    f.clock.time+=120_000;
+    await f.factory.repair();
+    const backoff=await f.state.run('ceo');
+    assert.equal(backoff.stage,'backoff');
+    assert.equal(backoff.capability,undefined);
+    assert.equal((await f.store.employee('ceo')).taskArn,null);
+    assert.equal(await f.store.bindEmployeeTask({...binding,lease:'superseded'}),false);
+    assert.equal(await f.store.recordPulse(binding,{nextPulseAt:f.clock.time+30_000},version),false);
+    const lost=await f.state.lost(run.arn);
+    assert.equal(lost.generation,run.generation);
+    assert.equal(lost.token,run.token);
+    assert.equal(lost.capability,undefined);
+    assert.equal(f.launches.length,1);
+    f.clock.time=backoff.retryAt;
+    await Promise.all([f.factory.repair(),f.factory.repair()]);
+    const fresh=await f.state.run('ceo');
+    assert.equal(f.launches.length,2);
+    assert.notEqual(fresh.arn,run.arn);
+    assert.notEqual(fresh.capability,run.capability);
+    assert.equal((await f.factory.manager({operation:'company',requestId:'stale',callerId:'ceo',generation:run.generation,
+      taskArn:run.arn,capability:run.capability,command:{op:'directory.self'}})).code,'MANAGER_DENIED');
+    f.tasks.set(run.arn,task);
+    await f.factory.repair();
+    assert.equal(task.desiredStatus,'STOPPED');
+    assert.equal(f.tasks.get(fresh.arn).desiredStatus,'RUNNING');
+    await f.stopped(task);
+    assert.equal(await f.state.lost(run.arn),null);
+    assert.equal((await f.store.employee('ceo')).taskArn,fresh.arn);
+    assert.equal(f.launches.length,2);
+  });
+
+test('pause retains a missing launch, reports it until stopped and drains a late reappearance',
+  {skip:!endpoint},async t=>{
+    const f=await fixture(t,true);
+    await f.custom('Create');
+    const run=await f.state.run('ceo'), task=f.tasks.get(run.arn);
+    const pause=()=>f.factory.owner({operation:'pause-company',requestId:'pause'});
+    const health=async()=>{
+      const overview=await f.factory.owner({operation:'company',requestId:randomUUID(),command:{op:'company.overview'}});
+      return overview.result.agents.find(a=>a.id==='ceo').health.compute;
+    };
+    f.tasks.delete(run.arn);
+    assert.deepEqual((await pause()).unconfirmed,['ceo']);
+    assert.equal((await f.state.run('ceo')).arn,run.arn);
+    assert.equal(await health(),'stop_pending');
+    f.tasks.set(run.arn,task);
+    f.clock.time+=120_000;
+    assert.equal((await pause()).code,'COMPANY_STOPS_PENDING');
+    assert.equal(task.desiredStatus,'STOPPED');
+    assert.equal((await f.state.run('ceo')).absentSince,undefined);
+    f.tasks.delete(run.arn);
+    assert.deepEqual((await pause()).unconfirmed,['ceo']);
+    f.clock.time+=120_000;
+    assert.equal((await pause()).ok,true);
+    assert.equal((await f.store.employee('ceo')).taskArn,null);
+    assert.equal(await health(),'suspended');
+    task.desiredStatus='RUNNING';
+    f.tasks.set(run.arn,task);
+    assert.deepEqual((await pause()).unconfirmed,['ceo']);
+    assert.equal(task.desiredStatus,'STOPPED');
+    assert.equal(await health(),'stop_pending');
+    assert.equal((await pause()).code,'COMPANY_STOPS_PENDING');
+    await f.stopped(task);
+    assert.equal((await pause()).ok,true);
+    assert.equal(await health(),'suspended');
+    assert.equal(f.launches.length,1);
+  });
+
+test('pause inventory overrides a direct absence and ownership expires after a day of confirmed absence',
+  {skip:!endpoint},async t=>{
+    const f=await fixture(t,true);
+    await f.custom('Create');
+    const {result:{employee}}=await f.factory.owner({operation:'company',requestId:'hire',
+      command:{op:'employee.hire',input:{requestId:'engineer',role:'Engineer'}}});
+    const initial=await f.state.run('ceo');
+    const engineer=f.tasks.get((await f.state.run(employee.id)).arn);
+    const pause=()=>f.factory.owner({operation:'pause-company',requestId:'pause'});
+    // The single-task response is missing, while both tasks appear in inventory.
+    f.flags.hidden=initial.arn;
+    assert.equal((await pause()).code,'COMPANY_STOPS_PENDING');
+    assert.equal(f.tasks.get(initial.arn).desiredStatus,'STOPPED');
+    assert.equal((await f.state.run('ceo')).absentSince,undefined);
+    await f.stopped(engineer);
+    f.tasks.delete(initial.arn);
+    f.clock.time+=120_000;
+    assert.deepEqual((await pause()).unconfirmed,['ceo']);
+    f.clock.time+=120_000;
+    assert.equal((await pause()).ok,true);
+    assert.ok(await f.state.lost(initial.arn));
+    f.clock.time+=24*60*60_000;
+    await f.factory.repair();
+    assert.deepEqual((await f.state.lostPage()).items,[]);
+    assert.equal(f.launches.length,2);
+  });
+
+test('a pause never replays an ambiguous launch and still stops a task which appears by token',
+  {skip:!endpoint},async t=>{
+    const f=await fixture(t);
+    await f.custom('Create');
+    await f.stopped(f.tasks.get((await f.state.run('ceo')).arn));
+    f.clock.time+=120_000;
+    f.flags.loseLaunch=true;
+    await f.factory.repair();
+    const initial=await f.state.run('ceo'), task=[...f.tasks.values()].find(t=>t.startedBy===initial.token);
+    assert.equal(initial.arn,undefined);
+    f.tasks.delete(task.taskArn);
+    const pause=()=>f.factory.owner({operation:'pause-company',requestId:'pause'});
+    assert.deepEqual((await pause()).unconfirmed,['ceo']);
+    assert.deepEqual([...await f.state.loadStopPending()],['ceo']);
+    f.clock.time+=120_000;
+    assert.equal((await pause()).ok,true);
+    assert.deepEqual([...await f.state.loadStopPending()],[]);
+    f.tasks.set(task.taskArn,task);
+    f.flags.hidden=task.taskArn; // ListTasks sees the token before DescribeTasks sees the task.
+    assert.deepEqual((await pause()).unconfirmed,['ceo']);
+    assert.equal(task.desiredStatus,'STOPPED');
+    await f.stopped(task);
+    assert.equal((await pause()).ok,true);
+    assert.deepEqual((await f.state.lostPage()).items,[]);
     assert.equal(f.launches.length,2);
   });

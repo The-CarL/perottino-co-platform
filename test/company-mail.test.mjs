@@ -596,3 +596,30 @@ test('a lost inbox claim response is verified using the committed token',async t
   assert.equal((await mail.claimForPulse('ceo',{})).delivery,null);
   await mail.execute('ceo','mail.finish',{deliveryId:delivery.id,token:delivery.token});
 });
+
+test('empty physical pages leave retirement pending and let the outbox progress past stale attempts',async t=>{
+  const {records,mail,store}=fixture(t);
+  for(const pk of ['mail-inbox#eng','mail-attempts','mail-outbox']) {
+    for(let i=0;i<450;i+=75) {
+      const batch=Array.from({length:75},(_,j)=>({pk,sk:String(i+j).padStart(13,'0'),expect:null,value:{}}));
+      assert.equal(await records.transact(batch),true);
+      assert.equal(await records.transact(batch.map(c=>({...c,expect:1,value:null}))),true);
+    }
+  }
+  const delivered=await mail.execute('ceo','mail.send',{to:'kai@'+domain,subject:'Review',text:'Brief',requestId:'in'});
+  const queued=await mail.execute('ceo','mail.send',{to:'contact@example.net',subject:'Test',text:'Hi',requestId:'out'});
+  assert.equal(await retireMailDeliveries(records,'eng'),false);
+  assert.equal((await records.get('mail-messages',delivered.messageId)).processingStatus,undefined);
+  assert.equal(await retireMailDeliveries(records,'eng'),true);
+  assert.equal((await records.get('mail-messages',delivered.messageId)).processingStatus,'cancelled');
+  const sent=[];
+  const handler=createMailSender({records,store,domain,transport:{async send(m){
+    sent.push(m.id);
+    return {providerId:'example-provider'};
+  }}});
+  await handler({operation:'dispatch'});
+  assert.deepEqual(sent,[]);
+  await handler({operation:'dispatch'});
+  await handler({operation:'dispatch'});
+  assert.deepEqual(sent,[queued.messageId]);
+});

@@ -63,6 +63,79 @@ function page(rows, limit) {
   return rows.length > limit ? { items, next: items.at(-1).sk } : { items };
 }
 
+// One budget spans retries and every shard visited by a delivery poll.
+export function deliveryBudget({deadline = Date.now() + 5000, canRead} = {}) {
+  // Leave time to checkpoint pages already scanned when a later query stalls.
+  const readUntil = deadline - Math.min(250, Math.floor(Math.max(0, deadline - Date.now()) / 10));
+  return { remaining: 4, deadline, readUntil,
+    available() { return this.remaining > 0 && Date.now() < readUntil && (!canRead || canRead()); } };
+}
+
+const queueMarker = '!consumed';
+const readerKey = id => '!reader#' + id;
+function deliveryIndex(pk) {
+  return /^V2#(?:QUEUE#[0-9a-f]|mail-inbox#.+|mail-outbox|mail-attempts)$/.test(pk);
+}
+function enqueues(rows) {
+  const first = new Map();
+  for (const {pk,sk,expect,data} of rows) {
+    if (!deliveryIndex(pk)) continue;
+    if (sk === queueMarker || sk.startsWith('!reader#')) throw new TypeError('Reserved delivery index key.');
+    if (expect === null && data !== null && (!first.has(pk) || sk < first.get(pk))) first.set(pk,sk);
+  }
+  return first;
+}
+
+// Queue continuations are physical positions. A page can contain zero live rows.
+// Only the contiguous deleted prefix is safe for everyone. An employee can also
+// pass a live peer's row, but must stop BEFORE their first pending delivery.
+async function deliveryPage(store, pk, {prefix, limit, after}, {recipient, deadline, budget = deliveryBudget({deadline})} = {}) {
+  if (!budget.available()) throw new Error('Delivery read budget exhausted.');
+  const seek = !after && (!prefix || (prefix === 'P#' && pk.startsWith('V2#QUEUE#')));
+  const reader = recipient && readerKey(recipient);
+  const marker = seek ? await store.get(pk, queueMarker, budget) ?? {} : {};
+  const floor = marker.consumedThrough;
+  const personal = seek && reader && marker.readThrough > (floor ?? '') && await store.get(pk, reader, budget);
+  const resume = personal && personal.rewindEpoch === (marker.rewindEpoch ?? 0) && personal.through > (floor ?? '');
+  let shared = seek && !resume;
+  let start = resume ? personal.through : (after ?? floor);
+  if (start && !start.startsWith(prefix)) {
+    if (Buffer.compare(Buffer.from(start),Buffer.from(prefix)) > 0) return {items:[]};
+    start = undefined;
+  }
+  let consumed, through, next;
+  const items = [];
+  try {
+    while (budget.available()) {
+      budget.remaining--;
+      const {Items: rows = [], LastEvaluatedKey} = await store.query(pk, prefix, start, budget);
+      next = LastEvaluatedKey?.sk;
+      for (const [index, row] of rows.entries()) {
+        if (row.data == null) {
+          if (shared && row.deleted) consumed = row.sk;
+        } else {
+          shared = false;
+          const item = readRow(row);
+          if (!reader || item.pendingFor.includes(recipient)) {
+            items.push(item);
+            if (items.length === limit) {
+              if (index + 1 < rows.length) next = row.sk;
+              break;
+            }
+          }
+        }
+        if (reader && !items.length && !shared) through = row.sk;
+      }
+      if (!next || items.length === limit) return {items, ...(next && {next})};
+      start = next;
+    }
+    if (!next) throw new Error('Delivery read budget exhausted.');
+    return {items,next};
+  } finally {
+    if (seek && (consumed || through)) await store.advance(pk, marker, consumed, reader, through, budget.deadline);
+  }
+}
+
 export function makeSqliteRecords({ filename, db: suppliedDb }) {
   if (!suppliedDb && filename !== ':memory:') {
     mkdirSync(dirname(filename), { recursive: true, mode: 0o700 });
@@ -80,14 +153,63 @@ export function makeSqliteRecords({ filename, db: suppliedDb }) {
     AND substr(sk,1,length(?))=? ORDER BY sk LIMIT ?`);
   const put = db.prepare(`INSERT INTO foundation_records (pk,sk,version,data) VALUES (?,?,1,?)
     ON CONFLICT(pk,sk) DO UPDATE SET version=version+1, data=excluded.data`);
+  // Cursors are private index metadata, never visible as application records.
+  db.exec(`CREATE TABLE IF NOT EXISTS foundation_delivery (
+    pk TEXT NOT NULL, sk TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(pk, sk)
+  ) WITHOUT ROWID`);
+  const getState = db.prepare('SELECT state FROM foundation_delivery WHERE pk=? AND sk=?');
+  const putState = db.prepare('INSERT OR REPLACE INTO foundation_delivery VALUES (?,?,?)');
+  const scan = db.prepare(`SELECT *, data IS NULL AS deleted FROM foundation_records
+    WHERE pk=? AND sk>=? AND sk>? AND substr(sk,1,length(?))=? ORDER BY sk LIMIT 100`);
+  const delivery = {
+    get(pk, sk) { return JSON.parse(getState.get(pk, sk)?.state ?? '{}'); },
+    query(pk, prefix, start) {
+      const Items = scan.all(pk, prefix, start ?? '', prefix, prefix);
+      return {Items, ...(Items.length === 100 && {LastEvaluatedKey: Items.at(-1)})};
+    },
+    advance(pk, marker, consumed, reader, through) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const current = delivery.get(pk, queueMarker);
+        const end = through ?? consumed;
+        const safe = current.rewindEpoch === marker.rewindEpoch &&
+          (current.producerGeneration === marker.producerGeneration || end <= marker.readThrough);
+        if (safe) {
+          if (consumed && consumed > (current.consumedThrough ?? '')) current.consumedThrough = consumed;
+          if (through) {
+            const previous = delivery.get(pk, reader);
+            const rewindEpoch = current.rewindEpoch ?? 0;
+            if (previous.rewindEpoch !== rewindEpoch || through > previous.through)
+              putState.run(pk, reader, JSON.stringify({rewindEpoch,through}));
+          }
+        }
+        if (end > (current.readThrough ?? '')) current.readThrough = end;
+        putState.run(pk, queueMarker, JSON.stringify(current));
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
+  };
   // The trusted employee factory uses this inside its existing directory transaction.
   function apply(changes) {
-    for (const { pk, sk, expect, data, checkOnly } of writes(changes)) {
+    const rows = writes(changes);
+    const first = enqueues(rows);
+    if (rows.length + first.size > 100) throw new RangeError('Invalid indexed transaction size.');
+    for (const { pk, sk, expect, data, checkOnly } of rows) {
       const row = select.get(pk, sk);
       const version = row?.data == null ? null : row.version;
       if (version !== expect) return false;
       // Tombstones fence stale writers across a later recreation.
       if (!checkOnly && (data !== null || expect !== null)) put.run(pk, sk, data);
+    }
+    for (const [pk,sk] of first) {
+      const marker = delivery.get(pk, queueMarker);
+      marker.producerGeneration = (marker.producerGeneration ?? 0) + 1;
+      if (marker.consumedThrough >= sk || marker.readThrough >= sk) {
+        marker.rewindEpoch = (marker.rewindEpoch ?? 0) + 1;
+        delete marker.consumedThrough;
+        delete marker.readThrough;
+      }
+      putState.run(pk, queueMarker, JSON.stringify(marker));
     }
     return true;
   }
@@ -95,7 +217,9 @@ export function makeSqliteRecords({ filename, db: suppliedDb }) {
     async get(pk, sk) { return readRow(select.get(partition(pk), sortKey(sk))); },
     async list(pk, options) {
       const { prefix, limit, after } = listOptions(options);
-      return page(list.all(partition(pk), prefix, after ?? '', prefix, prefix, limit + 1), limit);
+      const physical = partition(pk);
+      if (deliveryIndex(physical)) return deliveryPage(delivery, physical, {prefix,limit,after}, options);
+      return page(list.all(physical, prefix, after ?? '', prefix, prefix, limit + 1), limit);
     },
     applyInTransaction(changes) {
       if (!db.isTransaction) throw new Error('An employee transaction is required.');
@@ -147,30 +271,22 @@ function transactionGuards(tableName, conditions) {
   });
 }
 
-// Delivery indexes are append-mostly. Retain tombstones for version fencing, but
-// remember their contiguous consumed prefix. The metadata item never has data,
-// so it stays invisible to readers (including earlier deployments).
-const queueMarker = '!consumed';
-function deliveryIndex(pk) {
-  return /^V2#(?:QUEUE#[0-9a-f]|mail-inbox#.+|mail-outbox|mail-attempts)$/.test(pk);
-}
-
-function enqueueGuards(tableName, rows, rewind=false) {
-  const first = new Map();
-  for (const {pk,sk,expect,data} of rows) {
-    if (!deliveryIndex(pk)) continue;
-    if (sk===queueMarker) throw new TypeError('Reserved delivery index key.');
-    if (expect===null && data!==null && (!first.has(pk) || sk<first.get(pk))) first.set(pk,sk);
-  }
-  // New work and a change to the producer generation commit together. A delayed
-  // insert behind the cursor retries once, clearing the cursor in that same write.
-  return Array.from(first,([pk,sk])=>({Update:{
-    TableName:tableName, Key:{pk,sk:queueMarker},
-    UpdateExpression:'SET #generation = if_not_exists(#generation,:zero) + :one'+(rewind?' REMOVE #floor':''),
-    ExpressionAttributeNames:{'#floor':'consumedThrough','#generation':'producerGeneration'},
-    ExpressionAttributeValues:{':zero':0,':one':1,...(!rewind && {':key':sk})},
-    ...(!rewind && {ConditionExpression:'attribute_not_exists(#floor) OR #floor < :key'}),
-  }}));
+// Guard each shard once, even for an all-company post. Only shards with a late
+// insert rewind. Incrementing the epoch invalidates their readers atomically.
+function enqueueGuards(tableName, first, rewind) {
+  return Array.from(first, ([pk,sk]) => {
+    const late = rewind.has(pk);
+    return {Update:{
+      TableName:tableName, Key:{pk,sk:queueMarker},
+      UpdateExpression:'SET #generation = if_not_exists(#generation,:zero) + :one' +
+        (late ? ', #epoch = if_not_exists(#epoch,:zero) + :one REMOVE #floor, #read' : ''),
+      ExpressionAttributeNames:{'#floor':'consumedThrough','#read':'readThrough','#generation':'producerGeneration',
+        ...(late && {'#epoch':'rewindEpoch'})},
+      ExpressionAttributeValues:{':zero':0,':one':1,...(!late && {':key':sk})},
+      ...(!late && {ConditionExpression:'(attribute_not_exists(#floor) OR #floor < :key) AND ' +
+        '(attribute_not_exists(#read) OR #read < :key)'}),
+    }};
+  });
 }
 
 export function makeDynamoRecords({ tableName, client, conditions = [] }) {
@@ -178,36 +294,83 @@ export function makeDynamoRecords({ tableName, client, conditions = [] }) {
   const guards = transactionGuards(tableName, conditions);
   const raw = client ? null : new DynamoDBClient({});
   const ddb = client ?? DynamoDBDocumentClient.from(raw);
-  async function advanceFloor(key, generation, floor) {
-    const marker = {Update:{
-      TableName:tableName,Key:key,
-      ConditionExpression:'(attribute_not_exists(#floor) OR #floor < :floor) AND '+
-        (generation===undefined ? 'attribute_not_exists(#generation)' : '#generation = :generation'),
-      UpdateExpression:'SET #floor = :floor',
-      ExpressionAttributeNames:{'#floor':'consumedThrough','#generation':'producerGeneration'},
-      ExpressionAttributeValues:{':floor':floor,...(generation!==undefined && {':generation':generation})},
-    }};
-    // Losing this race just leaves the next reader some more history to skip.
-    await commit([marker]);
-  }
+  const delivery = {
+    async get(pk, sk, budget) {
+      const {Item} = await ddb.send(new GetCommand({TableName:tableName, Key:{pk,sk}, ConsistentRead:true}),
+        {abortSignal:AbortSignal.timeout(Math.max(0, budget.readUntil - Date.now()))});
+      return Item;
+    },
+    query(pk, prefix, start, budget) {
+      return ddb.send(new QueryCommand({TableName:tableName, ConsistentRead:true, Limit:100,
+        KeyConditionExpression:'pk = :pk' + (prefix ? ' AND begins_with(sk,:prefix)' : ''),
+        ExpressionAttributeValues:{':pk':pk, ...(prefix && {':prefix':prefix})},
+        ...(start && {ExclusiveStartKey:{pk,sk:start}})}),
+      {abortSignal:AbortSignal.timeout(Math.max(0, budget.readUntil - Date.now()))});
+    },
+    async advance(pk, marker, consumed, reader, through, deadline) {
+      const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+      const key = {pk,sk:queueMarker}, end = through ?? consumed;
+      const extend = end > (marker.readThrough ?? '');
+      // A previously protected range survives ordinary appends. Beyond that
+      // range, a concurrent producer may have inserted behind the query.
+      const field = extend ? 'producerGeneration' : 'rewindEpoch';
+      const expected = marker[field];
+      const guard = {TableName:tableName, Key:key,
+        ConditionExpression:expected === undefined ? 'attribute_not_exists(#guard)' : '#guard = :guard',
+        ExpressionAttributeNames:{'#guard':field},
+        ...(expected !== undefined && {ExpressionAttributeValues:{':guard':expected}})};
+      const actions = [];
+      if (extend || consumed) {
+        const updates = [];
+        for (const [name,attr,value] of [['read','readThrough',extend && end],['floor','consumedThrough',consumed]]) {
+          if (!value) continue;
+          guard.ConditionExpression += ` AND (attribute_not_exists(#${name}) OR #${name} < :${name})`;
+          guard.ExpressionAttributeNames['#'+name] = attr;
+          (guard.ExpressionAttributeValues ??= {})[':'+name] = value;
+          updates.push(`#${name} = :${name}`);
+        }
+        actions.push({Update:{...guard, UpdateExpression:'SET '+updates.join(', ')}});
+      } else actions.push({ConditionCheck:guard});
+      if (through) actions.push({Update:{
+        TableName:tableName, Key:{pk,sk:reader},
+        ConditionExpression:'attribute_not_exists(#epoch) OR #epoch <> :epoch OR #through < :through',
+        UpdateExpression:'SET #epoch = :epoch, #through = :through',
+        ExpressionAttributeNames:{'#epoch':'rewindEpoch','#through':'through'},
+        ExpressionAttributeValues:{':epoch':marker.rewindEpoch ?? 0,':through':through},
+      }});
+      if (!await commit(actions, [], signal) && extend) {
+        // Fence just the scanned range, without advancing a cursor. Even if
+        // producers never stop, the next poll can validate it by epoch alone.
+        await commit([{Update:{TableName:tableName, Key:key,
+          ConditionExpression:'attribute_not_exists(#read) OR #read < :read',
+          UpdateExpression:'SET #read = :read',
+          ExpressionAttributeNames:{'#read':'readThrough'}, ExpressionAttributeValues:{':read':end},
+        }}], [], signal);
+      }
+    },
+  };
 
-  async function commit(batch, rows=[]) {
-    const markers=enqueueGuards(tableName,rows);
-    if (batch.length+markers.length+guards.length>100) throw new RangeError('Invalid indexed transaction size.');
+  async function commit(batch, rows=[], signal) {
+    const first=enqueues(rows), rewind=new Set();
+    if (batch.length+first.size+guards.length>100) throw new RangeError('Invalid indexed transaction size.');
     for(let attempt=0;attempt<2;attempt++) {
       try {
-        const indexes=attempt ? enqueueGuards(tableName,rows,true) : markers;
-        await ddb.send(new TransactWriteCommand({ TransactItems: [...batch, ...indexes, ...guards] }));
+        const indexes=enqueueGuards(tableName,first,rewind);
+        await ddb.send(new TransactWriteCommand({ TransactItems: [...batch, ...indexes, ...guards] }),
+          signal && {abortSignal:signal});
         return true;
       } catch (error) {
         if (error.name === 'TransactionConflictException') return false;
         if (error.name !== 'TransactionCanceledException') throw error;
         const reasons = error.CancellationReasons ?? [];
-        if (reasons.slice(batch.length+markers.length).some(r => r.Code === 'ConditionalCheckFailed')) {
+        if (reasons.slice(batch.length+first.size).some(r => r.Code === 'ConditionalCheckFailed')) {
           throw Object.assign(new Error('The foundation write is no longer authorized.'), { status: 403, code: 'FOUNDATION_GUARD_DENIED' });
         }
-        if (!attempt && reasons.slice(batch.length,batch.length+markers.length).some(r=>r.Code==='ConditionalCheckFailed') &&
-            reasons.slice(0,batch.length).every(r=>r.Code==='None')) continue;
+        if (!attempt && reasons.slice(0,batch.length).every(r=>r.Code==='None')) {
+          for (const [i,pk] of [...first.keys()].entries())
+            if (reasons[batch.length+i]?.Code==='ConditionalCheckFailed') rewind.add(pk);
+          if (rewind.size) continue;
+        }
         if (reasons.some(r => ['ConditionalCheckFailed', 'TransactionConflict'].includes(r.Code)) &&
             reasons.every(r => ['None', 'ConditionalCheckFailed', 'TransactionConflict'].includes(r.Code))) return false;
         throw error;
@@ -222,35 +385,21 @@ export function makeDynamoRecords({ tableName, client, conditions = [] }) {
     async list(pk, options) {
       const physical = partition(pk);
       const { prefix, limit, after } = listOptions(options);
+      if (deliveryIndex(physical)) return deliveryPage(delivery, physical, {prefix,limit,after}, options);
       // DynamoDB rejects a cursor outside its key condition. Apply the public exclusive cursor
       // before constructing the request so arbitrary after values also work like SQLite.
       if (prefix && after && !after.startsWith(prefix) && Buffer.compare(Buffer.from(after), Buffer.from(prefix)) > 0) return { items: [] };
-      const seek = deliveryIndex(physical) && !after && (!prefix || (prefix==='P#' && pk.startsWith('QUEUE#')));
-      const markerKey = {pk:physical,sk:queueMarker};
-      const marker = seek && (await ddb.send(new GetCommand({TableName:tableName,Key:markerKey,ConsistentRead:true}))).Item;
-      const cursor = marker?.consumedThrough ?? after;
-      let start = cursor && cursor.startsWith(prefix) ? { pk: physical, sk: cursor } : undefined;
+      let start = after?.startsWith(prefix) ? {pk:physical,sk:after} : undefined;
       const rows = [];
-      let consumed, checkpoints = 0;
       do {
         const result = await ddb.send(new QueryCommand({ TableName: tableName, ConsistentRead: true,
           KeyConditionExpression: 'pk = :pk' + (prefix ? ' AND begins_with(sk,:prefix)' : ''),
-          ...(!seek && {FilterExpression: 'attribute_exists(#data)', ExpressionAttributeNames: { '#data': 'data' }}),
+          FilterExpression: 'attribute_exists(#data)', ExpressionAttributeNames: { '#data': 'data' },
           ExpressionAttributeValues: { ':pk': physical, ...(prefix && { ':prefix': prefix }) },
-          ExclusiveStartKey: start, Limit: Math.min(1000,Math.max(seek ? 100 : 1,limit + 1 - rows.length)) }));
-        for(const row of result.Items ?? []) {
-          if (row.data!=null) rows.push(row);
-          else if (seek && !rows.length && row.deleted===true) consumed=row.sk;
-        }
+          ExclusiveStartKey: start, Limit: Math.min(1000,limit + 1 - rows.length) }));
+        rows.push(...result.Items ?? []);
         start = result.LastEvaluatedKey;
-        // A cold deployment may inherit years of tombstones. Persist progress
-        // while walking them so a bounded invocation can resume on its next poll.
-        if (start && consumed && !rows.length && ++checkpoints % 4===0) {
-          await advanceFloor(markerKey,marker?.producerGeneration,consumed);
-          consumed=undefined;
-        }
       } while (start && rows.length <= limit);
-      if (consumed) await advanceFloor(markerKey,marker?.producerGeneration,consumed);
       return page(rows, limit);
     },
     async transact(changes) {

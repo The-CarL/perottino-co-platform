@@ -1,3 +1,4 @@
+import { browserOutcome } from './browser-outcome.mjs';
 import { withEmployeeTurn } from './company-events.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -47,7 +48,7 @@ async function contextFor(actor,unit,execute,nativeWorkspace) {
   ]);
   const people = directory.agents.filter(person => person.desiredState !== 'fired').map(employee);
   const ctx = {kind:unit.kind,agent:people.find(p=>p.id === actor.id) ?? {...employee(actor),isCeo:false,canHire:false},directory:people,
-    runtime:unit.runtime,canReadAwsCosts:directory.canReadAwsCosts === true,agenda:unit.agenda,
+    runtime:unit.runtime,canReadAwsCosts:directory.canReadAwsCosts === true,agenda:unit.agenda,...(unit.timer && {timer:unit.timer}),
     recentDecisions:history.entries,memories:memory.memories.map(m=>({...pick(m,['id','pinned']),text:m.text.slice(0,800)})),
     ...(soul && {soul:{version:soul.file.version,text:soul.file.text}}),
     ...(nativeWorkspace && {nativeWorkspace:true})};
@@ -78,12 +79,19 @@ async function release(unit,execute) {
   await execute(channel === 'chat' ? 'deliveries.release' : 'mail.release',input);
 }
 
-function wakeTime(unit,requested,time) {
+function personalTime(agenda) {
+  return Object.hasOwn(agenda,'personalWakeAt') ? agenda.personalWakeAt : agenda.nextWakeAt;
+}
+function reminders(unit,choice,time) {
   const {initiativeSeconds=900} = unit.runtime.settings;
-  // An employee reminder can be earlier than the next regular inbox poll.
-  if (requested !== undefined) return Math.max(time+5_000,requested);
-  if (unit.kind !== 'pulse' && unit.agenda.nextWakeAt != null) return Math.max(time,unit.agenda.nextWakeAt);
-  return time + initiativeSeconds * 1000;
+  const normal=time+initiativeSeconds*1000;
+  const requested=choice.input.nextWakeAt===undefined ? undefined : Math.max(time+5_000,choice.input.nextWakeAt);
+  // A repeated question cannot move either deadline. Only an actual manager
+  // check can schedule the following check. agenda.save sets a personal time.
+  const manager=unit.timer==='direction' && choice.op==='ask.manager';
+  const existing=unit.timer==='personal' ? null : personalTime(unit.agenda);
+  return {nextWakeAt:(manager ? undefined : requested) ?? existing ?? normal,
+    ...(unit.timer==='direction' && {nextCheckAt:(manager ? requested : undefined) ?? normal})};
 }
 
 function isManagerResponse(unit, wait) {
@@ -98,7 +106,7 @@ function isManagerResponse(unit, wait) {
 }
 
 async function checkpoint(unit,execute,id,decision,extra={}) {
-  const {op,input,nextWakeAt}=decision;
+  const {op,input}=decision;
   const state = op === 'agenda.save' ? input : unit.agenda;
   const delivery = sourceDelivery(unit);
   const reply = op === 'reply' ? input.text : op === 'agenda.save' ? input.reply : undefined;
@@ -106,13 +114,21 @@ async function checkpoint(unit,execute,id,decision,extra={}) {
   const addressedReply=unit.kind==='message' && isManagerResponse(unit,wait) && unit.message.replyTo===wait.messageId;
   const trusted=unit.kind!=='mail' || unit.mail.trustedOwner===true || unit.mail.external===false;
   const resolved=wait && trusted && (input.directionResolved ?? addressedReply);
+  const direction=extra.waitingForDirection ?? wait;
+  const checking=unit.timer==='direction';
+  const personalWakeAt=checking && decision.nextCheckAt===undefined ? personalTime(unit.agenda) : decision.nextWakeAt;
+  const waitingForDirection=resolved && !extra.waitingForDirection ? null : direction && {...direction,
+    checkAt:checking && direction.messageId===wait?.messageId ? decision.nextCheckAt ?? decision.nextWakeAt :
+      direction.checkAt ?? direction.askedAt+managerCheckMs};
+  const nextWakeAt=waitingForDirection ? Math.min(personalWakeAt ?? Infinity,waitingForDirection.checkAt) : personalWakeAt;
   if (reply && (!delivery || (unit.kind === 'mail' && !unit.mail.canReply))) throw Object.assign(new Error('No reply route on this pulse.'),{status:400});
   const note = op === 'reply' ? 'Replied to the incoming message.' : delivery ? 'Read the incoming message.' : 'Checked the personal agenda.';
   const reason = op === 'reply' ? 'The message called for a response.' : 'No further action selected this turn.';
   const {agenda} = await execute('agenda.save',{requestId:id,expectedRevision:unit.agenda.revision,
     ...(decision.terminal && {terminal:decision.terminal}),
-    focus:state.focus,goals:state.goals,tasks:state.tasks,nextWakeAt,decision:input.decision ?? note,
-    reason:input.reason ?? reason,...(resolved && {waitingForDirection:null}),...(input.evidence && {evidence:input.evidence}),...extra,
+    focus:state.focus,goals:state.goals,tasks:state.tasks,nextWakeAt,personalWakeAt,decision:input.decision ?? note,
+    reason:input.reason ?? reason,...(input.evidence && {evidence:input.evidence}),...extra,
+    ...((resolved || checking || extra.waitingForDirection) && {waitingForDirection}),
     ...(delivery && {delivery:{...delivery,...(reply && {reply})}})});
   return {revision:agenda.revision,nextWakeAt:agenda.nextWakeAt,finished:true};
 }
@@ -202,19 +218,20 @@ async function deferFailedTurn(unit,entry,execute,id,{reason='retry_limit'}={}) 
   if (tasks.length<80 && !tasks.includes(check) &&
     Buffer.byteLength(JSON.stringify([unit.agenda.focus,unit.agenda.goals,tasks,check]))<23_500) tasks.push(check);
   const guidanceChanged = reason === 'guidance_changed';
-  const wakeAt = guidanceChanged ? entry.steps[pending]?.decision.continueAt ?? entry.steps[pending]?.decision.nextWakeAt ?? entry.retryAt
+  const wakeAt = reason !== 'retry_limit' ? entry.steps[pending]?.decision.continueAt ?? entry.steps[pending]?.decision.nextWakeAt ?? entry.retryAt
     : entry.retryAt+(unit.runtime.settings.initiativeSeconds ?? 900)*1000;
   // Deferring an inbound message must never delay the employee's own reminder.
   // A failed reminder itself still needs its backoff.
-  const nextWakeAt = unit.kind!=='pulse' && unit.agenda.nextWakeAt!=null
-    ? Math.min(unit.agenda.nextWakeAt,wakeAt) : wakeAt;
+  const nextWakeAt = unit.kind!=='pulse' && personalTime(unit.agenda)!=null
+    ? Math.min(personalTime(unit.agenda),wakeAt) : wakeAt;
   const decision = {op:'pass',input:{directionResolved:false},nextWakeAt};
   const saved=await checkpoint(unit,execute,digest(id,'defer'),decision,{
     tasks,deferral:{turnId:id,reasonCode:reason},
-    decision:'Deferred '+source+(guidanceChanged ? ' because operating guidance changed.' : ' after repeated failures.'),
+    decision:'Deferred '+source+(guidanceChanged ? ' because operating guidance changed.' :
+      reason==='agenda_changed' ? ' because the agenda changed before an effect was confirmed.' : ' after repeated failures.'),
     reason:unfinished+' '+check,
     evidence:['turnId='+id,...entry.steps.map((s,i)=>(i+1)+' '+s.decision.op+': '+
-      (!Object.hasOwn(s,'result')?'unconfirmed':s.result.error?'declined':'confirmed'))],
+      (!Object.hasOwn(s,'result') || s.result.outcome==='unknown'?'unconfirmed':s.result.error?'declined':'confirmed'))],
   });
   spanAttributes({outcome:'error',status:'deferred',reason,attempt:entry.failures});
   return saved;
@@ -240,7 +257,7 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
   const {agenda,runtimeSettings:polled,...inboxes}=await execute('worker.pulse',{workerId,leaseMs});
   const unit={...inputFor(inboxes),agenda};
   const source=unit.message?.id ?? unit.mail?.messageId ?? agenda.revision;
-  const id=digest('employee-turn-v2',actor.id,unit.kind,source);
+  const id=inboxes.turnId ?? digest('employee-turn-v2',actor.id,unit.kind,source);
   const processTurn=fn=>withEmployeeTurn(actor.id,id,()=>withSpan('work.process',{
     work_id:id,agent_id:actor.id,work_kind:unit.kind,ecsTaskId:workerId.split('/').at(-1),
   },fn,{links:unit.delivery?.traceparent ? [{traceparent:unit.delivery.traceparent}] : []}));
@@ -253,9 +270,18 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
       return 'idle';
     }
     onSettings(runtimeSettings);
-    if (inboxes.waitingForDelivery) return 'idle';
+    if (inboxes.waitingForDelivery) {
+      if (inboxes.retryAt) onWakeAt(inboxes.retryAt);
+      return 'idle';
+    }
     unit.runtime=runtimeSettings;
-    if (unit.kind === 'pulse' && !inboxes.resume && agenda.nextWakeAt > now()) {onWakeAt(agenda.nextWakeAt); return 'idle';}
+    if (unit.kind === 'pulse') {
+      if (!inboxes.resume && agenda.nextWakeAt > now()) {
+        onWakeAt(Math.min(agenda.nextWakeAt,inboxes.retryAt ?? Infinity));
+        return 'idle';
+      }
+      unit.timer=agenda.waitingForDirection?.checkAt < (personalTime(agenda) ?? Infinity) ? 'direction' : 'personal';
+    }
     ({entry}=await execute('journal.get',{id,expectedRevision:agenda.revision,source:sourceDelivery(unit) ?? {channel:'timer'}}));
     if (entry.failures >= 3) {
       const saved=await processTurn(()=>deferFailedTurn(unit,entry,execute,id));
@@ -303,6 +329,7 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
       }
       const settings=runtimeSettings.settings;
       const guidance={ownerVersion:runtimeSettings.ownerVersion,soulVersion:ctx.soul?.version ?? null};
+      const turn={id,guidance,expectedRevision:agenda.revision,source:sourceDelivery(unit) ?? {channel:'timer'}};
       if (mode==='bedrock' && !settings.modelId) throw new Error('Missing model configuration.');
       // Inspect all prior receipts even if the owner reduced the step allowance.
       // A one-step budget may take one action, then gets a terminal-only
@@ -312,6 +339,20 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
       for (let index=0;index<limit;index++) {
         let staged=entry.steps[index];
         let choiceToStage;
+        // The delivery is still open, so a staged agenda/reply transaction
+        // never committed. A separate post may have. Keep its verified receipt
+        // and ask for a fresh decision against the latest agenda.
+        if (staged && !staged.result && (staged.agendaRevision ?? inboxes.originalRevision ?? agenda.revision)!==agenda.revision) {
+          const receipt=inboxes.postReceipt?.index===index ? inboxes.postReceipt : null;
+          if (!receipt && !['agenda.save','pass','reply'].includes(staged.decision.op)) {
+            const saved=await deferFailedTurn(unit,entry,execute,id,{reason:'agenda_changed'});
+            onWakeAt(saved.nextWakeAt);
+            return 'deferred';
+          }
+          const result=receipt ?? {superseded:true,error:'Agenda changed. Reconsider this uncommitted decision using the current plan.'};
+          entry=(await execute('journal.confirm',{id,index,result})).entry;
+          continue;
+        }
         if (!staged) {
           const remaining=limit-index;
           const allowed=remaining===1 ? ctx.allowed.filter(op=>terminal.includes(op)) : ctx.allowed;
@@ -322,13 +363,13 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
           if (index >= (settings.maxSteps ?? 6)) delete modelContext.nativeWorkspace;
           // Native commands may run inside decide(), before journal.stage.
           // Recheck the owner's settings and SOUL at every SDK boundary.
-          if ((await execute('journal.guidance',{id,guidance})).stale) {
+          if ((await execute('journal.guidance',turn)).stale) {
             await release(unit,execute);
             onWakeAt(now()+1000);
             return 'idle';
           }
           const choice=checkCompanyDecision(await decide(modelContext,signal,{settings:pick(settings,['modelId','reasoningEffort']),
-            onNativeActivity:event=>command('activity.record',{...event,turnId:id},AbortSignal.timeout(5000))}));
+            onNativeActivity:event=>command('activity.record',{...event,turnId:id,guidance},AbortSignal.timeout(5000))}));
           if (!allowed.includes(choice.op) || (choice.op==='agenda.save' && choice.input.reply && !ctx.allowed.includes('reply'))) throw new Error('Model selected an unavailable operation.');
           // Bind a proposed dismissal to the tree the manager actually saw.
           // A replacement process must never expand it to a newly hired team.
@@ -336,15 +377,13 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
             choice.input.expectedEmployeeIds=retirementTeam(ctx.directory,choice.input.agentId).sort();
           const chosenAt=now();
           const askingManager=choice.op==='ask.manager';
-          const nextWakeAt=askingManager && choice.input.nextWakeAt===undefined ? chosenAt+managerCheckMs :
-            wakeTime(unit,choice.input.nextWakeAt,chosenAt);
-          choiceToStage={...choice,nextWakeAt,continueAt:chosenAt+settings.pulseSeconds*1000,
+          choiceToStage={...choice,...reminders(unit,choice,chosenAt),continueAt:chosenAt+settings.pulseSeconds*1000,
             ...(askingManager && {managerId:ctx.agent.isCeo ? 'owner' : ctx.agent.managerId})};
         }
         if (!staged?.result) {
           // Rechecking a pending step is idempotent. The broker verifies the
           // owner revisions even on recovery, after the poll and context reads.
-          const stage=await execute('journal.stage',{id,index,decision:staged?.decision ?? choiceToStage,guidance});
+          const stage=await execute('journal.stage',{...turn,index,decision:staged?.decision ?? choiceToStage});
           if (stage.stale && !staged) {
             // No broker action was staged. Reconsider the same input on the
             // next pulse, keeping receipts and the native-work resume flag.
@@ -384,6 +423,13 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
               // the original source before changing anything else.
               if (![400,403,404,409,415,422].includes(error.status) || error.code==='MANAGER_DENIED' ||
                 (terminal.includes(decision.op) && error.status!==400)) throw error;
+              const outcome=browserOutcome(error);
+              if (outcome.outcome) {
+                spanAttributes({outcome:outcome.outcome==='unknown'?'uncertain':'error'});
+                return {...outcome,error:outcome.outcome==='unknown'
+                  ? 'The browser action may have succeeded. Verify its outcome before any repeat. Read browser.list for open actions.'
+                  : 'The browser rejected this action before it took effect.'};
+              }
               if (decision.op==='employee.fire' && error.status===409) {
                 const directory=await execute('directory.list',{});
                 ctx.directory=directory.agents.filter(person=>person.desiredState!=='fired').map(employee);
@@ -402,10 +448,12 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
       // A declined terminal action can exhaust the allowance. Preserve the
       // source and confirmed receipts so the next initiative can continue.
       const brief=unit.kind==='message' ? 'Chat '+unit.conversation.id+' / '+unit.message.id : unit.kind==='mail' ? 'Mail '+unit.mail.threadId+' / '+unit.mail.messageId : 'Personal agenda';
-      const evidence=entry.steps.map(({decision:{op},result})=>JSON.stringify({op,...pick(result,['id','messageId','conversationId','url','status','error']),
+      const evidence=entry.steps.map(({decision:{op},result})=>JSON.stringify({op,...pick(result,['id','messageId','conversationId','url','status','outcome','actionId','sessionId','error']),
         ...(result.employee && {employeeId:result.employee.id}),...(result.file && {path:result.file.path,version:result.file.version}),
         ...(result.project && {projectId:result.project.id}),...(result.handoff && {branch:result.handoff.branch,sha:result.handoff.sha})}).slice(0,500));
-      const fallback={op:'pass',input:{directionResolved:false},nextWakeAt:entry.steps.at(-1).decision.continueAt ?? now()+30_000};
+      const continueAt=entry.steps.at(-1).decision.continueAt ?? now()+30_000;
+      const fallback={op:'pass',input:{directionResolved:false},
+        nextWakeAt:unit.kind==='pulse' ? continueAt : Math.min(personalTime(agenda) ?? Infinity,continueAt)};
       const saved=await checkpoint(unit,execute,digest(id,'continue'),fallback,{decision:'Continue work from '+brief+'.',
         reason:'The configured decision allowance was used. Inspect the receipts before continuing.',evidence});
       onWakeAt(saved.nextWakeAt);

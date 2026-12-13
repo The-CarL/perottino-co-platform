@@ -257,9 +257,15 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
     });
   }
 
-  async function bindEmployeeTask({ agentId, generation, taskArn }) {
+  async function bindEmployeeTask({ agentId, generation, taskArn, lease }) {
     if (!Number.isSafeInteger(generation) || generation < 1 || !taskArn) throw problem(400, 'Invalid task binding.');
-    return write([update(profile(agentId), { UpdateExpression: 'SET taskArn=:t, taskGeneration=:g, taskBoundAt=if_not_exists(taskBoundAt,:now) REMOVE runtimeStatus',
+    // A delayed launch callback must not restore a binding after its lease
+    // was superseded or the factory fenced this task.
+    const guards = lease ? [{ConditionCheck:{TableName:tableName,Key:{pk:'FACTORY#CONTROL',sk:'RUN#'+agentId},
+      ConditionExpression:'lockOwner=:lease AND #r.arn=:t AND #r.generation=:g AND #r.#stage=:started',
+      ExpressionAttributeNames:{'#r':'run','#stage':'stage'},
+      ExpressionAttributeValues:{':lease':lease,':t':taskArn,':g':generation,':started':'started'}}}] : [];
+    return write([...guards,update(profile(agentId), { UpdateExpression: 'SET taskArn=:t, taskGeneration=:g, taskBoundAt=if_not_exists(taskBoundAt,:now) REMOVE runtimeStatus',
       ConditionExpression: 'desiredState=:a AND generation=:g AND (attribute_not_exists(taskArn) OR (taskArn=:t AND taskGeneration=:g))',
       ExpressionAttributeValues: { ':t': taskArn, ':g': generation, ':a': 'active', ':now':now() } })]);
   }

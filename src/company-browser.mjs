@@ -17,6 +17,13 @@ function origin(raw) {
 }
 const profileKey=id=>'profile#'+id;
 const seatKey=id=>'employee#'+id;
+const holds='browser-holds';
+function actionError({sessionId,actionId,outcome='unknown'}) {
+  const rejected=outcome==='rejected';
+  const reason=rejected?'was rejected before taking effect.':'has an unknown outcome. Verify before retrying. Do not reload the page.';
+  throw Object.assign(new Error(`Browser action ${actionId} in ${sessionId} ${reason}`),{
+    status:409,code:rejected?'BROWSER_ACTION_REJECTED':'BROWSER_ACTION_UNCERTAIN',sessionId,actionId,outcome});
+}
 function summary(s,now) {
   return {id:s.id,employeeId:s.employeeId,profileId:s.profileId,controller:s.controller,
     takeoverPath:'/chat#browsers?sessionId='+encodeURIComponent(s.id),
@@ -25,10 +32,11 @@ function summary(s,now) {
 
 export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,profiles=[],files,now=Date.now}) {
   const pk='browser-sessions',locks='browser-locks';
-  function audit(kind,actor,employeeId,{sessionId,profileId,status},key) {
+  function audit(kind,actor,employeeId,{sessionId,actionId,profileId,status},key) {
     // Profile names can identify a customer or service. Only correlate their
     // opaque fingerprint. Never pass browser input, URLs or provider references.
     const ids={...(sessionId && {browserSessionId:sessionId}),
+      ...(actionId && {browserActionId:actionId}),
       ...(profileId && {browserProfileId:'bp-'+digest(profileId).slice(0,32)})};
     spanAttributes(ids);
     return eventRows(kind,{actor,employeeId,status,...ids},key);
@@ -51,6 +59,78 @@ export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,
     return target;
   }
   const lockNamesFor=({employeeId,profileId})=>[seatKey(employeeId),...(profileId?[profileKey(profileId)]:[])];
+  async function checkHold(employeeId) {
+    const hold=await records.get(holds,employeeId);
+    if(hold)actionError(hold);
+  }
+  async function resolveAction(actor,row,{requestId,actionId,outcome,evidence}) {
+    const {id:sessionId,employeeId}=row,receiptPk='browser-actions#'+sessionId;
+    if(!id(actionId)||requestId===actionId||!['succeeded','rejected'].includes(outcome)||
+       typeof evidence!=='string'||!evidence.trim()||evidence.length>1000||!evidence.isWellFormed())
+      fail(400,'Supply the original action ID, a verified outcome and evidence of that outcome.');
+    const signature=digest('browser.resolve',actor,actionId,outcome,evidence);
+    const result={ok:true,sessionId,actionId,outcome};
+    const prior=await records.get(receiptPk,requestId);
+    if(prior) {
+      if(prior.signature!==signature)fail(409,'Browser request already used.');
+      return result;
+    }
+    const [hold,action]=await Promise.all([records.get(holds,employeeId),records.get(receiptPk,actionId)]);
+    if(hold?.sessionId!==sessionId||hold.actionId!==actionId||!action||action.done)
+      fail(409,'No matching unresolved browser action.');
+    if(actor!=='owner'&&hold.actor!==actor)fail(403,'Only the owner can verify an owner action.');
+    if(hold.busyUntil>now())actionError(hold);
+    const resolved={...clean(action),done:true,outcome,evidence:evidence.trim(),resolvedBy:actor,resolvedAt:now()};
+    if(!await records.transact([write(holds,employeeId,hold,null),write(receiptPk,actionId,action,resolved),
+      write(receiptPk,requestId,null,{signature,done:true}),
+      ...audit('browser.resolved',actor,employeeId,{sessionId,actionId,status:outcome},digest(sessionId,actionId))]))
+      fail(409,'Browser verification changed. Check the original action.');
+    return result;
+  }
+  async function submit(actor,row,op,input,origins,signature) {
+    const {id:sessionId,employeeId}=row,actionId=input.requestId,receiptPk='browser-actions#'+sessionId;
+    const at=now(),busyId=randomUUID(),busyUntil=at+45_000;
+    const pending={actor,employeeId,sessionId,actionId,op,at,outcome:'unknown'};
+    // Reserve the employee before dispatch. Only the short-lived session lease
+    // expires. The receipt and hold survive a crash, stop or session replacement.
+    let claimed;
+    try {
+      claimed=await records.transact([write(pk,sessionId,row,{...clean(row),busyId,busyUntil}),
+        write(receiptPk,actionId,null,{signature,done:false,...pending}),write(holds,employeeId,null,{...pending,busyUntil})]);
+    } catch(error) {
+      await checkHold(employeeId);
+      throw error;
+    }
+    if(!claimed) {
+      await checkHold(employeeId);
+      fail(409,'Browser control changed.');
+    }
+    let outcome='unknown';
+    try {
+      const result=await provider.action(row.providerId,op,input,origins);
+      if(result?.ok===true)outcome='succeeded';
+    } catch(error) {
+      // A timeout or even an HTTP error may follow a submitted click. Only
+      // the adapter can attest to failure before dispatch.
+      if(error?.actionRejected===true)outcome='rejected';
+    }
+    try {
+      const [locked,receipt,hold]=await Promise.all([records.get(pk,sessionId),records.get(receiptPk,actionId),records.get(holds,employeeId)]);
+      if(locked.busyId!==busyId||hold?.sessionId!==sessionId||hold.actionId!==actionId||receipt.done)actionError(pending);
+      const done=outcome!=='unknown';
+      const next=clean(locked);delete next.busyId;delete next.busyUntil;
+      if(!await records.transact([write(pk,sessionId,locked,next),
+        write(receiptPk,actionId,receipt,{signature,...pending,done,outcome}),write(holds,employeeId,hold,done?null:pending),
+        ...audit('browser.action',actor,employeeId,{sessionId,actionId,status:outcome},digest(sessionId,actionId))]))actionError(pending);
+    } catch {
+      // A lost commit response is recoverable by reading the durable receipt.
+      const receipt=await records.get(receiptPk,actionId).catch(()=>null);
+      if(!receipt?.done)actionError(pending);
+      outcome=receipt.outcome;
+    }
+    if(outcome!=='succeeded')actionError({sessionId,actionId,outcome});
+    return {ok:true,session:summary(row,now()),sessionId,actionId,outcome};
+  }
   async function unlock(row) {
     const changes=[];
     for(const name of lockNamesFor(row)) {
@@ -92,7 +172,9 @@ export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,
       const page=await records.list(all?'browser-catalog':'browser-list#'+employeeId,{limit:40});
       const sessions=await Promise.all(page.items.map(async x=>reconcileExpiry(await records.get(pk,x.id))));
       const grants=await records.list(all?'browser-grants-catalog':'browser-grants#'+employeeId,{limit:100});
+      const pending=all?(await records.list(holds,{limit:100})).items:[await records.get(holds,employeeId)].filter(Boolean);
       return {sessions:sessions.filter(Boolean).map(s=>summary(s,now())),profiles:grants.items.filter(g=>catalog.has(g.id)).map(clean),
+        ...(pending.length&&{holds:pending.map(clean)}),
         ...(actor==='owner'&&{catalog:[...catalog.values()]})};
     }
     if(!['browser.frame','browser.read','browser.view'].includes(op)&&!id(input.requestId)) fail(400,'Supply a unique browser requestId.');
@@ -120,6 +202,9 @@ export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,
       const signature=digest(employeeId,profileId,input.url??null);
       let row=await reconcileExpiry(await records.get(pk,sessionId));
       if(row && row.signature!==signature)fail(409,'Browser request already used.');
+      // A start with a URL can navigate even when the previous session expired.
+      const navigationGuard=input.url?[write(holds,employeeId,null,null)]:[];
+      if(input.url&&(!row||row.status==='starting'))await checkHold(employeeId);
       let origins,grantVersion;
       if(profileId) {
         const grant=await records.get('browser-grants#'+employeeId,profileId);
@@ -149,7 +234,7 @@ export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,
         }
         const changes=lockNames.map((k,i)=>write(locks,k,held[i],{sessionId,expiresAt}));
         const creation=[write(pk,sessionId,null,s),write('browser-list#'+employeeId,String(1e14-at)+sessionId,null,{id:sessionId}),write('browser-catalog',String(1e14-at)+sessionId,null,{id:sessionId}),...changes];
-        if(!await records.transact(creation))
+        if(!await records.transact([...creation,...navigationGuard]))
           fail(409,'Session start raced another request. Retry.');
         row=await records.get(pk,sessionId);
       }
@@ -160,7 +245,7 @@ export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,
           if(row.cancelling || row.busyUntil>now())fail(409,'Session start is being reconciled. Retry.');
           if(row.expiresAt<=now()+60_000)fail(409,'Session start is expiring. Use a new request.');
           // A replay after a lost response must own the reservation before contacting the provider.
-          if(!await records.transact([write(pk,row.id,row,{...clean(row),busyId,busyUntil:now()+60_000})]))
+          if(!await records.transact([write(pk,row.id,row,{...clean(row),busyId,busyUntil:now()+60_000}),...navigationGuard]))
             fail(409,'Browser start changed. Check the current session.');
           row=await records.get(pk,row.id);
         }
@@ -192,8 +277,30 @@ export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,
     const stored=await records.get(pk,input.sessionId);
     if(!stored||actor!=='owner'&&actor!==stored.employeeId)fail(404,'Browser session not found.');
     const row=await reconcileExpiry(stored);
+    if(op==='browser.resolve')return resolveAction(actor,row,input);
     if(op==='browser.view')return {session:summary(row,now()),path:summary(row,now()).takeoverPath};
     if(op==='browser.frame'&&actor!=='owner')fail(403,'Owner view required.');
+    const submission=op==='browser.input'||op==='browser.navigate';
+    const receiptPk='browser-actions#'+row.id;
+    const signature=digest(op,actor,input.kind??null,input.url??null,input.path??null,input.key??null,input.x??null,input.y??null,Boolean(input.saveProfile));
+    if(submission) {
+      const prior=await records.get(receiptPk,input.requestId);
+      if(prior) {
+        if(prior.signature!==signature)fail(409,'Browser request already used.');
+        const actionId=input.requestId;
+        // Older receipts contain only a signature and done flag. The original
+        // journal replay identifies the action without guessing from a URL.
+        if(!prior.done&&!prior.outcome) {
+          const pending={actor,employeeId:row.employeeId,sessionId:row.id,actionId,op,at:now(),outcome:'unknown',
+            ...(row.busyUntil>now()&&{busyUntil:row.busyUntil})};
+          if(!await records.transact([write(receiptPk,actionId,prior,{...clean(prior),...pending}),
+            write(holds,row.employeeId,null,pending)]))await checkHold(row.employeeId);
+        }
+        if(!prior.done||prior.outcome==='rejected')actionError({sessionId:row.id,actionId,outcome:prior.outcome});
+        return {ok:true,session:summary(row,now()),sessionId:row.id,actionId,outcome:'succeeded'};
+      }
+    }
+    if(submission||op==='browser.download')await checkHold(row.employeeId);
     let origins;
     if(row.profileId && op!=='browser.stop') {
       const grant=await records.get('browser-grants#'+row.employeeId,row.profileId);
@@ -201,13 +308,10 @@ export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,
       origins=(grant?.allowedOrigins??[]).filter(o=>row.origins.includes(o)&&catalog.get(row.profileId)?.origins.includes(o));
       if(!origins.length)fail(403,'The profile grant has been revoked.');
     }
-    const mutation=!['browser.frame','browser.read'].includes(op);
-    const receiptPk='browser-actions#'+row.id;
-    const signature=digest(op,actor,input.kind??null,input.url??null,input.path??null,input.key??null,input.x??null,input.y??null,Boolean(input.saveProfile));
-    if(mutation){
+    if(!submission&&!['browser.frame','browser.read'].includes(op)){
       const old=await records.get(receiptPk,input.requestId);
       if(old){if(old.signature!==signature)fail(409,'Browser request already used.');
-        if(!old.done)fail(409,'Browser action outcome is uncertain. Refresh before issuing another input.');
+        if(!old.done)fail(409,'Browser action outcome is uncertain. Check the session before continuing.');
         return {ok:true,session:summary(row,now()),...(old.file&&{file:old.file})};}
     }
     if(op==='browser.stop' && row.status==='starting') {
@@ -226,6 +330,7 @@ export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,
       if(!valid)fail(400,'Invalid input for this browser.');
     }
     if(op==='browser.navigate'||op==='browser.download')await provider.validate(input.url,origins);
+    if(submission)return submit(actor,row,op,input,origins,signature);
     if(op==='browser.frame'||op==='browser.read') {
       const result=await provider.action(row.providerId,op,{},origins);
       const latest=await records.get(pk,row.id);
@@ -234,9 +339,10 @@ export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,
         fail(403,'The profile grant changed. Start a new session.');
       return {...result,controller:row.controller};
     }
-    if(!['browser.takeover','browser.release','browser.stop','browser.input','browser.navigate','browser.download','browser.screenshot'].includes(op))fail(404,'Unknown browser operation.');
+    if(!['browser.takeover','browser.release','browser.stop','browser.download','browser.screenshot'].includes(op))fail(404,'Unknown browser operation.');
     const busyId=randomUUID();
-    if(!await records.transact([write(pk,row.id,row,{...clean(row),busyId,busyUntil:now()+45_000}),write(receiptPk,input.requestId,null,{signature,done:false})]))
+    if(!await records.transact([write(pk,row.id,row,{...clean(row),busyId,busyUntil:now()+45_000}),
+      write(receiptPk,input.requestId,null,{signature,done:false}),...(op==='browser.download'?[write(holds,row.employeeId,null,null)]:[])]))
       fail(409,'Browser control changed.');
     let stopped=false,success=false,saved;
     try {
@@ -266,7 +372,7 @@ export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,
           }
           saved=(await files.execute(actor,'files.commit',{path:input.path,parts,requestId})).file;
         }
-      } else if(['browser.input','browser.navigate'].includes(op))await provider.action(row.providerId,op,input,origins);
+      }
       success=true;
     } finally {
       const [locked,action]=await Promise.all([records.get(pk,row.id),records.get(receiptPk,input.requestId)]);
@@ -279,8 +385,6 @@ export function createManagedBrowser({records,employee,ceoId=()=>'ceo',provider,
       const kind=stopped?'browser.stopped':op==='browser.takeover'?'browser.taken_over':op==='browser.release'?'browser.handed_back':null;
       if(success && kind)changes.push(...audit(kind,actor,row.employeeId,{sessionId:row.id,profileId:row.profileId,
         status:stopped?'stopped':next.controller},digest(row.id,input.requestId)));
-      // A failed input may already have reached the page. Keep the receipt
-      // ambiguous instead of replaying a click or password submission.
       if(stopped||op!=='browser.stop'&&success)changes.push(write(receiptPk,input.requestId,action,{signature,done:true,...(saved&&{file:saved})}));
       if(stopped)changes.push(...await unlock(row));
       if(!await records.transact(changes))fail(409,'Browser action could not be confirmed.');

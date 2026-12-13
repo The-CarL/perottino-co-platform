@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { eventRows } from './company-events.mjs';
+import { eventRows, validGuidance } from './company-events.mjs';
 import { nativeActionNames } from './native-activity.mjs';
 import { inCompanyRun } from './company-run.mjs';
 
@@ -10,15 +10,17 @@ const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('h
 
 export async function recordNativeActivity({records,actor,input}) {
   if (actor==='owner') throw problem(403,'Only a bound employee can report native activity.');
-  const {kind,itemId,turnId,status,exitCode,fileCount,action}=input;
+  const {kind,itemId,turnId,status,exitCode,fileCount,action,guidance}=input;
   if (!hash.test(turnId??'') || !hash.test(itemId??'') || !['native.shell','native.file'].includes(kind) ||
       !['started','succeeded','failed','unknown'].includes(status) ||
-      Object.keys(input).some(k=>!['kind','itemId','turnId','status','exitCode','fileCount','action'].includes(k)) ||
+      Object.keys(input).some(k=>!['kind','itemId','turnId','status','exitCode','fileCount','action','guidance'].includes(k)) ||
+      (guidance!==undefined && !validGuidance(guidance)) ||
       (action!==undefined && (kind!=='native.shell' || !nativeActionNames.has(action))) ||
       (exitCode!==undefined && (kind!=='native.shell' || !Number.isInteger(exitCode) || Math.abs(exitCode)>255)) ||
       (fileCount!==undefined && (kind!=='native.file' || !Number.isSafeInteger(fileCount) || fileCount<0)))
     throw problem(400,'Invalid native activity metadata.');
-  const result={kind,status,...(action && {action}),...(exitCode!==undefined && {exitCode}),...(fileCount!==undefined && {fileCount})};
+  const result={kind,status,...(action && {action}),...(exitCode!==undefined && {exitCode}),...(fileCount!==undefined && {fileCount}),
+    ...(guidance && {guidance:{ownerVersion:guidance.ownerVersion,soulVersion:guidance.soulVersion}})};
   const pk='activity-native#'+actor+'#'+turnId;
   const key=itemId+'#'+(status==='started'?'start':'end');
   const same=async()=> {
@@ -28,7 +30,7 @@ export async function recordNativeActivity({records,actor,input}) {
     return true;
   };
   if (await same()) return {recorded:true};
-  const attributes={actor,employeeId:actor,turnId,itemId,status,action,exitCode,fileCount};
+  const attributes={actor,employeeId:actor,turnId,itemId,status,action,exitCode,fileCount,guidance};
   const done=await records.transact([{pk,sk:key,expect:null,value:{signature:digest(result)}},
     ...eventRows(kind,attributes,[turnId,itemId,key])]);
   if (!done && !await same()) throw problem(503,'Native activity write conflicted.');

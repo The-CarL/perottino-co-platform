@@ -30,6 +30,253 @@ function fixture(t) {
 
 const pass = () => ({op:'pass',input:{}});
 const ask = question => ({op:'ask.manager',input:{question}});
+const plan=(focus,nextWakeAt)=>({op:'agenda.save',input:{focus,tasks:[focus],goals:[],nextWakeAt,
+  decision:'Schedule work',reason:'Check progress later'}});
+function outage(records,match) {
+  const {get,list}=records;
+  const failing=original=>(pk,...args)=>{
+    if (match(pk)) throw Error('Inbox temporarily unavailable');
+    return original(pk,...args);
+  };
+  records.get=failing(get);
+  records.list=failing(list);
+  return ()=>Object.assign(records,{get,list});
+}
+
+test('interrupted mail survives other turns and resumes the original journal without overwriting a newer plan',async t=>{
+  const {records,mail,command,owner,pulse}=fixture(t);
+  const deadline=Date.now()+60_000;
+  await pulse(()=>plan('Initial',deadline));
+  const sent=await mail('interrupted');
+  let turnId,stale;
+  await assert.rejects(pulse(ctx=>{
+    assert.equal(ctx.kind,'mail');
+    turnId=ctx.turnId;
+    return ctx.steps.length ? plan('Obsolete',deadline+300000) : {op:'dm.send',input:{peerId:'eng',text:'I received it.'}};
+  },{execute:(op,input)=>{
+    if (op==='agenda.save') {stale=input;throw Error('Interrupted checkpoint');}
+    return command(op,input);
+  }}),/Interrupted checkpoint/);
+  const restore=outage(records,pk=>pk==='mail-inbox#ceo');
+  const {conversation}=await owner('conversations.dm',{peerId:'ceo'});
+  await owner('messages.post',{conversationId:conversation.id,text:'New plan',requestId:'new'});
+  assert.equal(await pulse(ctx=>{
+    assert.equal(ctx.kind,'message');
+    assert.equal(ctx.agenda.personalWakeAt,deadline);
+    return plan('Current');
+  }),'worked');
+  const row=await records.get('agenda#ceo','current');
+  assert.equal(row.activeTurn,undefined);
+  assert.equal(row.parkedTurns.mail.turnId,turnId);
+  assert.equal(row.parkedTurns.mail.revision,1);
+  assert.ok(row.parkedTurns.mail.retryAt>Date.now());
+  assert.equal((await owner('directory')).agents.find(p=>p.id==='ceo').health.mail,'delayed');
+  assert.doesNotMatch(JSON.stringify(await owner('agenda.get',{employeeId:'ceo'})),/activeLease|parkedTurns|activeRevision/);
+  t.mock.timers.tick(60_000);
+  await pulse(ctx=>{assert.equal(ctx.timer,'personal');return pass();});
+  restore();
+  assert.equal(await pulse(ctx=>{
+    assert.equal(ctx.kind,'mail');
+    assert.equal(ctx.turnId,turnId);
+    assert.equal(ctx.resuming,true);
+    assert.equal(ctx.agenda.focus,'Current');
+    assert.ok(ctx.steps[0].result.messageId);
+    assert.equal(ctx.steps[1].result.superseded,true);
+    return {op:'reply',input:{text:'Checked the new plan.'}};
+  },{workerId:'replacement',execute:async(op,input)=>{
+    if (op==='journal.get' && input.source) {
+      assert.notEqual(input.source.token,stale.delivery.token);
+      await assert.rejects(command('agenda.save',{...stale,expectedRevision:input.expectedRevision,
+        delivery:{...stale.delivery,token:input.source.token}}),/older revision/);
+    }
+    return command(op,input);
+  }}),'worked');
+  assert.equal((await command('agenda.get')).agenda.focus,'Current');
+  assert.equal((await command('mail.get',{threadId:sent.threadId})).messages.length,2);
+  const dm=await command('conversations.dm',{peerId:'eng'});
+  assert.equal((await command('messages.list',{conversationId:dm.conversation.id})).messages.length,1);
+  const {events}=await owner('activity.timeline',{turnId});
+  assert.equal(events.filter(event=>event.kind==='turn.started').length,1);
+  assert.equal((await owner('directory')).agents.find(p=>p.id==='ceo').health.mail,'available');
+  assert.equal(await pulse(()=>assert.fail('Delivery was consumed.')),'idle');
+});
+
+for (const committed of [false,true]) test('interrupted mail with a '+(committed?'verified':'missing')+' DM receipt never repeats an uncertain action',async t=>{
+  const {records,mail,command,owner,pulse}=fixture(t);
+  await mail('interrupted');
+  let turnId;
+  await assert.rejects(pulse(ctx=>{
+    turnId=ctx.turnId;
+    return {op:'dm.send',input:{peerId:'eng',text:'Review tomorrow'}};
+  },{execute:async(op,input)=>{
+    if (op!=='messages.post') return command(op,input);
+    if (committed) await command(op,input);
+    throw Error('Uncertain post');
+  }}),/Uncertain post/);
+  const restore=outage(records,pk=>pk==='mail-inbox#ceo');
+  const {conversation}=await owner('conversations.dm',{peerId:'ceo'});
+  await owner('messages.post',{conversationId:conversation.id,text:'Replan',requestId:'new'});
+  await pulse(()=>plan('Current'));
+  restore();
+  t.mock.timers.tick(31_000);
+  const outcome=await pulse(ctx=>{
+    assert.ok(committed);
+    assert.ok(ctx.steps[0].result.messageId);
+    return pass();
+  },{execute:(op,input)=>{
+    assert.notEqual(op,'messages.post');
+    return command(op,input);
+  }});
+  assert.equal(outcome,committed?'worked':'deferred');
+  const {entry}=await command('journal.get',{id:turnId});
+  assert.equal(Boolean(entry.steps[0].result),committed);
+  const dm=await command('conversations.dm',{peerId:'eng'});
+  assert.equal((await command('messages.list',{conversationId:dm.conversation.id})).messages.length,Number(committed));
+  assert.equal((await command('agenda.get')).agenda.focus,'Current');
+  if(!committed) assert.equal((await command('agenda.history')).entries[0].deferral.reasonCode,'agenda_changed');
+});
+
+test('a manager answer during a mail outage resolves the original question even after losing its post receipt',async t=>{
+  const {records,mail,command,owner,pulse}=fixture(t);
+  await mail('interrupted');
+  await assert.rejects(pulse(()=>ask('When is the review?'),{execute:async(op,input)=>{
+    const result=await command(op,input);
+    if (op==='messages.post') throw Error('Lost receipt');
+    return result;
+  }}),/Lost receipt/);
+  const {conversation:{id:conversationId}}=await owner('conversations.dm',{peerId:'ceo'});
+  const [{id:question}]=(await owner('messages.list',{conversationId})).messages;
+  await owner('messages.post',{conversationId,replyTo:question,text:'Tomorrow',requestId:'answer'});
+  const restore=outage(records,pk=>pk==='mail-inbox#ceo');
+  await pulse(ctx=>{
+    assert.equal(ctx.kind,'message');
+    assert.equal(ctx.agenda.waitingForDirection.messageId,question);
+    return pass();
+  });
+  restore();
+  t.mock.timers.tick(31_000);
+  await pulse(ctx=>{
+    assert.equal(ctx.kind,'mail');
+    assert.equal(ctx.steps[0].result.messageId,question);
+    assert.equal(ctx.agenda.waitingForDirection,null);
+    return pass();
+  });
+  assert.equal((await owner('messages.list',{conversationId})).messages.length,2);
+  assert.equal((await command('agenda.get')).agenda.waitingForDirection,null);
+});
+
+test('active and uncertain claims reserve the turn through replacement and loss of authority never parks it',async t=>{
+  const {records,mail,pulse,owner}=fixture(t);
+  await mail('interrupted');
+  const stop=new AbortController();
+  await assert.rejects(pulse(()=>{stop.abort();throw Error('Stopped');},{signal:stop.signal}),/Stopped/);
+  const {conversation}=await owner('conversations.dm',{peerId:'ceo'});
+  await owner('messages.post',{conversationId:conversation.id,text:'Urgent',requestId:'urgent'});
+  const noWork=()=>assert.fail('A lease or unresolved claim still reserves the original turn.');
+  let restore=outage(records,pk=>pk==='mail-inbox#ceo');
+  assert.equal(await pulse(noWork),'idle');
+  t.mock.timers.tick(301_000);
+  restore();
+  const {get,transact}=records;
+  records.get=(pk,...rest)=>{
+    if(pk==='mail-inbox#ceo') throw Object.assign(Error('Denied'),{code:'MANAGER_DENIED'});
+    return get(pk,...rest);
+  };
+  await assert.rejects(pulse(noWork),{code:'MANAGER_DENIED'});
+  records.get=get;
+  records.transact=async changes=>{
+    const ok=await transact(changes);
+    if (ok && changes.some(change=>change.pk==='mail-inbox#ceo' && change.value?.token)) {
+      restore=outage(records,pk=>pk==='mail-inbox#ceo');
+      throw Error('Claim response and token read unavailable');
+    }
+    return ok;
+  };
+  await assert.rejects(pulse(noWork),/outcome is unknown/);
+  records.transact=transact;
+  t.mock.timers.tick(299_000);
+  assert.equal(await pulse(noWork),'idle');
+  t.mock.timers.tick(2_000);
+  assert.equal(await pulse(ctx=>{assert.equal(ctx.kind,'message');return pass();}),'worked');
+  restore();
+  t.mock.timers.tick(31_000);
+  await pulse(ctx=>{assert.equal(ctx.kind,'mail');assert.equal(ctx.resuming,true);return pass();});
+});
+
+test('two interrupted channels park independently and both resume after a timer',async t=>{
+  const {records,mail,owner,pulse}=fixture(t);
+  await mail('first');
+  await assert.rejects(pulse(()=>{throw Error('Interrupted mail');}),/Interrupted mail/);
+  const {conversation}=await owner('conversations.dm',{peerId:'ceo'});
+  await owner('messages.post',{conversationId:conversation.id,text:'Next',requestId:'next'});
+  const restoreMail=outage(records,pk=>pk==='mail-inbox#ceo');
+  await assert.rejects(pulse(()=>{throw Error('Interrupted chat');}),/Interrupted chat/);
+  const restoreChat=outage(records,pk=>pk.startsWith('QUEUE#'));
+  await pulse(ctx=>{assert.equal(ctx.timer,'personal');return pass();});
+  const row=await records.get('agenda#ceo','current');
+  assert.deepEqual(Object.keys(row.parkedTurns).sort(),['chat','mail']);
+  restoreChat();
+  restoreMail();
+  t.mock.timers.tick(31_000);
+  const turns=[];
+  for(let i=0;i<2;i++) await pulse(ctx=>{assert.equal(ctx.resuming,true);turns.push(ctx.kind);return pass();});
+  assert.deepEqual(turns,['mail','message']);
+});
+
+test('ten incoming messages cannot push back a personal deadline or an outstanding first direction check',async t=>{
+  const {command,pulse,mail,owner}=fixture(t);
+  const start=Date.now(),deadline=start+60_000,check=start+170_000;
+  const agenda=async()=>(await command('agenda.get')).agenda;
+  await pulse(()=>plan('Deadline',deadline));
+  const turns=[],questions=new Set();
+  for(let i=1;i<=10;i++) {
+    t.mock.timers.tick(50_000);
+    await mail('news-'+i);
+    await pulse(ctx=>{
+      turns.push(ctx.timer ?? ctx.kind);
+      return ask('Which deliverable is first?');
+    },{workerId:'replacement-'+i});
+    const state=await agenda();
+    questions.add(state.waitingForDirection.messageId);
+    assert.equal(state.personalWakeAt,i===1 ? deadline : start+1_000_000);
+    assert.equal(state.waitingForDirection.checkAt,i<4 ? check : start+1_100_000);
+    assert.equal(state.nextWakeAt,Math.min(state.personalWakeAt,state.waitingForDirection.checkAt));
+  }
+  assert.deepEqual(turns,['mail','personal','mail','direction',...Array(6).fill('mail')]);
+  assert.equal(questions.size,1);
+  const {conversationId}=(await agenda()).waitingForDirection;
+  assert.equal((await owner('messages.list',{conversationId})).messages.length,1);
+});
+
+test('the idle wake, explicit reschedules and a reply keep personal and manager times independent',async t=>{
+  const {command,owner,pulse,mail}=fixture(t);
+  const start=Date.now(),check=start+120_000,deadline=start+600_000;
+  await owner('settings.update',{requestId:'slow',settings:{pulseSeconds:600}});
+  await pulse(()=>plan('Agenda',start+60_000));
+  await mail('news');
+  await pulse(()=>ask('Which report?'));
+  await mail('reschedule');
+  await pulse(()=>plan('Later',deadline));
+  let wake;
+  assert.equal(await pulse(()=>assert.fail('No reminder due.'),{onWakeAt:at=>{wake=at;}}),'idle');
+  assert.equal(wake,check);
+  t.mock.timers.tick(120_000);
+  const again=start+300_000;
+  await pulse(ctx=>{
+    assert.equal(ctx.timer,'direction');
+    return {op:'ask.manager',input:{question:'Which report?',nextWakeAt:again}};
+  });
+  const [{waitingForDirection:wait,personalWakeAt,nextWakeAt}]=(await owner('agenda.summaries',{employeeIds:['ceo']})).agendas;
+  assert.equal(wait.checkAt,again);
+  assert.equal(personalWakeAt,deadline);
+  assert.equal(nextWakeAt,again);
+  await owner('messages.post',{conversationId:wait.conversationId,replyTo:wait.messageId,text:'Q4',requestId:'answer'});
+  await pulse(pass);
+  const {agenda}=await command('agenda.get');
+  assert.equal(agenda.waitingForDirection,null);
+  assert.equal(agenda.personalWakeAt,deadline);
+  assert.equal(agenda.nextWakeAt,deadline);
+});
 
 test('manager clarifications replace answered waits and survive a lost posting receipt',async t=>{
   const {command,owner,pulse} = fixture(t);

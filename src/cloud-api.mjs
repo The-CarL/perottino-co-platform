@@ -1,3 +1,4 @@
+import { browserOutcome } from './browser-outcome.mjs';
 import { randomUUID } from 'node:crypto';
 import { withSpan, traceCarrier, flushTelemetry } from './telemetry.mjs';
 import { isIP } from 'node:net';
@@ -145,7 +146,7 @@ async function production() {
       if (!response.ok) {
         const status = [400,403,404,409,429].includes(response.status) ? response.status : 503;
         const messages = {400:'Invalid company request.',403:'Access denied.',404:'Resource not found.',409:'The record changed or this request conflicts.',429:'Rate limit reached.',503:'The company service is temporarily unavailable.'};
-        throw new HttpError(status,response.message ?? messages[status]);
+        throw Object.assign(new HttpError(status,response.message ?? messages[status]),browserOutcome(response));
       }
       return response.result;
     };
