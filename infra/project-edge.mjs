@@ -19,6 +19,57 @@ function ownership({ account, region, scope, tags, domain }) {
   return { ...tags, 'perottino:edge-domain': domain };
 }
 
+function certificateTags(tags) {
+  return { 'factory:s': tags['factory:s'], 'perottino:purpose': 'application-certificate',
+    'perottino:edge-domain': tags['perottino:edge-domain'] };
+}
+
+export function assertCertificateArn(account, arn) {
+  const prefix = 'arn:aws:acm:us-east-1:' + account + ':certificate/';
+  if (typeof arn !== 'string' || !arn.startsWith(prefix) ||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(arn.slice(prefix.length))) {
+    throw new Error('Supply the shared us-east-1 certificate ARN for this account');
+  }
+}
+
+function target(config) {
+  const tags = ownership(config);
+  const names = infrastructureNames(config.scope, config);
+  if (config.region !== 'us-east-1' || config.domain.length + 2 > 64 ||
+      typeof config.zoneId !== 'string' || !/^Z[A-Z0-9]{5,32}$/.test(config.zoneId)) {
+    throw new Error('Use us-east-1 and the delegated child zone');
+  }
+  return { tags, names };
+}
+
+function templateTags(config, provenance, ids, tags) {
+  const history = resourceTags(provenance, ids);
+  if (history[ids[0]]['factory:s'] !== config.scope) throw new Error('Edge provenance belongs to another installation');
+  return (id, name) => Object.entries({ ...history[id], ...tags, Name: name }).map(([Key, Value]) => ({ Key, Value }));
+}
+
+// Keep the shared certificate and its DNS validation independent of application
+// lifetimes. No certificate key material is passed to the employees.
+export function projectCertificateTemplate(config, provenance) {
+  const { tags, names } = target(config);
+  if (config.sites !== undefined || config.certificateArn !== undefined) throw new Error('Use a dedicated certificate configuration');
+  const tagged = templateTags(config, provenance, ['Certificate'], certificateTags(tags));
+  const wildcard = '*.' + config.domain;
+  return {
+    AWSTemplateFormatVersion: '2010-09-09', Description: 'Shared wildcard certificate for the delegated application zone',
+    Resources: {
+      Certificate: { Type: 'AWS::CertificateManager::Certificate', DeletionPolicy: 'Retain', UpdateReplacePolicy: 'Retain',
+        Properties: {
+          DomainName: wildcard, ValidationMethod: 'DNS', CertificateExport: 'DISABLED',
+          CertificateTransparencyLoggingPreference: 'ENABLED',
+          DomainValidationOptions: [{ DomainName: wildcard, HostedZoneId: config.zoneId }],
+          Tags: tagged('Certificate', names.label('application-certificate')),
+        } },
+    },
+    Outputs: { CertificateArn: { Value: { Ref: 'Certificate' } }, Domain: { Value: config.domain } },
+  };
+}
+
 // CloudFront and ACM require a tag permission on an AWS-generated ID during
 // creation. Neither has a create-only condition for that permission. Letting
 // a worker tag unowned IDs would allow adoption of unrelated resources.
@@ -26,27 +77,32 @@ function ownership({ account, region, scope, tags, domain }) {
 export function projectEdgeStatements(options) {
   const { account, domain } = options;
   if (domain === undefined) return [];
-  const match = Object.fromEntries(Object.entries(ownership(options)).map(([k, v]) => ['aws:ResourceTag/' + k, v]));
-  const Condition = { StringEquals: match };
-  return [
-    { Effect: 'Allow', Resource: 'arn:aws:cloudfront::' + account + ':distribution/*', Condition,
+  const tags = ownership(options);
+  const owned = values => ({ StringEquals: Object.fromEntries(Object.entries(values)
+    .map(([k, v]) => ['aws:ResourceTag/' + k, v])) });
+  const statements = [
+    { Effect: 'Allow', Resource: 'arn:aws:cloudfront::' + account + ':distribution/*', Condition: owned(tags),
       Action: ['cloudfront:GetDistribution', 'cloudfront:GetDistributionConfig', 'cloudfront:ListTagsForResource',
         'cloudfront:CreateInvalidation', 'cloudfront:GetInvalidation', 'cloudfront:ListInvalidations'] },
-    { Effect: 'Allow', Resource: 'arn:aws:acm:us-east-1:' + account + ':certificate/*', Condition,
-      Action: ['acm:DescribeCertificate', 'acm:ListTagsForCertificate'] },
   ];
+  const certificateArn = options.projectDns?.certificateArn;
+  if (certificateArn !== undefined) {
+    assertCertificateArn(account, certificateArn);
+    statements.push({ Effect: 'Allow', Resource: certificateArn, Condition: owned(certificateTags(tags)),
+      Action: ['acm:DescribeCertificate', 'acm:ListTagsForCertificate'] });
+  }
+  return statements;
 }
 
 // Optional operator stack. Confirm the delegated child zone and each public
 // origin against the project inventory before staging. The employee creates
 // the host CNAME from the distribution output once the origin passes checks.
 export function projectEdgeTemplate(config, provenance) {
-  const { scope, region, domain, zoneId, sites } = config;
-  const tags = ownership(config);
-  const names = infrastructureNames(scope, config);
-  if (region !== 'us-east-1' || domain.length + 2 > 64 || typeof zoneId !== 'string' ||
-      !/^Z[A-Z0-9]{1,31}$/.test(zoneId) || !Array.isArray(sites) || !sites.length || sites.length > 199) {
-    throw new Error('Use us-east-1, the delegated child zone and at least one approved public origin');
+  const { domain, sites, certificateArn } = config;
+  const { tags, names } = target(config);
+  assertCertificateArn(config.account, certificateArn);
+  if (!Array.isArray(sites) || !sites.length || sites.length > 199) {
+    throw new Error('Supply at least one approved public origin');
   }
   const labels = new Set();
   const origins = sites.map(({ host, origin, stage }) => {
@@ -60,19 +116,8 @@ export function projectEdgeTemplate(config, provenance) {
     const id = 'Distribution' + createHash('sha256').update(host).digest('hex').slice(0, 16);
     return { id, host, origin, stage };
   });
-  const history = resourceTags(provenance, ['Certificate', ...origins.map(site => site.id)]);
-  if (history.Certificate['factory:s'] !== scope) throw new Error('Edge provenance belongs to another installation');
-  const tagged = (id, name) => Object.entries({ ...history[id], ...tags, Name: name })
-    .map(([Key, Value]) => ({ Key, Value }));
-  const wildcard = '*.' + domain;
-  const Resources = {
-    Certificate: { Type: 'AWS::CertificateManager::Certificate', Properties: {
-      DomainName: wildcard, ValidationMethod: 'DNS', CertificateTransparencyLoggingPreference: 'ENABLED',
-      DomainValidationOptions: [{ DomainName: wildcard, HostedZoneId: zoneId }],
-      Tags: tagged('Certificate', names.label('application-certificate')),
-    } },
-  };
-  const Outputs = { CertificateArn: { Value: { Ref: 'Certificate' } } };
+  const tagged = templateTags(config, provenance, origins.map(site => site.id), tags);
+  const Resources = {}, Outputs = {};
   for (const { id, host, origin, stage } of origins) {
     const alias = host + '.' + domain;
     const name = names.label('application-edge') + '-' + host;
@@ -80,7 +125,7 @@ export function projectEdgeTemplate(config, provenance) {
       Tags: tagged(id, name),
       DistributionConfig: {
         Comment: name, Aliases: [alias], Enabled: true, IPV6Enabled: true, PriceClass: 'PriceClass_100',
-        ViewerCertificate: { AcmCertificateArn: { Ref: 'Certificate' },
+        ViewerCertificate: { AcmCertificateArn: certificateArn,
           MinimumProtocolVersion: 'TLSv1.2_2021', SslSupportMethod: 'sni-only' },
         Origins: [{ Id: 'app', DomainName: origin, ...(stage && { OriginPath: '/' + stage }),
           CustomOriginConfig: { OriginProtocolPolicy: 'https-only', OriginSSLProtocols: ['TLSv1.2'] } }],
@@ -101,5 +146,7 @@ export function projectEdgeTemplate(config, provenance) {
 if (import.meta.main) {
   if (process.argv.length !== 4) throw new Error('Usage: node infra/project-edge.mjs EDGE_CONFIG.json PROVENANCE.json');
   const read = path => JSON.parse(readFileSync(path, 'utf8'));
-  console.log(JSON.stringify(projectEdgeTemplate(read(process.argv[2]), read(process.argv[3]))));
+  const config = read(process.argv[2]);
+  const template = config.sites === undefined ? projectCertificateTemplate : projectEdgeTemplate;
+  console.log(JSON.stringify(template(config, read(process.argv[3]))));
 }

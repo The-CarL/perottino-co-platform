@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import provenance from '../infra/example-provenance.json' with { type: 'json' };
-import { projectEdgeStatements, projectEdgeTemplate } from '../infra/project-edge.mjs';
+import { projectCertificateTemplate, projectEdgeStatements, projectEdgeTemplate } from '../infra/project-edge.mjs';
 
 const scope = provenance.tags['factory:project-id'] + '-' + provenance.tags['factory:environment'];
 const account = '111111111111', domain = 'apps.example.org';
@@ -10,8 +10,11 @@ const sites = [
   { host: 'game', origin: 'abcdefg.lambda-url.us-east-1.on.aws' },
   { host: 'api', origin: 'abcdefg.execute-api.us-east-1.amazonaws.com', stage: 'live' },
 ];
-const config = { account, region: 'us-east-1', scope, domain, tags, zoneId: 'Z1111111111', sites };
-const grants = projectEdgeStatements(config);
+const certificateConfig = { account, region: 'us-east-1', scope, domain, tags, zoneId: 'Z1111111111' };
+const certificateArn = 'arn:aws:acm:us-east-1:' + account + ':certificate/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const config = { ...certificateConfig, sites, certificateArn };
+const grants = projectEdgeStatements({ ...config, projectDns: { domain, zoneId: config.zoneId, certificateArn } });
+const permanent = { 'factory:s': scope, 'perottino:purpose': 'application-certificate', 'perottino:edge-domain': domain };
 const tagged = { ...tags, 'perottino:edge-domain': domain };
 
 test('employee edge access requires an enrolled application domain and valid ownership', () => {
@@ -25,8 +28,8 @@ test('employee edge access requires an enrolled application domain and valid own
 
 test('workers can inspect approved endpoints and invalidate caches without claiming certificates or aliases', () => {
   assert.equal(grants.length, 2);
-  const expected = Object.fromEntries(Object.entries(tagged).map(([k, v]) => ['aws:ResourceTag/' + k, v]));
-  for (const s of grants) {
+  for (const [s, required] of [[grants[0], tagged], [grants[1], permanent]]) {
+    const expected = Object.fromEntries(Object.entries(required).map(([k, v]) => ['aws:ResourceTag/' + k, v]));
     assert.equal(s.Effect, 'Allow');
     assert.deepEqual(s.Condition, { StringEquals: expected });
   }
@@ -34,24 +37,44 @@ test('workers can inspect approved endpoints and invalidate caches without claim
   assert.equal(distributions.Resource, 'arn:aws:cloudfront::' + account + ':distribution/*');
   assert.ok(distributions.Action.includes('cloudfront:CreateInvalidation'));
   for (const a of distributions.Action) assert.match(a, /^cloudfront:(GetDistribution(Config)?|ListTagsForResource|CreateInvalidation|GetInvalidation|ListInvalidations)$/);
-  assert.equal(certificates.Resource, 'arn:aws:acm:us-east-1:' + account + ':certificate/*');
+  assert.deepEqual(projectEdgeStatements(certificateConfig), [distributions]);
+  assert.equal(certificates.Resource, certificateArn);
   assert.deepEqual(certificates.Action, ['acm:DescribeCertificate', 'acm:ListTagsForCertificate']);
 });
 
-test('operator template validates the wildcard in the delegated zone and exposes only the requested HTTPS apps', () => {
-  const { Resources, Outputs } = projectEdgeTemplate(config, provenance);
+test('standalone wildcard is permanent, non-exportable and validated only in the delegated zone', () => {
+  const { Resources, Outputs } = projectCertificateTemplate(certificateConfig, provenance);
+  assert.deepEqual(Object.keys(Resources), ['Certificate']);
+  assert.deepEqual(Outputs, { CertificateArn: { Value: { Ref: 'Certificate' } }, Domain: { Value: domain } });
+  assert.equal(Resources.Certificate.DeletionPolicy, 'Retain');
+  assert.equal(Resources.Certificate.UpdateReplacePolicy, 'Retain');
   const wildcard = '*.' + domain;
   assert.equal(Resources.Certificate.Type, 'AWS::CertificateManager::Certificate');
   const certificate = Resources.Certificate.Properties;
   assert.equal(certificate.DomainName, wildcard);
   assert.equal(certificate.ValidationMethod, 'DNS');
   assert.deepEqual(certificate.DomainValidationOptions, [{ DomainName: wildcard, HostedZoneId: config.zoneId }]);
-  assert.equal(Object.keys(Resources).length, 3);
+  assert.equal(certificate.CertificateExport, 'DISABLED');
+  assert.equal(certificate.SubjectAlternativeNames, undefined);
+  const stored = Object.fromEntries(certificate.Tags.map(tag => [tag.Key, tag.Value]));
+  for (const [key, value] of Object.entries({ ...provenance.tags, ...permanent })) assert.equal(stored[key], value);
+  assert.equal(stored.Name, 'perottino-co-example-application-certificate');
+  assert.equal(stored['perottino:assessment'], undefined);
+  for (const invalid of [{ zoneId: '*' }, { region: 'eu-west-1' }, { sites }, { certificateArn },
+    { domain: 'example.org' }, { domain: 'apps.*.org' }, { domain: 'apps.' + 'x'.repeat(60) + '.org' }]) {
+    assert.throws(() => projectCertificateTemplate({ ...certificateConfig, ...invalid }, provenance));
+  }
+  assert.throws(() => projectCertificateTemplate(certificateConfig,
+    { tags: { ...provenance.tags, 'factory:environment': 'other' } }), /another installation/);
+});
+
+test('distribution stacks reuse the issued certificate and expose only the requested HTTPS apps', () => {
+  const { Resources, Outputs } = projectEdgeTemplate(config, provenance);
+  assert.equal(Object.keys(Resources).length, sites.length);
   for (const [id, resource] of Object.entries(Resources)) {
     const stored = Object.fromEntries(resource.Properties.Tags.map(t => [t.Key, t.Value]));
     for (const [key, value] of Object.entries(tagged)) assert.equal(stored[key], value);
     assert.equal(stored['factory:source-commit'], provenance.tags['factory:source-commit']);
-    if (id === 'Certificate') continue;
     assert.equal(resource.Type, 'AWS::CloudFront::Distribution');
     const d = resource.Properties.DistributionConfig;
     const site = sites.find(s => s.origin === d.Origins[0].DomainName);
@@ -59,7 +82,7 @@ test('operator template validates the wildcard in the delegated zone and exposes
     assert.equal(d.Origins.length, 1);
     assert.equal(d.Origins[0].OriginPath, site.stage && '/' + site.stage);
     assert.deepEqual(d.Origins[0].CustomOriginConfig, { OriginProtocolPolicy: 'https-only', OriginSSLProtocols: ['TLSv1.2'] });
-    assert.deepEqual(d.ViewerCertificate.AcmCertificateArn, { Ref: 'Certificate' });
+    assert.equal(d.ViewerCertificate.AcmCertificateArn, certificateArn);
     assert.equal(d.ViewerCertificate.MinimumProtocolVersion, 'TLSv1.2_2021');
     assert.equal(d.DefaultCacheBehavior.ViewerProtocolPolicy, 'https-only');
     assert.equal(d.DefaultCacheBehavior.CachePolicyId, '4135ea2d-6df8-44a3-9df3-4b5a84be39ad');
@@ -84,4 +107,13 @@ test('edge bootstrap rejects invalid zone, namespace, certificate region and non
   }
   assert.throws(() => projectEdgeTemplate(config,
     { tags: { ...provenance.tags, 'factory:environment': 'other' } }), /another installation/);
+});
+
+test('neither endpoint deployments nor employee grants can adopt foreign or wildcard ARNs', () => {
+  assert.throws(() => projectEdgeTemplate({ ...config, certificateArn: undefined }, provenance));
+  for (const arn of [null, '*', certificateArn.slice(0, -1), certificateArn.replace(account, '222222222222'),
+    certificateArn.replace('us-east-1', 'eu-west-1'), certificateArn.replace(/\/.+$/, '/*')]) {
+    assert.throws(() => projectEdgeTemplate({ ...config, certificateArn: arn }, provenance), /certificate ARN/);
+    assert.throws(() => projectEdgeStatements({ ...config, projectDns: { certificateArn: arn } }), /certificate ARN/);
+  }
 });
