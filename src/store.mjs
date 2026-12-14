@@ -178,7 +178,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
   return {
     directory: () => db.prepare('SELECT id, name, handle, role FROM agent ORDER BY rowid').all(),
     getAgent,
-    employee, ceoId,
+    employee, ceoId, employeeLimit,
     listEmployees: () => db.prepare(roster + ' ORDER BY a.rowid').all().map(employeeView),
     getPulse: id => db.prepare('SELECT generation,at,summary FROM local_pulse WHERE agent_id=?').get(id),
     recordLocalPulse(id, generation, summary) {

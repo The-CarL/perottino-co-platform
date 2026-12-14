@@ -56,6 +56,10 @@ export function createEmailIngress({store,mail,mailForChief,domain,topicArn,read
       if(record.EventSource!=='aws:sns'||record.Sns?.TopicArn!==topicArn) throw new Error('Unexpected mail event source.');
       if(record.Sns.Subject==='Amazon SES Setup Notification'){ignore('setup_notice');continue;}
       const item=JSON.parse(record.Sns.Message),proof=item.receipt;
+      // SES can probe an S3 receipt rule using a reserved ID instead of an SNS subject.
+      if(item.notificationType==='Received' && item.mail?.messageId==='AMAZON_SES_SETUP_NOTIFICATION'){
+        ignore('setup_notice');continue;
+      }
       if(item.notificationType!=='Received'||!Array.isArray(proof?.recipients)||!/^[-a-zA-Z0-9]{1,200}$/.test(item.mail?.messageId??''))
         throw new Error('Malformed receipt.');
       if(proof.virusVerdict?.status!=='PASS'||proof.spamVerdict?.status!=='PASS'){ignore('mail_filtered');continue;}

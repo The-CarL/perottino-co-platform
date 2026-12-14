@@ -70,6 +70,24 @@ test('ingress rejects untrusted events, malformed MIME encoding, spam and viruse
   const unverified=structuredClone(m);for(const k of ['spfVerdict','dkimVerdict','dmarcVerdict']) delete unverified.receipt[k];
   await ingress(event(unverified));assert.equal(rows[1].notify,false);
 });
+test('SES S3 setup receipts without an SNS subject are ignored alongside ordinary deliveries',async()=>{
+  const rows=[],rawBucket='company-raw-mail',messageId='AMAZON_SES_SETUP_NOTIFICATION';
+  const ingress=createEmailIngress({store,domain,topicArn,rawBucket,
+    mail:{receive:async m=>rows.push(m)},getRawMail:async()=>assert.fail('setup read the raw object')});
+  const notice={notificationType:'Received',mail:{messageId,source:'no-reply-aws@amazon.com'},
+    receipt:{recipients:['ceo@'+domain],spamVerdict:{status:'PASS'},virusVerdict:{status:'PASS'},
+      action:{type:'S3',topicArn,bucketName:rawBucket,objectKey:'incoming/'+messageId}}};
+  const forged=event(notice);forged.Records[0].Sns.TopicArn+='-other';
+  await assert.rejects(ingress(forged),/Unexpected mail event source/);
+  await assert.rejects(ingress(event({...notice,notificationType:'Other'})),/Malformed receipt/);
+  await assert.rejects(ingress(event({...notice,mail:{messageId:messageId+'-1'}})),/Malformed receipt/);
+  const ordinary=fixture(['ceo@'+domain]);
+  ordinary.mail.commonHeaders={subject:'Amazon SES Setup Notification'};
+  const batch=event(notice);
+  batch.Records.push(...event(ordinary).Records);
+  assert.deepEqual(await ingress(batch),{delivered:1,ignored:1});
+  assert.deepEqual(rows.map(m=>m.providerId),['receipt-123']);
+});
 test('each employee delivery retains its SES receipt through partial retries',async()=>{
   const collected=new Set();let ready=false;
   const ingress=setup({receive:async m=>{if(m.employeeId==='sam'&&!ready) throw Error('offline');collected.add(m.employeeId+'/'+m.providerId);}});

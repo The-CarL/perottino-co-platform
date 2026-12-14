@@ -596,7 +596,8 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     const records = recordsFor(common.binding, company?.version);
     // All work and queue queries in this one authorized broker command share its run boundary.
     let runSnapshot;
-    const service = createCompanyService({ records, store, adapters, getRun:() => runSnapshot ??= currentCompanyRun(store),
+    const service = createCompanyService({ records, store, adapters, employeeLimit:company?.employeeLimit ?? config?.employeeLimit,
+      getRun:() => runSnapshot ??= currentCompanyRun(store),
       loadStopPending: actor === 'owner' && company?.suspended ? state.loadStopPending : undefined,
       heartbeat: data => store.recordPulse(common.binding,data,company.version),
       control: async (_actor, command, args, permit) => {

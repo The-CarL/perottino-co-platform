@@ -16,6 +16,22 @@ const employee = row => ({...pick(row,['id','handle','name','role','managerId','
 const message = row => pick(row,['id','senderId','text','seq','replyTo']);
 const terminal = ['agenda.save','ask.manager','reply','pass'];
 const managerCheckMs = 120_000;
+// Only known broker codes can provide an explanation to the model. Never
+// forward arbitrary exception text from a provider or the employee store.
+const hiringErrors = new Map([
+  ['DIRECT_REPORT_LIMIT','Direct report limit reached. Replan with the existing team.'],
+  ['EMPLOYEE_LIMIT','Company headcount limit reached. Replan with the existing team.'],
+  ['HIRING_GRANT_SCOPE','The project or role is outside your hiring grant. Check the allowed project and roles.'],
+  ['HIRING_GRANT_INACTIVE','You no longer have an active hiring grant.'],
+  ['GOVERNANCE_CHANGED','Hiring authority changed during the request. Check the current directory and grant.'],
+  ['EMPLOYEE_IDENTITY_TAKEN','The generated employee identity is already in use.'],
+]);
+
+function rosterContext(actor,directory) {
+  const people=directory.agents.filter(person=>person.desiredState!=='fired').map(employee);
+  return {agent:people.find(p=>p.id===actor.id) ?? {...employee(actor),isCeo:false,canHire:false},
+    directory:people,hiringCapacity:directory.hiringCapacity};
+}
 
 function permitted(ctx) {
   if (ctx.kind === 'mail' && ctx.externalMail && !ctx.trustedOwner) return ctx.message.canReply ? ['reply','pass'] : ['pass'];
@@ -46,8 +62,7 @@ async function contextFor(actor,unit,execute,nativeWorkspace) {
     // Embedded services may omit storage. A failed read from configured storage must retry.
     execute('soul.get',{}).catch(error => { if (error.code !== 'FILES_NOT_CONFIGURED') throw error; }),
   ]);
-  const people = directory.agents.filter(person => person.desiredState !== 'fired').map(employee);
-  const ctx = {kind:unit.kind,agent:people.find(p=>p.id === actor.id) ?? {...employee(actor),isCeo:false,canHire:false},directory:people,
+  const ctx = {kind:unit.kind,...rosterContext(actor,directory),
     runtime:unit.runtime,canReadAwsCosts:directory.canReadAwsCosts === true,agenda:unit.agenda,...(unit.timer && {timer:unit.timer}),
     recentDecisions:history.entries,memories:memory.memories.map(m=>({...pick(m,['id','pinned']),text:m.text.slice(0,800)})),
     ...(soul && {soul:{version:soul.file.version,text:soul.file.text}}),
@@ -430,11 +445,10 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
                   ? 'The browser action may have succeeded. Verify its outcome before any repeat. Read browser.list for open actions.'
                   : 'The browser rejected this action before it took effect.'};
               }
-              if (decision.op==='employee.fire' && error.status===409) {
-                const directory=await execute('directory.list',{});
-                ctx.directory=directory.agents.filter(person=>person.desiredState!=='fired').map(employee);
+              if (decision.op==='employee.hire' && hiringErrors.has(error.code))
+                return {code:error.code,error:hiringErrors.get(error.code)};
+              if (decision.op==='employee.fire' && error.status===409)
                 return {error:'Dismissal conflicted with the current team. Review the refreshed directory before deciding again.'};
-              }
               return {error:error.code==='BROWSER_DOCUMENT_UNREADABLE' ? 'The URL did not return a readable document. Choose another source.' : 'The service declined this action ('+error.status+').'};
             }
           });
@@ -442,6 +456,12 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
           if (terminal.includes(decision.op) && result.finished) {onWakeAt(result.nextWakeAt);return 'worked';}
           entry=(await execute('journal.confirm',{id,index,result})).entry;
           staged=entry.steps[index];
+          // A single turn can include several hires. Refresh after recording
+          // the receipt so a failed read cannot lose a successful hire.
+          if (ctx.directory && index+1<limit && ['employee.hire','employee.fire'].includes(decision.op)) {
+            Object.assign(ctx,rosterContext(actor,await execute('directory.list',{})));
+            ctx.allowed=permitted(ctx);
+          }
         }
         if (staged.result.finished) {onWakeAt(staged.result.nextWakeAt);return 'worked';}
       }

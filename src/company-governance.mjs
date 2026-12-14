@@ -11,7 +11,7 @@ const permits = new WeakMap();
 const defaultPolicy = {revision:0,allowCeoPromotions:false,maxDirectReports:maxCompanyEmployees};
 const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 const error = (status,message,code) => Object.assign(new Error(message), {status,code});
-const deny = () => { throw error(403,'Governance authority denied.'); };
+const deny = code => { throw error(403,'Governance authority denied.',code); };
 const requireThat = (condition,status,message) => { if (!condition) throw error(status,message); };
 function id(value) {
   requireThat(typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}$/.test(value),400,'Invalid governance identifier.');
@@ -53,6 +53,9 @@ function grantFor(id,row,policy,chiefId) {
   if (id !== chiefId) return row?.proposalId ? authorityView(row) : null;
   return {...(authorityView(row) ?? {employeeId:id,active:true,projectId:'*',roles:['*']}),maxDirectReports:policy.maxDirectReports};
 }
+// grantFor applies the company limit to the chief's bootstrap grant. A
+// delegated grant can be narrower, even after an owner updates the policy.
+const reportLimit = (policy,grant) => Math.min(policy.maxDirectReports,grant.maxDirectReports);
 function authorityScope(input,policy) {
   const roles = input.roles;
   requireThat(Array.isArray(roles) && roles.length > 0 && roles.length <= 12,400,'Specify allowed hiring roles.');
@@ -142,7 +145,7 @@ export function createGovernance({records,store}) {
   }
   // A directory snapshot is informative only. Employment commands still
   // condition their writes on current grants, policy and roster versions.
-  async function hiringDirectory() {
+  async function hiringDirectory(actor,rows,employeeLimit=maxCompanyEmployees) {
     const chief=await ceoId();
     const grants=new Map();
     let after;
@@ -151,7 +154,20 @@ export function createGovernance({records,store}) {
       for(const grant of page.items) grants.set(grant.sk,grant);
       after=page.next;
     } while(after);
-    return id=>grantFor(id,grants.get(id),defaultPolicy,chief)?.active===true;
+    const canHire=id=>grantFor(id,grants.get(id),defaultPolicy,chief)?.active===true;
+    if (!actor || !canHire(actor)) return {canHire};
+    // Reuse the directory and grant snapshot. Only the requesting manager
+    // gets their scope. Paused employees still count towards both limits.
+    const policy=policyFor(await get(policyKey));
+    const grant=grantFor(actor,grants.get(actor),policy,chief);
+    const current=rows.filter(row=>row.desiredState!=='fired');
+    const directReports=current.filter(row=>row.managerId===actor).length;
+    const directReportLimit=reportLimit(policy,grant);
+    return {canHire,hiringCapacity:{
+      headcount:current.length,employeeLimit,directReports,directReportLimit,
+      remainingHires:Math.max(0,Math.min(employeeLimit-current.length,directReportLimit-directReports)),
+      ...(actor!==chief && {projectId:grant.projectId,roles:grant.roles}),
+    }};
   }
   async function verifiedWork(subject,projectId,revision,pinned) {
     const entry=await getAgendaEntry(records,subject,revision);
@@ -313,18 +329,17 @@ export function createGovernance({records,store}) {
       const [p,g] = await Promise.all([get(policyKey),get(grantKey(managerId))]);
       const policy = policyFor(p);
       const grant = grantFor(managerId,g,policy,chiefId);
-      if (actor !== 'owner' && !grant?.active) deny();
+      if (actor !== 'owner' && !grant?.active) deny('HIRING_GRANT_INACTIVE');
       const changes = [write(policyKey,p,policy)];
       const audit = {policyVersion:policy.revision,managerId};
       if (actor === 'owner' || op === 'employee.hire') audit.grantId = actor === 'owner' ? 'owner' : grantIdFor(grant);
       if (op === 'employee.hire') {
-        const role = text(input.role,120).toLowerCase(), projectId = id(input.projectId ?? (managerId === chiefId ? 'company' : ''));
-        if (actor !== 'owner' && managerId !== chiefId && (grant.projectId !== projectId || !grant.roles.includes(role))) deny();
+        const role = text(input.role,120).toLowerCase();
+        if (actor !== 'owner' && managerId !== chiefId && (grant.projectId !== input.projectId || !grant.roles.includes(role))) deny('HIRING_GRANT_SCOPE');
+        const projectId = id(input.projectId ?? (managerId === chiefId ? 'company' : ''));
         const directs = (await store.listEmployees()).filter(e=>e.managerId === managerId && e.desiredState !== 'fired').length;
-        if (actor !== 'owner') {
-          const seats = managerId === chiefId ? policy.maxDirectReports : Math.min(policy.maxDirectReports,grant.maxDirectReports);
-          requireThat(directs < seats,409,'Direct report limit reached.');
-        }
+        if (actor !== 'owner' && !(directs < reportLimit(policy,grant)))
+          throw error(409,'Direct report limit reached.','DIRECT_REPORT_LIMIT');
         // Serialize same-manager hires and revocation against the count just observed.
         if (grant) changes.push(write(grantKey(managerId),g,grant));
         audit.projectId = projectId;

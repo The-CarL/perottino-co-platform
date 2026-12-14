@@ -241,6 +241,28 @@ test('the resident task runs at the configured size with no incoming network con
   assert.deepEqual(props(r, 'WorkerSecurityGroup').SecurityGroupEgress.map(e => e.ToPort), [80, 443]);
 });
 
+test('employees can inspect stack policies only for project stacks, with no stack policy writes', t => {
+  const provenance = fixture('example-provenance.json');
+  provenance.tags['factory:environment'] = 'dev';
+  for (const factoryScopedNames of [false, true]) {
+    const config = { ...sample(), factoryScopedNames };
+    const r = render(t, config, provenance).template.Resources;
+    const [worker] = props(r, 'WorkerTask').ContainerDefinitions;
+    const prefix = worker.Environment.find(v => v.Name === 'PEROTTINO_PROJECT_AWS_PREFIX').Value;
+    const stack = `arn:aws:cloudformation:${config.region}:${config.account}:stack/${prefix}*/*`;
+    const policyAccess = [];
+    for (const [id, resource] of Object.entries(r)) {
+      if (resource.Type !== 'AWS::IAM::Role') continue;
+      for (const statement of grants(r, id)) {
+        for (const action of [statement.Action].flat()) {
+          if (action.endsWith('StackPolicy')) policyAccess.push([id, statement.Effect, action, statement.Resource]);
+        }
+      }
+    }
+    assert.deepEqual(policyAccess, [['WorkerRole', 'Allow', 'cloudformation:GetStackPolicy', stack]]);
+  }
+});
+
 test('ECS injects the writer when configured and only the Git Lambda can read the reviewer', t => {
   const config = sample();
   const { projectsGitSecretArn:writer, projectsGitReviewerSecretArn:reviewer, ...withoutGit } = config;

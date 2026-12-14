@@ -44,7 +44,7 @@ function profile(row) {
     runtimeStatus: row.runtimeStatus ?? (desiredState === 'active' ? activeStatus : desiredState) };
 }
 
-export function createCompanyService({ records, store, control, heartbeat, loadStopPending, adapters = {}, getRun = () => currentCompanyRun(store) }) {
+export function createCompanyService({ records, store, employeeLimit = store.employeeLimit, control, heartbeat, loadStopPending, adapters = {}, getRun = () => currentCompanyRun(store) }) {
   const employee = id => store.employee(id);
   const listEmployees = () => store.listEmployees ? store.listEmployees() : store.directory();
   const ceoId = () => store.ceoId ? store.ceoId() : 'ceo';
@@ -95,9 +95,9 @@ export function createCompanyService({ records, store, control, heartbeat, loadS
       ...(lease ? [lease.check] : []),...(soul ? [soul.check] : [])];
   }
   const journal = makeCompanyJournal({ records, decisionChecks });
-  async function directory(pulses) {
+  async function directory(pulses, actor) {
     const rows = store.listEmployees ? await store.listEmployees() : await Promise.all((await store.directory()).map(person => employee(person.id)));
-    const canHire=await governance.hiringDirectory();
+    const {canHire,hiringCapacity}=await governance.hiringDirectory(actor,rows,employeeLimit);
     const agents = await Promise.all(rows.map(row=>directoryProfile(row,canHire)));
     if (pulses && store.getPulse) {
       for (let i = 0; i < rows.length; i += 16) {
@@ -110,7 +110,7 @@ export function createCompanyService({ records, store, control, heartbeat, loadS
       }
     }
     if (pulses) await directoryHealth(records,agents,rows,loadStopPending);
-    return { agents };
+    return { agents, ...(hiringCapacity && {hiringCapacity}) };
   }
   async function activity(input) {
     const opts = paging(input);
@@ -163,7 +163,7 @@ export function createCompanyService({ records, store, control, heartbeat, loadS
     }
     if (op.startsWith('cost.')) return costs.execute(actor,op,input);
     if (op === 'directory' || op === 'directory.list') {
-      const roster=await directory(actor === 'owner');
+      const roster=await directory(actor === 'owner',caller?.id);
       // Directory discovery is optional. The report checks the grant again before reading AWS.
       if(actor!=='owner') roster.canReadAwsCosts=await costs.canRead(actor).catch(()=>false);
       return roster;

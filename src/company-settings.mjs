@@ -22,7 +22,8 @@ function sameBinding(previous,person) {
 
 export function createSettings({records,employee,modelIds,now=Date.now}) {
   if(!modelIds?.length) throw new Error('Missing Bedrock model configuration');
-  const defaults={modelId:modelIds[0],reasoningEffort:'medium',pulseSeconds:30,initiativeSeconds:900,maxSteps:6,networkAccess:true,mandate:'Await the owner’s instructions.'};
+  const defaults={modelId:modelIds[0],reasoningEffort:'medium',pulseSeconds:30,initiativeSeconds:900,maxSteps:6,networkAccess:true,
+    mandate:'Stand by until you receive a brief or assignment. Then pursue the outcome independently, verify the result and report back.'};
   const valid={networkAccess:v=>typeof v==='boolean',modelId:v=>modelIds.includes(v),reasoningEffort:v=>efforts.includes(v),
     ...Object.fromEntries(Object.entries(ranges).map(([k,[min,max]])=>[k,v=>between(v,min,max)])),
     mandate:text,instructions:text};
