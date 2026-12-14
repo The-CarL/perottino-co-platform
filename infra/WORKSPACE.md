@@ -69,7 +69,9 @@ aws cloudformation wait stack-create-complete --stack-name "$dns_stack"
 
 To update a name after confirming ownership, use `update-stack` with the same flags and wait for `stack-update-complete`. Use the exact role on deletion or rollback recovery too. Direct Route 53 writes and DNS change sets are unavailable. Keep application resources in a different stack using employee credentials.
 
-DNS cannot issue certificates. For an operator-configured CloudFront site, use the distribution's CNAME target for its approved alias. A CNAME directly to a Lambda URL does not give the app a valid custom-domain certificate. Employees can inspect the tagged distribution and certificate and submit invalidations. Only the operator provisions or changes these resources. Verify resolution, TLS, public content and protected routes before sharing a link.
+When `PEROTTINO_PROJECT_CERTIFICATE_ARN` is set, reuse the platform ACM certificate for a single label such as `game.$PEROTTINO_PROJECT_DOMAIN`. Check its status and covered names with `aws acm describe-certificate --region us-east-1 --certificate-arn "$PEROTTINO_PROJECT_CERTIFICATE_ARN"`. Include the ARN and exact alias in the endpoint configuration you propose. Keep the validation CNAME intact. Never request a duplicate certificate or try to retrieve a private key. The wildcard excludes the bare zone and nested names.
+
+DNS alone cannot establish HTTPS. For an operator-configured CloudFront site, use the distribution's CNAME target for its approved alias. A CNAME directly to a Lambda URL does not give the app a valid custom-domain certificate. Employees can inspect the tagged distribution and certificate and submit invalidations. Only the operator provisions or changes these resources. Verify resolution, TLS, public content and protected routes before sharing a link.
 
 ## Review the experience
 

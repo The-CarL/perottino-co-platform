@@ -1,20 +1,23 @@
+import {assertCertificateArn} from './project-edge.mjs';
 import {dnsAuthority} from './project-dns/authority.mjs';
 /** The operator owns the NS delegation. Workers use a separate record-only stack. */
 export function projectDnsAccess({account, region, prefix, scope, tags, projectDns}) {
   if (projectDns === undefined) return {env:{}, statements:[]};
-  const {domain, zoneId} = projectDns ?? {};
+  const {domain, zoneId, certificateArn} = projectDns ?? {};
   if (!/^apps\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain) ||
       domain.length > 251 || !/^Z[A-Z0-9]{5,32}$/.test(zoneId) ||
       typeof zoneId !== 'string' || typeof domain !== 'string' ||
-      Object.keys(projectDns).some(k=>!['domain','zoneId'].includes(k))) {
-    throw new Error('Supply only the verified apps subdomain and its delegated hosted zone ID.');
+      Object.keys(projectDns).some(k=>!['domain','zoneId','certificateArn'].includes(k))) {
+    throw new Error('Supply the verified apps subdomain, its delegated hosted zone ID and an optional certificate ARN.');
   }
+  if (certificateArn !== undefined) assertCertificateArn(account, certificateArn);
   const {roleArn:role,stackArn:stack} = dnsAuthority({account,region,scope,domain}, zoneId);
   if(prefix!=='factory-'+scope+'-r-work-') throw new Error('DNS requires a factory workload namespace.');
   const base = prefix+'dns-';
   const required = Object.fromEntries(Object.entries(tags).map(([k,v])=>['aws:RequestTag/'+k,v]));
   const roleCondition={'cloudformation:RoleArn':role};
   return {domain,env:{PEROTTINO_PROJECT_DOMAIN:domain,PEROTTINO_PROJECT_ZONE_ID:zoneId,
+    ...(certificateArn === undefined ? {} : {PEROTTINO_PROJECT_CERTIFICATE_ARN:certificateArn}),
     PEROTTINO_PROJECT_DNS_ROLE_ARN:role,PEROTTINO_PROJECT_DNS_STACK_PREFIX:base}, statements:[
     // CloudFormation remembers its service role. Prevent an update without
     // RoleARN from falling back to the default project-stack grant.

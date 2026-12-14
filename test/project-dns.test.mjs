@@ -37,3 +37,15 @@ test('DNS exposure stays off without an operator installation and rejects malfor
     assert.throws(()=>projectDnsAccess({...opts,projectDns:{...opts.projectDns,...bad}}));
   }
 });
+test('the optional application certificate belongs to the target account in us-east-1',()=>{
+  const arn='arn:aws:acm:us-east-1:'+target.account+':certificate/12345678-1234-1234-1234-123456789abc';
+  const config=certificateArn=>({...opts,projectDns:{...opts.projectDns,certificateArn}});
+  const before=projectDnsAccess(opts),after=projectDnsAccess(config(arn));
+  assert.deepEqual(after.env,{...before.env,PEROTTINO_PROJECT_CERTIFICATE_ARN:arn});
+  assert.deepEqual(after.statements,before.statements);
+  for (const bad of [null,'',[arn],arn.replace(target.account,'999999999999'),arn.replace('us-east-1','us-west-2'),
+    arn.replace('acm','iam'),arn.slice(0,-1),arn+'*',arn+'\n']) {
+    assert.throws(()=>projectDnsAccess(config(bad)),/certificate ARN/);
+  }
+  assert.throws(()=>projectDnsAccess({...opts,projectDns:{certificateArn:arn}}),/delegated hosted zone/);
+});

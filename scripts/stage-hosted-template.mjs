@@ -70,8 +70,21 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
   if (policyArns.length) {
     const {stageProjectPolicies}=await import('./stage-project-policies.mjs');
     const vars=Object.fromEntries(worker.Environment.map(({Name,Value})=>[Name,Value]));
-    const projectDns=vars.PEROTTINO_PROJECT_DOMAIN===undefined ? undefined :
-      {domain:vars.PEROTTINO_PROJECT_DOMAIN,zoneId:vars.PEROTTINO_PROJECT_ZONE_ID};
+    const {PEROTTINO_PROJECT_DOMAIN:domain, PEROTTINO_PROJECT_ZONE_ID:zoneId,
+      PEROTTINO_PROJECT_CERTIFICATE_ARN:certificateArn}=vars;
+    const projectDns=domain===undefined && zoneId===undefined && certificateArn===undefined
+      ? undefined : {domain,zoneId,certificateArn};
+    if (certificateArn !== undefined) {
+      const {assertCertificateArn}=await import('../infra/project-edge.mjs');
+      assertCertificateArn(account,certificateArn);
+      const {Certificate:cert}=await aws('acm','describe-certificate','--region','us-east-1','--certificate-arn',certificateArn);
+      const wildcard='*.'+domain;
+      requireValue(cert?.CertificateArn===certificateArn && cert.Status==='ISSUED' && cert.Type==='AMAZON_ISSUED' &&
+        cert.DomainName===wildcard && cert.SubjectAlternativeNames?.length===1 && cert.SubjectAlternativeNames[0]===wildcard &&
+        cert.Options?.Export!=='ENABLED' && cert.DomainValidationOptions?.some(v=>
+          v.DomainName===wildcard && v.ValidationMethod==='DNS' && v.ValidationStatus==='SUCCESS'),
+        'Application certificate must be issued and DNS validated for the application wildcard only.');
+    }
     const applicationRolePolicyArn=resources.ManagerFn?.Properties.Environment.Variables.PEROTTINO_PROJECT_ROLE_POLICY_ARN;
     await stageProjectPolicies({account,region,scope,source,resourceNamePrefix,factoryScopedNames,projectDns,
       applicationRolePolicyArn},role,identity,request);

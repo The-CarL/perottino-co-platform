@@ -42,7 +42,33 @@ The [employee instructions](WORKSPACE.md) cover service choices, exact role inpu
 
 Follow the [delegation procedure](project-dns/README.md) with an authorized DNS operator. Only after verification, add the private `projectDns` output to the factory-scoped hosted configuration and redeploy. The child name must equal `apps.<mailDomain>`. Workers receive four DNS variables and pass one dedicated CloudFormation role for record-only stacks. The employee role retains its direct Route 53 deny. The operator owns the single parent NS delegation. Keep existing parent records unchanged.
 
-For custom HTTPS, an operator can generate a separate [CloudFront and ACM template](project-edge.mjs) with `node infra/project-edge.mjs EDGE_CONFIG.json PROVENANCE.json`. Use private installation settings, the verified domain and zone ID, ownership tags, and `sites` entries with one host label, a verified public Lambda URL or API Gateway origin hostname and an optional API stage. Review and deploy in `us-east-1`. The wildcard certificate covers a single label below the child zone. After validation, give the employee the matching distribution target to publish. The origin remains reachable directly, so enforce authorization there. The generated AWS HTTPS endpoint works independently of these optional stacks.
+### Shared wildcard certificate
+
+The platform owns one non-exportable, DNS-validated ACM public certificate for `*.apps.<mailDomain>` in `us-east-1`. A certificate for `*.co.example.org` covers `game.co.example.org`. For `game.apps.co.example.org`, use `*.apps.co.example.org`. Each wildcard matches exactly one label. It cannot cover the zone apex or multiple levels.
+
+1. Verify the child zone, ARN ownership, installation scope and region. Check for existing certificate stacks, matching ACM requests and validation records before creation. Keep all release inputs and receipts private. For a fresh installation use the following shape for `CERT_CONFIG.json`, substituting the verified installation values. Use the same three project tags as the worker for input validation. The template gives the platform certificate its own `application-certificate` purpose and omits the assessment tag.
+
+   ```json
+   {
+     "account": "111111111111",
+     "region": "us-east-1",
+     "scope": "01234567-89ab-cdef-0123-456789abcdef-dev",
+     "factoryScopedNames": true,
+     "domain": "apps.co.example.org",
+     "zoneId": "ZEXAMPLE",
+     "tags": {
+       "factory:s": "01234567-89ab-cdef-0123-456789abcdef-dev",
+       "perottino:assessment": "01234567-89ab-cdef-0123-456789abcdef-dev",
+       "perottino:purpose": "project-workload"
+     }
+   }
+   ```
+
+2. Generate the template with `node infra/project-edge.mjs CERT_CONFIG.json PROVENANCE.json > certificate.json`. Use fresh platform provenance for the same scope. Review the single retained certificate resource, wildcard and validation zone. Use an authorized operator to create the protected stack `factory-<scope>-r-application-certificate` in `us-east-1` with the certificate's tags, a unique client token and termination protection. CloudFormation creates the validation CNAME in the child zone. Preserve that record across resets. If interrupted, reconcile the stack ID and ACM status before retrying.
+3. Require stack completion, matching domain, ACM status `ISSUED`, successful DNS validation and public resolution of the expected CNAME. Copy the stack's `CertificateArn` to `projectDns.certificateArn` in the private hosted config. The release identity needs `acm:DescribeCertificate` on this ARN in `us-east-1`. Staging verifies the issued wildcard and DNS validation before creating any worker policies. Redeploy. Every worker receives the ARN in `PEROTTINO_PROJECT_CERTIFICATE_ARN`. Employee permissions allow inspection of that exact tagged certificate. The private key stays in ACM.
+4. For an approved public origin, extend the private certificate configuration with the issued `certificateArn` and a nonempty `sites` array. Each entry supplies a single `host` label, the verified public Lambda URL or API Gateway `origin` hostname and optionally an API `stage`. Generate the separate distribution stack with `node infra/project-edge.mjs EDGE_CONFIG.json PROVENANCE.json > edge.json`. Use the application's own provenance. An operator provisions the distributions. Employees can publish the corresponding child records and invalidate the approved caches. Enforce access controls at the origin and verify HTTPS on the public alias.
+
+Keep the certificate associated with a supported AWS service and the validation CNAME publicly resolvable for managed renewal. Monitor expiration and ACM renewal eligibility, especially if all sites are removed. A new unused certificate may be ineligible for renewal until associated. For a legacy distribution stack that owns a certificate, first apply retention to that resource in its original template. Migrate each distribution to the shared certificate and verify its aliases before separately reviewing retirement of the old certificate.
 
 ## Operator deployment check
 

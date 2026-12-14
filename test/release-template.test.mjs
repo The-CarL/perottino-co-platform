@@ -11,6 +11,7 @@ const readExample=async file=>JSON.parse(await readFile(new URL('../infra/'+file
 async function assembly(t, options = {}) {
   const dir=await mkdtemp(join(tmpdir(),'perottino-release-test-'));t.after(()=>rm(dir,{recursive:true,force:true}));
   const c=await readExample('example-hosted.json'),p=await readExample('example-provenance.json');
+  if(options.factoryScopedNames)p.tags['factory:environment']='dev';
   const stack=synthHosted({...c,...options},p,dir);
   const content=JSON.stringify(stack.template)+'\n';
   await writeFile(stack.templateFullPath,content);
@@ -18,7 +19,7 @@ async function assembly(t, options = {}) {
   return {...options,assembly:dir,account:c.account,region:c.region,scope:tags['factory:project-id']+'-'+tags['factory:environment'],
     source:tags['factory:last-source-commit'],content,registry:c.lambdaImage.split('@')[0]};
 }
-function provider(o) {
+function provider(o,certificateOverrides={}) {
   const calls=[], policies=new Map();
   const iamError=code=>Object.assign(new Error(code),{code});
   const bootstrap=o.existingDeployment ? 'factory-'+o.scope+'-r-runtime' : (o.resourceNamePrefix ?? 'perottino-co-example')+'-release-bootstrap';
@@ -27,6 +28,15 @@ function provider(o) {
   async function request(service,op,...args) {
     calls.push(op);
     const arg=x=>args[args.indexOf(x)+1];
+    if(service==='acm'){
+      assert.equal(arg('--region'),'us-east-1');
+      assert.equal(op,'describe-certificate');
+      const wildcard='*.'+o.projectDns.domain;
+      return {Certificate:{CertificateArn:arg('--certificate-arn'),Status:'ISSUED',Type:'AMAZON_ISSUED',
+        DomainName:wildcard,SubjectAlternativeNames:[wildcard],Options:{Export:'DISABLED'},
+        DomainValidationOptions:[{DomainName:wildcard,ValidationMethod:'DNS',ValidationStatus:'SUCCESS'}],
+        ...certificateOverrides}};
+    }
     assert.equal(arg('--region'),o.region);
     if(service==='sts')return {Account:account,Arn:'arn:aws:sts::'+account+':assumed-role/operator/fixture'};
     if(service==='iam'){
@@ -196,4 +206,33 @@ test('older assemblies without managed employee policies do not provision IAM re
   const receipt=await stageHostedTemplate(o,s.request);
   assert.equal(receipt.workerPolicyArns,undefined);
   assert.ok(!s.calls.includes('get-policy') && !s.calls.includes('create-policy'));
+});
+
+test('the worker receives the configured application certificate and staging checks its exact ARN',async t=>{
+  const certificateArn='arn:aws:acm:us-east-1:111111111111:certificate/abcd1234-0000-0000-0000-123456789abc';
+  const projectDns={domain:'apps.co.example.org',zoneId:'ZEXAMPLE',certificateArn};
+  const o=await assembly(t,{factoryScopedNames:true,existingDeployment:true,mailDomain:'co.example.org',projectDns});
+  const template=JSON.parse(o.content);
+  const vars=template.Resources.WorkerTask.Properties.ContainerDefinitions[0].Environment;
+  const cert=vars.find(v=>v.Name==='PEROTTINO_PROJECT_CERTIFICATE_ARN');
+  assert.equal(cert.Value,certificateArn);
+  await stageHostedTemplate(o,provider(o).request);
+  for (const invalid of [
+    {Status:'PENDING_VALIDATION'}, {DomainName:'*.co.example.org'}, {Options:{Export:'ENABLED'}},
+    {SubjectAlternativeNames:['*.apps.co.example.org','*.co.example.org']}, {DomainValidationOptions:[]},
+  ]) {
+    const mock=provider(o,invalid);
+    await assert.rejects(stageHostedTemplate(o,mock.request),/issued and DNS validated/);
+    assert.ok(!mock.calls.includes('create-policy') && !mock.calls.includes('put-object'));
+  }
+  for (const [arn,error] of [
+    [certificateArn.replace(o.account,'999999999999'),/certificate ARN/],
+    [certificateArn.replace('abcd1234','abcd5678'),/policy references/],
+  ]) {
+    cert.Value=arn;
+    await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
+    const providerMock=provider(o);
+    await assert.rejects(stageHostedTemplate(o,providerMock.request),error);
+    assert.ok(!providerMock.calls.includes('create-policy') && !providerMock.calls.includes('put-object'));
+  }
 });

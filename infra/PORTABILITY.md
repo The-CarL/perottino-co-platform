@@ -14,9 +14,9 @@ For a Marketplace-backed model, have a subscription-authorized account operator 
 
 ### Optional application DNS
 
-Omit `projectDns` by default. To enable it, first [install and verify the child zone](project-dns/README.md) in the target account. Use the resulting receipt’s `projectDns` object with exactly `domain` and `zoneId` in the private hosted configuration. The domain must equal `apps.` followed by the configured `mailDomain`. Confirm that the target boundary permits passing the dedicated role to CloudFormation. Retain the operator installation and its receipts across platform upgrades and employee resets. Never reuse another account’s zone ID.
+Omit `projectDns` by default. To enable it, first [install and verify the child zone](project-dns/README.md) in the target account. Use the resulting receipt’s `projectDns` object with `domain` and `zoneId` in the private hosted configuration. The domain must equal `apps.` followed by the configured `mailDomain`. Confirm that the target boundary permits passing the dedicated role to CloudFormation. Retain the operator installation and its receipts across platform upgrades and employee resets. Never reuse another account’s zone ID.
 
-Before handing the installation to employees, use the [operator deployment check](DELIVERY.md#operator-deployment-check) and repeat it with `scripts/prove-dns.mjs`, a fresh run identifier and no concurrency flag. The latter creates, resolves and removes a disposable TXT record with the worker identity. Verify that only the expected records remain. Application TLS and an HTTPS endpoint must be configured separately.
+Before handing the installation to employees, use the [operator deployment check](DELIVERY.md#operator-deployment-check) and repeat it with `scripts/prove-dns.mjs`, a fresh run identifier and no concurrency flag. The latter creates, resolves and removes a disposable TXT record with the worker identity. Verify that only the expected records remain. For a custom hostname, [provision the shared certificate](DELIVERY.md#shared-wildcard-certificate) once in the target account. After issuance, include its `certificateArn` in `projectDns`. An HTTPS endpoint with the matching alias is also required.
 
 ### Optional project-owned network
 
