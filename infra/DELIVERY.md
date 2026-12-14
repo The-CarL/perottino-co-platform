@@ -1,5 +1,9 @@
 # Deploying an employee-built project
 
+Workers read the [workspace deployment guide](WORKSPACE.md) at `/app/reference/WORKSPACE.md`. The [public HTTPS example](examples/public-https.json) is packaged alongside it. Every trusted workspace has a local Chromium executable and Playwright for loopback UI tests. A small task can reuse a single browser with independent contexts. Use AgentCore Browser for an independent check of a hosted application.
+
+The project role supports versioned Lambda releases, alias updates and rollback within the application prefix. Employee and application roles can include condition checks in DynamoDB transactions on project tables. Publishing an endpoint uses the supplied execution role and a project function's own HTTPS URL. The two resource permissions restrict anonymous invocations to that URL. No extra platform deployer or DNS access is needed. The namespace belongs to the entire installation. Employees can affect other applications in it. Reserve it for company workloads and keep unrelated infrastructure outside it.
+
 Every resident employee can build from its own Fargate workspace. The assignment defines the outcome. A command-line tool might need a tested executable and a pull request. A web service might also need a running endpoint, persistent data and a way to remove the deployment. An employee can publish guidance in the projects repository or a versioned company file for others to follow. [Git workflow](PROJECTS.md)
 
 ## From an assignment to a running application

@@ -8,6 +8,7 @@ import {createStore} from '../src/store.mjs';
 import {makeSqliteRecords} from '../src/foundation-records.mjs';
 import {repairRetirements} from '../src/retirement.mjs';
 import {runCompanyPulse} from '../src/company-worker.mjs';
+import {useCapability} from '../src/company-capabilities.mjs';
 
 function fixture(t) {
   const dir=mkdtempSync(join(tmpdir(),'company-lifecycle-'));
@@ -88,7 +89,108 @@ test('promotion requires attributable evidence, preserves the original file vers
   await owner('grant.revoke',{employeeId:id,requestId:'revoke'});
   await assert.rejects(owner('promotion.approve',{proposalId:b.proposal.id,requestId:'stale'}),{status:409,message:/authority changed/});
   assert.equal((await owner('promotion.list')).proposals.find(p=>p.id===b.proposal.id).status,'expired');
+  assert.equal((await command('promotion.list',{proposalId:b.proposal.id})).proposals[0].status,'expired');
   assert.equal((await owner('governance.get',{employeeId:id})).grant.active,false);
+});
+
+test('a lead can request a scoped grant and hire on the next turn after the chief reviews the shared proposal ID',async t=>{
+  const {store,owner,hire,employee}=fixture(t);
+  const chief=store.ceoId(),lead=(await hire('Research lead','lead')).id;
+  let time=Date.now();
+  const pulse=async (id,decide)=>assert.equal(await runCompanyPulse({actor:store.employee(id),mode:'local',execute:employee(id),decide,now:()=>time}),'worked');
+  const path='projects/interviews/research-plan.md';
+  assert.equal((await employee(chief)('directory.list')).hiringCapacity.canApprovePromotions,false);
+  await owner('policy.set',{requestId:'policy',allowCeoPromotions:true,maxDirectReports:5});
+  await pulse(lead,ctx=>{
+    assert.ok(!ctx.allowed.includes('employee.hire'));
+    if(!ctx.steps.length) return {op:'files.write',input:{path,text:'Recruit first-time users and observe onboarding.'}};
+    return {op:'agenda.save',input:{decision:'Published research plan',reason:'Ready for trials',focus:'Recruit',goals:[],tasks:[],
+      evidence:[path],nextWakeAt:time+10_000}};
+  });
+  time+=10_000;
+  let proposalId;
+  await pulse(lead,ctx=>{
+    if(!ctx.steps.length) return {op:'promotion.propose',input:{employeeId:lead,evidenceAgendaRevisions:[ctx.agenda.revision],
+      firstHireCase:'Run independent trials',projectId:'interviews',roles:['Facilitator'],maxDirectReports:1}};
+    proposalId=ctx.steps[0].result.proposal.id;
+    return ctx.steps.length===1 ? {op:'dm.send',input:{peerId:chief,text:proposalId}} : {op:'pass',input:{}};
+  });
+  await pulse(chief,ctx=>{
+    assert.equal(ctx.hiringCapacity.canApprovePromotions,true);
+    if(!ctx.steps.length) return {op:'promotion.list',input:{proposalId:ctx.message.text}};
+    const [proposal]=ctx.steps[0].result.proposals;
+    assert.equal(proposal.id,proposalId);
+    assert.equal(proposal.artifacts[0].ref,path);
+    if(ctx.steps.length===1) return {op:'promotion.approve',input:{proposalId:proposal.id}};
+    assert.equal(ctx.steps[1].result.grant.projectId,'interviews');
+    return {op:'reply',input:{text:'Approved. Staff the project.'}};
+  });
+  await pulse(lead,ctx=>{
+    assert.equal(ctx.hiringCapacity.proposalId,proposalId);
+    assert.equal(ctx.hiringCapacity.canApprovePromotions,undefined);
+    assert.ok(!ctx.allowed.includes('promotion.approve'));
+    const {roles,projectId}=ctx.hiringCapacity;
+    return ctx.steps.length ? {op:'pass',input:{}} : {op:'employee.hire',input:{role:roles[0],projectId}};
+  });
+  assert.deepEqual(store.listEmployees().filter(row=>row.managerId===lead).map(row=>row.role),['facilitator']);
+});
+
+test('promotion retrieval returns every proposal and keeps case, grant scope and evidence readable within journal limits',async t=>{
+  const {store,records,hire,employee}=fixture(t);
+  const chief=store.ceoId(),lead=(await hire('Lead','lead')).id,peer=(await hire('CEO','peer')).id;
+  const proposals=Array.from({length:42},(_,i)=>({id:'proposal-'+String(i).padStart(2,'0'),status:'pending',employeeId:lead,
+    proposedBy:lead,roles:['Designer'],projectId:'site',maxDirectReports:2,firstHireCase:'体'.repeat(2000),
+    artifacts:[{revision:2,ref:'site/brief.md',fileVersion:1}]}));
+  await records.transact(proposals.map(value=>({pk:'governance:proposals',sk:value.id,expect:null,value})));
+  const read=(id,input)=>useCapability('promotion.list',input,{execute:employee(id)});
+  const collected=[];
+  let after;
+  do {
+    const page=await read(chief,{after});
+    assert.ok(Buffer.byteLength(JSON.stringify(page))<24_000);
+    collected.push(...page.proposals);
+    assert.notEqual(page.next??'end',after);
+    after=page.next;
+  } while(after);
+  assert.deepEqual(collected,proposals);
+  const proposalId=proposals.at(-1).id;
+  const list=records.list;
+  records.list=(pk,options)=>{assert.notEqual(pk,'governance:proposals');return list(pk,options);};
+  assert.deepEqual(await read(chief,{proposalId}),{proposals:[proposals.at(-1)]});
+  assert.deepEqual(await read(lead,{proposalId}),{proposals:[proposals.at(-1)]});
+  assert.deepEqual(await read(peer,{proposalId}),{proposals:[]});
+  assert.deepEqual(await read(peer,{proposalId:'missing'}),{proposals:[]});
+  await assert.rejects(read(chief,{proposalId,after:'other'}),{status:400});
+});
+
+test('a single oversized proposal can be read across receipts even when its status changes',async t=>{
+  const {store,records,hire,employee}=fixture(t);
+  const execute=employee(store.ceoId()),lead=(await hire('Lead','lead')).id;
+  const revisions=Array.from({length:12},(_,i)=>i+1);
+  const details={firstHireCase:'案'.repeat(2000),roles:revisions.map(i=>i+'長'.repeat(118)),
+    artifacts:revisions.map(revision=>({revision,ref:'files/'+revision+'-'+'"'.repeat(491),fileVersion:1}))};
+  const value={id:'a'.repeat(64),status:'pending',employeeId:lead,proposedBy:lead,projectId:'p'.repeat(160),maxDirectReports:2,
+    createdAt:new Date().toISOString(),evidenceAgendaRevisions:revisions,...details};
+  const key={pk:'governance:proposals',sk:value.id};
+  assert.ok(Buffer.byteLength(JSON.stringify(value))>23_000);
+  await records.transact([{...key,expect:null,value}]);
+  const grant={active:true,employeeId:lead,proposalId:value.id,roles:value.roles,projectId:value.projectId};
+  const receipt=await useCapability('promotion.approve',{proposalId:value.id},{
+    call:async()=>({proposal:{...value,status:'approved'},grant})});
+  assert.deepEqual(receipt.grant,grant);
+  assert.equal(receipt.proposal.id,value.id);
+  assert.match(receipt.detail,/promotion\.list/);
+  let input={},text='';
+  do {
+    const page=await useCapability('promotion.list',input,{execute});
+    assert.ok(Buffer.byteLength(JSON.stringify(page))<24_000);
+    const [proposal]=page.proposals;
+    assert.equal(proposal.status,text ? 'approved' : 'pending');
+    if(!text) await records.transact([{...key,expect:1,value:{...value,status:'approved'}}]);
+    text+=proposal.details;
+    input=proposal.next;
+  } while(input);
+  assert.deepEqual(JSON.parse(text),details);
 });
 
 test('one directory snapshot shares the chief and grant reads across a hundred employees',async t=>{

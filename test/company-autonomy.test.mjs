@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { companySdkDecision } from '../src/company-decisions.mjs';
+import { createCompanyMail } from '../src/company-mail.mjs';
 import { createCompanyService } from '../src/company-service.mjs';
 import { runCompanyPulse } from '../src/company-worker.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
@@ -11,13 +15,15 @@ function company(t) {
   const chief = {id:'e-chief',name:'Jo',handle:'jo',role:'Partner',isCeo:true,desiredState:'active'};
   const report = {id:'e-peer',name:'Kim',handle:'kim',role:'CEO',isCeo:false,managerId:chief.id,desiredState:'active'};
   const staff = [chief, report];
-  const {execute} = createCompanyService({records,store:{
+  const store = {
     employee:id=>staff.find(person=>person.id===id),listEmployees:()=>staff,ceoId:()=>chief.id,
-  }});
+  };
+  const {execute} = createCompanyService({records,store});
+  const mail = createCompanyMail({records,store});
   const pulse = (actor,options={}) => runCompanyPulse({
     actor, mode:'local', execute:(op,input)=>execute(actor.id,op,input), ...options,
   });
-  return {chief,report,execute,pulse};
+  return {chief,report,execute,pulse,mail};
 }
 
 test('a chief has no automatic request for direction, even with an active standing mandate', async t => {
@@ -33,22 +39,29 @@ test('a chief has no automatic request for direction, even with an active standi
   assert.equal(conversations.length,0);
 });
 
-test('SDK guidance follows the current office, retains owner instructions and leaves chat and mail available', async t => {
-  const {chief,report,execute,pulse} = company(t);
-  await execute('owner','settings.update',{requestId:'policy',settings:{instructions:'Use our release checklist.'}});
+function captureDecisions() {
   const calls = new Map();
   class Capture {
-    constructor({config}) {this.ownerInstructions=config.developer_instructions;}
+    constructor({config}) {this.config=config;}
     startThread() {
       return {run:async (prompt,{outputSchema})=>{
         const [guidance,data] = prompt.split('\n\n');
         const operations = outputSchema.properties.decision.anyOf.map(op=>op.properties.op.enum[0]);
-        calls.set(JSON.parse(data).agent.id,{guidance,operations,owner:this.ownerInstructions});
+        const context = JSON.parse(data);
+        calls.set(context.agent.id,{guidance,operations,owner:this.config.developer_instructions,
+          shell:this.config.features.shell_tool,context});
         return {finalResponse:JSON.stringify({decision:{op:'pass',input:{}}})};
       }};
     }
   }
-  const decide = (ctx,signal,options) => companySdkDecision(ctx,signal,{...options,CodexImplementation:Capture});
+  const decide = (ctx,signal) => companySdkDecision(ctx,signal,{CodexImplementation:Capture});
+  return {calls,decide};
+}
+
+test('SDK guidance follows the current office, retains owner instructions and leaves chat and mail available', async t => {
+  const {chief,report,execute,pulse} = company(t);
+  const {calls,decide} = captureDecisions();
+  await execute('owner','settings.update',{requestId:'policy',settings:{instructions:'Use our release checklist.'}});
   for (const actor of [chief,report]) {
     assert.equal(await pulse(actor,{mode:'bedrock',decide}),'worked');
     const {guidance,operations,owner} = calls.get(actor.id);
@@ -58,6 +71,66 @@ test('SDK guidance follows the current office, retains owner instructions and le
     for (const op of ['ask.manager','dm.send','mail.send','mail.reply']) assert.ok(operations.includes(op),op);
   }
   assert.match(calls.get(chief.id).guidance,/original email thread/);
+  assert.match(calls.get(chief.id).guidance,/Handle narrow requests directly/);
+  assert.match(calls.get(chief.id).guidance,/promotion\.approve/);
+  assert.ok(calls.get(chief.id).operations.includes('promotion.approve'));
   assert.match(calls.get(report.id).guidance,/Consult your manager/);
-  assert.doesNotMatch(calls.get(report.id).guidance,/You lead the company/);
+  assert.match(calls.get(report.id).guidance,/own its strategy, standards, staffing and results/);
+  assert.match(calls.get(report.id).guidance,/agenda\.history.*evidenceAgendaRevisions.*promotion\.propose/);
+  assert.ok(calls.get(report.id).operations.includes('promotion.propose'));
+  assert.doesNotMatch(calls.get(report.id).guidance,/You lead the company|promotion\.approve/);
+  assert.ok(!calls.get(report.id).operations.includes('promotion.approve'));
+});
+
+test('a founder brief gives the executive delegation guidance and a workspace, external correspondence stays restricted', async t => {
+  const {chief,report,pulse,mail,execute} = company(t);
+  const {calls,decide} = captureDecisions();
+  await execute('owner','policy.set',{requestId:'allow-promotions',allowCeoPromotions:true,maxDirectReports:10});
+  const root = await mkdtemp(join(tmpdir(),'executive-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  for (const [name,value] of Object.entries({AGENT_ID:chief.id,PEROTTINO_WORKSPACE:root})) {
+    const previous = process.env[name];
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+    process.env[name] = value;
+  }
+  for (const trustedOwner of [true,false]) {
+    await mail.receive({employeeId:chief.id,to:chief.handle+'@company.invalid',from:'sender@example.net',
+      subject:'New product',text:'Launch a shared planning app.',providerId:'brief-'+trustedOwner,trustedOwner});
+    assert.equal(await pulse(chief,{mode:'bedrock',nativeWorkspace:true,decide}),'worked');
+    const {guidance,operations,context,shell} = calls.get(chief.id);
+    assert.equal(context.kind,'mail');
+    assert.equal(context.trustedOwner,trustedOwner);
+    assert.equal(shell,trustedOwner);
+    if (!trustedOwner) {
+      assert.equal(context.nativeWorkspace,undefined);
+      assert.equal(context.hiringCapacity,undefined);
+      assert.doesNotMatch(guidance,/You lead the company|promotion\.approve|employee\.hire|workspace tools|Function URLs|WORKSPACE.md/);
+      assert.ok(operations.every(op=>['reply','pass'].includes(op)));
+      continue;
+    }
+    assert.equal(context.nativeWorkspace,true);
+    assert.equal(context.hiringCapacity.canApprovePromotions,true);
+    for (const op of ['employee.hire','dm.send','governance.get','promotion.list','promotion.approve']) {
+      assert.ok(operations.includes(op),op);
+    }
+    assert.match(guidance,/build the leadership team/);
+    assert.match(guidance,/product vision.*technical strategy.*distinct accountable leaders/);
+    assert.match(guidance,/designer.*adversarial usability review.*other than the author/);
+    assert.match(guidance,/engineering own architecture.*technical reviews.*operations/);
+    assert.match(guidance,/independent quality checks/);
+    assert.match(guidance,/Leave detailed design.*code reviews.*deployment to the team/);
+    assert.match(guidance,/public HTTPS|Public HTTPS/);
+    assert.doesNotMatch(guidance,/fetch the PR|PEROTTINO_PROJECT_RUNTIME_ROLE_ARN|chromium.launch/);
+    assert.match(guidance,/promotion\.list.*proposalId.*promotion\.approve.*canApprovePromotions.*DM the candidate/);
+    assert.match(guidance,/employee\.hire.*dm\.send.*employee\.id/);
+    assert.doesNotMatch(guidance,/choose whether to do the work yourself|Inspect your working directory before continuing/);
+  }
+  process.env.AGENT_ID = report.id;
+  assert.equal(await pulse(report,{mode:'bedrock',nativeWorkspace:true,decide}),'worked');
+  const peer = calls.get(report.id);
+  assert.equal(peer.shell,true);
+  assert.match(peer.guidance,/Function URLs.*DynamoDB.*verify|Function URLs.*DynamoDB.*verification/);
+  assert.match(peer.guidance,/WORKSPACE.md.*public-https.json.*PEROTTINO_PROJECT_RUNTIME_ROLE_ARN/);
+  assert.match(peer.guidance,/chromium-headless-shell/);
+  assert.match(peer.guidance,/fetch the PR/);
 });

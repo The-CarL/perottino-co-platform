@@ -27,7 +27,7 @@ export const capabilityFields = {
   'browser.stop':{sessionId:'string',saveProfile:'?boolean'},
   'mail.send':{to:'string',subject:'string',text:'?mailBody',attachments:'?attachments'},
   'mail.reply':{threadId:'string',messageId:'string',text:'?mailBody',attachments:'?attachments'}, 'mail.list':{}, 'mail.get':{threadId:'string'},
-  'promotion.list':{after:'?string'}, 'governance.get':{employeeId:'?string'}, 'promotion.propose':{employeeId:'string',evidenceTaskIds:'?array',evidenceAgendaRevisions:'?integerArray',
+  'promotion.list':{after:'?string',proposalId:'?string',offset:'?integer'}, 'governance.get':{employeeId:'?string'}, 'promotion.propose':{employeeId:'string',evidenceTaskIds:'?array',evidenceAgendaRevisions:'?integerArray',
     firstHireCase:'string',projectId:'string',roles:'array',maxDirectReports:'integer'},
   'promotion.approve':{proposalId:'string'}, 'grant.revoke':{employeeId:'string'},
   'project.create':{name:'string'}, 'project.list':{goalId:'?string'}, 'project.get':{projectId:'string'},
@@ -130,6 +130,32 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   if (op === 'agenda.entry') {
     const {entry}=await execute(op,input);
     return small({entry:{revision:entry.revision,at:entry.at,evidence:entry.evidence,decision:entry.decision,reason:entry.reason}},20_000);
+  }
+  if (op === 'promotion.list') {
+    const {offset,...selector}=input;
+    if(offset!==undefined && !selector.proposalId) return {error:'Continue proposal details with the proposalId and offset supplied in next.'};
+    const page=await execute(op,{...selector,limit:8});
+    // Keep whole proposals and their cursor together. The generic result clipper
+    // could previously discard a pending proposal or its evidence silently.
+    while(page.proposals.length>1 && Buffer.byteLength(JSON.stringify(page))>23_000) {
+      page.proposals.pop();
+      page.next=page.proposals.at(-1).id;
+    }
+    if(!page.proposals.length || (offset===undefined && Buffer.byteLength(JSON.stringify(page))<=23_000)) return page;
+    // A single large proposal can exceed a journal receipt. Page only the
+    // immutable details, so approval or expiry cannot shift a continuation.
+    const {firstHireCase,roles,artifacts,...summary}=page.proposals[0];
+    const chunk=textChunk(JSON.stringify({firstHireCase,roles,artifacts}),offset ?? 0);
+    if(chunk.error) return chunk;
+    return {...page,proposals:[{...summary,details:chunk.text,
+      ...(chunk.nextOffset && {next:{proposalId:summary.id,offset:chunk.nextOffset}})}]};
+  }
+  if (op === 'promotion.propose' || op === 'promotion.approve') {
+    const receipt=await call(op,input);
+    if(Buffer.byteLength(JSON.stringify(receipt))<=23_000) return receipt;
+    // Keep the new grant intact even when the evidence needs a separate read.
+    const {id,employeeId,status}=receipt.proposal;
+    return {...receipt,proposal:{id,employeeId,status},detail:'Use promotion.list with proposalId to read the complete proposal.'};
   }
   if (op === 'settings.prefer') {
     const {field,expectedVersion}=input;

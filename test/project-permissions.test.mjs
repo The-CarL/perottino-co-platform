@@ -54,6 +54,21 @@ test('CloudFormation uses caller credentials, and only project resources or the 
     [[fn, { StringEquals: { 'lambda:Principal': '*' } }]]);
 });
 
+test('employees can publish and roll back project versions and transact on app data without account administration', () => {
+  const fn = arnFor('lambda', 'function:' + access.prefix + '*');
+  for (const action of ['PublishVersion','ListVersionsByFunction','CreateAlias','GetAlias','ListAliases','UpdateAlias','DeleteAlias']) {
+    assert.deepEqual(occurrences(worker, 'lambda:' + action).map(s => s.Resource), [fn]);
+    assert.equal(occurrences(access.runtimeStatements, 'lambda:' + action).length, 0);
+  }
+  for (const policy of [worker, access.runtimeStatements]) {
+    assert.deepEqual(occurrences(policy, 'dynamodb:ConditionCheckItem').map(s => s.Resource),
+      [arnFor('dynamodb', 'table/' + access.prefix + '*')]);
+    const actions = policy.flatMap(s => s.Action);
+    assert.ok(!actions.some(a => /^(route53|route53domains|ec2|apigateway|organizations|cloudfront):/.test(a)));
+    assert.ok(!actions.includes('s3:PutBucketPolicy'));
+  }
+});
+
 test('ownership tags accompany resource creation, and protected tag keys cannot be dropped', () => {
   const request = Object.fromEntries(Object.entries(access.tags).map(([k,v]) => ['aws:RequestTag/' + k,v]));
   for (const action of ['cloudformation:CreateStack','cloudformation:UpdateStack','cloudformation:CreateChangeSet',

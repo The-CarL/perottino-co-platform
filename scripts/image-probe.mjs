@@ -117,12 +117,48 @@ async function native() {
   assert.match(execFileSync('aws',['--version'],{encoding:'utf8'}), /aws-cli\/2\./);
   const stackInput = execFileSync('aws',['cloudformation','create-stack','--generate-cli-skeleton','input'],{encoding:'utf8'});
   assert.ok(Object.hasOwn(JSON.parse(stackInput),'TemplateBody'));
+  for (const file of ['WORKSPACE.md','public-https.json']) {
+    assert.equal(statSync('/app/reference/'+file).mode & 0o022,0);
+  }
+  assert.match(readFileSync('/app/reference/WORKSPACE.md','utf8'), /PEROTTINO_PROJECT_AWS_TAGS/);
+  const publicExample = JSON.parse(readFileSync('/app/reference/public-https.json','utf8'));
+  assert.equal(publicExample.Resources.AllowViaUrlOnly.Properties.InvokedViaFunctionUrl,true);
   const systemBundle = '/etc/ssl/certs/ca-certificates.crt';
   assert.equal(statSync(systemBundle).mode & 0o777, 0o644);
   assert.equal(readFileSync(systemBundle, 'utf8'), rootCertificates.join('\n') + '\n');
-  const {chromium} = await import('playwright-core');
+  const {chromium} = await import('/app/node_modules/playwright-core/index.mjs');
   assert.equal(typeof chromium.connectOverCDP,'function');
+  await localPreview(chromium);
   assert.match(execFileSync('node',['node_modules/@openai/codex/bin/codex.js','--version'],{encoding:'utf8'}), /codex/);
+}
+
+// Exercise the actual browser and its native dependencies as the employee UID.
+// The remote AgentCore browser can't reach a worker's loopback preview.
+async function localPreview(chromium) {
+  const home = mkdtempSync('/tmp/preview-');
+  const server = createServer((req,res) => {
+    res.writeHead(200,{'Content-Type':'text/html'}).end(
+      '<button onclick="localStorage.setItem(\'joined\',\'yes\'); this.textContent=\'Joined\'">Join</button>');
+  });
+  await new Promise((resolve,reject) => server.once('error',reject).listen(0,'127.0.0.1',resolve));
+  let browser;
+  try {
+    browser = await chromium.launch({executablePath:'/usr/bin/chromium-headless-shell',
+      env:{PATH:process.env.PATH,HOME:home,TMPDIR:home}});
+    const url = 'http://127.0.0.1:' + server.address().port;
+    const first = await browser.newPage();
+    await first.goto(url);
+    await first.getByRole('button',{name:'Join'}).click();
+    assert.equal(await first.getByRole('button').textContent(),'Joined');
+    assert.equal(await first.evaluate(() => localStorage.getItem('joined')),'yes');
+    const second = await browser.newPage({viewport:{width:375,height:667}});
+    await second.goto(url);
+    assert.equal(await second.evaluate(() => localStorage.getItem('joined')),null);
+    assert.ok((await second.screenshot()).length > 0);
+  } finally {
+    server.close();
+    await browser?.close();
+  }
 }
 
 function checkout() {

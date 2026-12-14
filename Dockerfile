@@ -12,7 +12,8 @@ ENV NODE_ENV=production
 # Native HTTPS clients discover this system bundle independently of Node's TLS configuration.
 RUN mkdir -p /etc/ssl/certs \
     && node -e 'require("node:fs").writeFileSync("/etc/ssl/certs/ca-certificates.crt", require("node:tls").rootCertificates.join("\n") + "\n", {mode: 0o644})'
-# Pin the signed Debian snapshot for Git and GitHub's upstream amd64 CLI release for current PR APIs.
+# The signed Debian snapshot pins Git, headless Chromium and its native libraries.
+# Use GitHub's upstream amd64 CLI release for current PR APIs.
 RUN --mount=type=secret,id=build_ca,mode=0444 \
     printf '%s\n' 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261115T000000Z/ bookworm main' > /tmp/worker.list \
     && apt_config='-o Dir::Etc::sourcelist=/tmp/worker.list -o Dir::Etc::sourceparts=-' \
@@ -22,6 +23,8 @@ RUN --mount=type=secret,id=build_ca,mode=0444 \
        https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.deb /tmp/worker-gh.deb \
        SHA256:a59bff59fb9652db1047e4574d0cdfb8be907fbc46921edea60555b3a43abcf8 \
     && apt-get $apt_config install -y --no-install-recommends awscli git tini /tmp/worker-gh.deb \
+       chromium-headless-shell fonts-liberation \
+    && test -x /usr/bin/chromium-headless-shell \
     && rm -rf /var/lib/apt/lists/* /tmp/worker.list /tmp/worker-gh.deb \
     && aws --version \
     && git config --system credential.https://github.com.helper '!/usr/bin/gh auth git-credential' \
@@ -29,9 +32,10 @@ RUN --mount=type=secret,id=build_ca,mode=0444 \
 ENV PEROTTINO_WORKSPACE=/work
 WORKDIR /app
 COPY package.json ./
+COPY infra/WORKSPACE.md infra/examples/public-https.json ./reference/
 COPY --from=dependencies /build/node_modules ./node_modules
 COPY src/browser-outcome.mjs src/telemetry.mjs src/company-worker.mjs src/company-capabilities.mjs src/mail-workspace.mjs src/file-limits.mjs src/payment-request-input.mjs src/project-source.mjs src/company-decisions.mjs src/company-governance.mjs src/company-agenda.mjs src/request-id.mjs src/company-work.mjs src/company-run.mjs src/company-notifications.mjs src/company-events.mjs src/foundation-records.mjs src/resident.mjs src/employee-store.mjs src/employee-identity.mjs src/headcount.mjs src/cloud-store.mjs src/agent.mjs src/native-activity.mjs src/agentcore-browser.mjs src/browser.mjs src/renderer.mjs src/private-socket.mjs src/executive.mjs ./src/
-RUN chmod -R a+rX,go-w src package.json \
+RUN chmod -R a+rX,go-w src package.json reference \
     && node node_modules/@openai/codex/bin/codex.js --version \
     && node --input-type=module -e "await import('./src/cloud-store.mjs'); await import('./src/company-worker.mjs')"
 # The resident consumes its broker capability at startup before any model runs.

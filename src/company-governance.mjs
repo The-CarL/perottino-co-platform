@@ -166,7 +166,8 @@ export function createGovernance({records,store}) {
     return {canHire,hiringCapacity:{
       headcount:current.length,employeeLimit,directReports,directReportLimit,
       remainingHires:Math.max(0,Math.min(employeeLimit-current.length,directReportLimit-directReports)),
-      ...(actor!==chief && {projectId:grant.projectId,roles:grant.roles}),
+      ...(actor===chief ? {canApprovePromotions:policy.allowCeoPromotions}
+        : {projectId:grant.projectId,roles:grant.roles,proposalId:grant.proposalId}),
     }};
   }
   async function verifiedWork(subject,projectId,revision,pinned) {
@@ -200,8 +201,17 @@ export function createGovernance({records,store}) {
       return {grant:grantFor(employeeId,g,policy,chiefId),policy};
     }
     if (op === 'promotion.list') {
-      const limit = integer(input.limit ?? 40,1,100);
-      const page = await records.list('governance:proposals',{limit,...(input.after && {after:id(input.after)})});
+      // A proposal ID shared in chat is a lookup hint. Apply the same visibility
+      // and grant-version checks as a list, including an empty result for a miss.
+      let page;
+      if (input.proposalId !== undefined) {
+        requireThat(input.after === undefined,400,'Use a proposal ID or a page cursor.');
+        const row = await get(proposalKey(id(input.proposalId)));
+        page = {items:row ? [row] : []};
+      } else {
+        const limit = integer(input.limit ?? 40,1,100);
+        page = await records.list('governance:proposals',{limit,...(input.after && {after:id(input.after)})});
+      }
       const proposals = [];
       const grants=new Map();
       for (const row of page.items) {

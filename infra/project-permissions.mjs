@@ -32,7 +32,7 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
 
   const data = [
     allow(['dynamodb:DescribeTable', 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem',
-      'dynamodb:DeleteItem', 'dynamodb:BatchGetItem', 'dynamodb:BatchWriteItem'], table),
+      'dynamodb:DeleteItem', 'dynamodb:BatchGetItem', 'dynamodb:BatchWriteItem', 'dynamodb:ConditionCheckItem'], table),
     allow(['dynamodb:Query', 'dynamodb:Scan'], [table, table + '/index/*']),
     allow(['s3:GetBucketLocation', 's3:ListBucket'], bucket, owner),
     allow(['s3:GetObject', 's3:GetObjectVersion', 's3:PutObject', 's3:DeleteObject',
@@ -67,6 +67,8 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
       allow(['lambda:GetFunction', 'lambda:GetFunctionConfiguration', 'lambda:GetRuntimeManagementConfig',
         'lambda:GetFunctionCodeSigningConfig', 'lambda:GetFunctionRecursionConfig', 'lambda:GetFunctionScalingConfig',
         'lambda:UpdateFunctionCode', 'lambda:UpdateFunctionConfiguration', 'lambda:DeleteFunction',
+        'lambda:PublishVersion', 'lambda:ListVersionsByFunction', 'lambda:CreateAlias', 'lambda:GetAlias',
+        'lambda:ListAliases', 'lambda:UpdateAlias', 'lambda:DeleteAlias',
         'lambda:InvokeFunction', 'lambda:CreateFunctionUrlConfig', 'lambda:UpdateFunctionUrlConfig',
         'lambda:DeleteFunctionUrlConfig', 'lambda:GetFunctionUrlConfig', 'lambda:InvokeFunctionUrl',
         'lambda:GetPolicy', 'lambda:RemovePermission', 'lambda:ListTags'], fn),

@@ -7,6 +7,11 @@
 src/**
 !src/*.mjs
 !src/employee-entrypoint.sh
+!infra/
+infra/**
+!infra/WORKSPACE.md
+!infra/examples/
+!infra/examples/public-https.json
 !public/
 public/**
 !public/index.html

@@ -1,0 +1,68 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Read-only public HTTPS example. Use a project stack name of at most 64 characters and pass the project ownership and release tags on the stack.",
+  "Parameters": {
+    "RoleArn": {
+      "Type": "String",
+      "Description": "Use the existing PEROTTINO_PROJECT_RUNTIME_ROLE_ARN from the employee workspace.",
+      "AllowedPattern": "arn:aws:iam::[0-9]{12}:role/[a-zA-Z0-9_+=,.@/-]+"
+    }
+  },
+  "Resources": {
+    "Page": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": { "Ref": "AWS::StackName" },
+        "Role": { "Ref": "RoleArn" },
+        "Runtime": "nodejs22.x",
+        "Handler": "index.handler",
+        "MemorySize": 128,
+        "Timeout": 3,
+        "Code": {
+          "ZipFile": {
+            "Fn::Join": ["\n", [
+              "exports.handler = async ({ rawPath, requestContext }) => {",
+              "  const method = requestContext.http.method;",
+              "  const statusCode = rawPath !== '/' ? 404 : ['GET', 'HEAD'].includes(method) ? 200 : 405;",
+              "  const headers = { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff' };",
+              "  if (statusCode === 405) headers.allow = 'GET, HEAD';",
+              "  const body = method === 'GET' && statusCode === 200 ? 'Public HTTPS is ready.' : '';",
+              "  return { statusCode, headers, body };",
+              "};"
+            ]]
+          }
+        }
+      }
+    },
+    "PublicUrl": {
+      "Type": "AWS::Lambda::Url",
+      "Properties": {
+        "AuthType": "NONE",
+        "TargetFunctionArn": { "Fn::GetAtt": ["Page", "Arn"] }
+      }
+    },
+    "AllowPublicUrl": {
+      "Type": "AWS::Lambda::Permission",
+      "DependsOn": "PublicUrl",
+      "Properties": {
+        "FunctionName": { "Ref": "Page" },
+        "Principal": "*",
+        "Action": "lambda:InvokeFunctionUrl",
+        "FunctionUrlAuthType": "NONE"
+      }
+    },
+    "AllowViaUrlOnly": {
+      "Type": "AWS::Lambda::Permission",
+      "DependsOn": "AllowPublicUrl",
+      "Properties": {
+        "FunctionName": { "Ref": "Page" },
+        "Principal": "*",
+        "Action": "lambda:InvokeFunction",
+        "InvokedViaFunctionUrl": true
+      }
+    }
+  },
+  "Outputs": {
+    "Url": { "Value": { "Fn::GetAtt": ["PublicUrl", "FunctionUrl"] } }
+  }
+}

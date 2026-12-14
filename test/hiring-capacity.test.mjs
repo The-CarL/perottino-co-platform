@@ -40,7 +40,7 @@ test('a saved three-report policy can be lifted without rebooting or replacing t
   await policy(100);
   await hire();
   const {hiringCapacity}=await run('ceo','directory.list');
-  assert.deepEqual(hiringCapacity,{headcount:5,employeeLimit:100,directReports:4,directReportLimit:100,remainingHires:95});
+  assert.deepEqual(hiringCapacity,{headcount:5,employeeLimit:100,directReports:4,directReportLimit:100,remainingHires:95,canApprovePromotions:true});
   assert.equal((await run('owner','policy.get')).policy.allowCeoPromotions,true);
 });
 
@@ -53,7 +53,7 @@ test('a single turn sees updated staff and distinguishes a direct-report rejecti
     if(ctx.steps.length===1) assert.equal(ctx.directory[1].id,ctx.steps[0].result.employee.id);
     return ctx.steps.length<2 ? {op:'employee.hire',input:{role:'Engineer'}} : {op:'pass',input:{}};
   });
-  assert.deepEqual(states[0].hiringCapacity,{headcount:1,employeeLimit:3,directReports:0,directReportLimit:1,remainingHires:1});
+  assert.deepEqual(states[0].hiringCapacity,{headcount:1,employeeLimit:3,directReports:0,directReportLimit:1,remainingHires:1,canApprovePromotions:true});
   assert.equal(states[1].hiringCapacity.remainingHires,0);
   assert.equal(states[2].steps[1].result.code,'DIRECT_REPORT_LIMIT');
   await policy(100);
@@ -62,7 +62,7 @@ test('a single turn sees updated staff and distinguishes a direct-report rejecti
     next.push(ctx);
     return ctx.steps.length<2 ? {op:'employee.hire',input:{role:'Designer'}} : {op:'pass',input:{}};
   });
-  assert.deepEqual(next[0].hiringCapacity,{headcount:2,employeeLimit:3,directReports:1,directReportLimit:100,remainingHires:1});
+  assert.deepEqual(next[0].hiringCapacity,{headcount:2,employeeLimit:3,directReports:1,directReportLimit:100,remainingHires:1,canApprovePromotions:true});
   assert.equal(next[1].hiringCapacity.remainingHires,0);
   assert.equal(next[2].steps[1].result.code,'EMPLOYEE_LIMIT');
   assert.equal(store.listEmployees().length,3);
@@ -77,7 +77,7 @@ test('capacity follows the narrower grant or policy and counts paused staff unti
     proposalId:'approved',employeeId:lead.id,active:true,roles:['editor'],projectId:'journal',maxDirectReports:2,
   }}]);
   const capacity=async()=> (await roster(lead.id)).hiringCapacity;
-  assert.deepEqual(await capacity(),{projectId:'journal',roles:['editor'],directReports:0,directReportLimit:2,
+  assert.deepEqual(await capacity(),{projectId:'journal',roles:['editor'],proposalId:'approved',directReports:0,directReportLimit:2,
     headcount:2,employeeLimit:10,remainingHires:2});
   const outside=[];
   await pulse(lead.id,ctx=>{
@@ -90,7 +90,7 @@ test('capacity follows the narrower grant or policy and counts paused staff unti
   const state=operation=>store.setEmployeeState({operation,agentId:editor.id,requestId:randomUUID()});
   assert.equal(state('pause').ok,true);
   await policy(1);
-  assert.deepEqual(await capacity(),{projectId:'journal',roles:['editor'],directReports:1,directReportLimit:1,
+  assert.deepEqual(await capacity(),{projectId:'journal',roles:['editor'],proposalId:'approved',directReports:1,directReportLimit:1,
     headcount:3,employeeLimit:10,remainingHires:0});
   assert.equal(state('fire').ok,true);
   assert.equal((await capacity()).remainingHires,1);
