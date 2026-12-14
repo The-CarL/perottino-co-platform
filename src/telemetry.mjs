@@ -6,12 +6,13 @@ import { resourceFromAttributes } from '@opentelemetry/resources';
 import { TracerProvider, BatchSpanProcessor, ParentBasedSampler, RandomIdGenerator, TraceIdRatioBasedSampler } from '@opentelemetry/sdk-trace';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { PutTraceSegmentsCommand, XRayClient } from '@aws-sdk/client-xray';
+import { isAwsAction, isAwsReason, isResourceRef } from './aws-denials.mjs';
 
 const operations = new Set([
   'git.head','git.handoff','git.inspect','git.snapshot','git.review','git.merge','git.confirm_merge','git.reject','mail.ingress','mail.dispatch','mail.receipt',
   'company.command', 'company.admin_read', 'worker.work', 'worker.decision', 'work.process', 'work.failure',
   'model.decision', 'browser.read', 'tool.execute', 'factory.hire', 'factory.reconcile',
-  'resident.start', 'resident.heartbeat', 'resident.stop', 'deployment.probe',
+  'resident.start', 'resident.heartbeat', 'resident.stop', 'deployment.probe', 'aws.denied',
 ]);
 const knownValues = new Set([
   'commented','merged','passed','sent','delivered','bounced','complained','received','ignored','uncertain',
@@ -45,7 +46,7 @@ const commandNames = new Set([
   'browser.takeover','browser.release','browser.resolve','browser.profile.grant','browser.profile.revoke','browser.navigate','browser.input',
   'browser.document','browser.read','browser.frame','browser.screenshot','browser.download','governance.get','policy.get','policy.set',
   'promotion.list','promotion.propose','promotion.approve','grant.revoke',
-  'project.create','project.list','project.get','project.history',
+  'application.role','project.create','project.list','project.get','project.history',
   'project.attach','project.handoff','project.merge.confirm','project.commit','project.snapshot','project.review','project.merge','project.review.status',
   'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup',
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',
@@ -71,6 +72,9 @@ function safeAttributes(attributes) {
     if (idKeys.has(key) && typeof value === 'string' && identifier.test(value)) safe[key] = value;
     else if (Object.hasOwn(domainIds,key) && typeof value==='string' && domainIds[key].test(value)) safe[key]=value;
     else if (key === 'command' && commandNames.has(value)) safe.command = value;
+    else if (key === 'awsAction' && isAwsAction(value)) safe.awsAction=value;
+    else if (key === 'awsResource' && isResourceRef(value)) safe.awsResource=value;
+    else if (key === 'reason' && isAwsReason(value)) safe.reason=value;
     else if (enumKeys.has(key) && knownValues.has(value)) safe[key] = value;
     else if (counts.has(key) && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000) safe[key] = value;
     else if (key === 'httpStatus' && Number.isInteger(value) && value >= 100 && value <= 599) safe.httpStatus = value;

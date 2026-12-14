@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { checkCompanyDecision, companySdkDecision, localCompanyDecision } from './company-decisions.mjs';
 import { capabilitiesFor, useCapability, capabilityFields } from './company-capabilities.mjs';
-import { withSpan, operationEvent, spanAttributes } from './telemetry.mjs';
+import { withSpan, operationEvent, operationFailure, spanAttributes } from './telemetry.mjs';
 import { retirementTeam } from './headcount.mjs';
 import { isChiefExecutive } from './executive.mjs';
 
@@ -384,7 +384,13 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
             return 'idle';
           }
           const choice=checkCompanyDecision(await decide(modelContext,signal,{settings:pick(settings,['modelId','reasoningEffort']),
-            onNativeActivity:event=>command('activity.record',{...event,turnId:id,guidance},AbortSignal.timeout(5000))}));
+            onNativeActivity:event=>{
+              for (const denial of event.denials ?? []) {
+                operationFailure('aws.denied',{agent_id:actor.id,work_id:id,status:'denied',awsAction:denial.action,
+                  awsResource:denial.resourceId,reason:denial.reasonCode});
+              }
+              return command('activity.record',{...event,turnId:id,guidance},AbortSignal.timeout(5000));
+            }}));
           if (!allowed.includes(choice.op) || (choice.op==='agenda.save' && choice.input.reply && !ctx.allowed.includes('reply'))) throw new Error('Model selected an unavailable operation.');
           // Bind a proposed dismissal to the tree the manager actually saw.
           // A replacement process must never expand it to a newly hired team.

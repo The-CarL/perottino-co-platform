@@ -188,4 +188,3 @@ test('lost responses never trigger a second create or adoption of an unknown del
   await assert.rejects(f.run('activate'), /Missing delegation receipt/);
   assert.equal(f.creates.length, 2);
 });
-

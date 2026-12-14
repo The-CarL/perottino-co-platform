@@ -10,6 +10,7 @@ src/**
 !scripts/
 scripts/**
 !scripts/prove-project.mjs
+!scripts/prove-dns.mjs
 !infra/
 infra/**
 !infra/WORKSPACE.md

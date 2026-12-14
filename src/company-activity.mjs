@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
-import { eventRows, validGuidance } from './company-events.mjs';
+import { activeEmployeeTurn, eventRows, validGuidance } from './company-events.mjs';
+import { operationFailure } from './telemetry.mjs';
 import { nativeActionNames } from './native-activity.mjs';
+import { validDenials } from './aws-denials.mjs';
 import { inCompanyRun } from './company-run.mjs';
 
 const hash = /^[a-f0-9]{64}$/;
@@ -8,18 +10,37 @@ const sortKey = /^\d{13}#[a-f0-9]{64}$/;
 const problem=(status,message)=>Object.assign(new Error(message),{status});
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+// Only a provider rejection of a real IAM operation belongs in this index.
+// Validation errors, missing configuration and employee policy checks stay separate.
+export async function recordRoleDenial({records,actor,requestId,error}) {
+  const denial=error?.awsDenial;
+  if (error?.status!==403 || !validDenials([denial]) || !denial.action.startsWith('iam:')) return;
+  operationFailure('aws.denied',{agent_id:actor,work_id:activeEmployeeTurn()?.turnId,status:'denied',
+    awsAction:denial.action,awsResource:denial.resourceId,reason:denial.reasonCode});
+  const rows=eventRows('aws.denied',{actor,employeeId:actor,status:'denied',...denial},
+    ['application.role',requestId,denial.action,denial.resourceId]);
+  // Preserve the original rejection even if activity storage is unavailable.
+  try {
+    if (!await records.transact(rows) && !await records.get(rows[0].pk,rows[0].sk)) throw problem(503,'Activity conflict.');
+  } catch {
+    operationFailure('tool.execute',{command:'activity.record',reason:'service_unavailable',agent_id:actor});
+  }
+}
+
 export async function recordNativeActivity({records,actor,input}) {
   if (actor==='owner') throw problem(403,'Only a bound employee can report native activity.');
-  const {kind,itemId,turnId,status,exitCode,fileCount,action,guidance}=input;
+  const {kind,itemId,turnId,status,exitCode,fileCount,action,guidance,denials}=input;
   if (!hash.test(turnId??'') || !hash.test(itemId??'') || !['native.shell','native.file'].includes(kind) ||
       !['started','succeeded','failed','unknown'].includes(status) ||
-      Object.keys(input).some(k=>!['kind','itemId','turnId','status','exitCode','fileCount','action','guidance'].includes(k)) ||
+      Object.keys(input).some(k=>!['kind','itemId','turnId','status','exitCode','fileCount','action','guidance','denials'].includes(k)) ||
+      (denials!==undefined && (kind!=='native.shell' || status==='started' || !validDenials(denials))) ||
       (guidance!==undefined && !validGuidance(guidance)) ||
       (action!==undefined && (kind!=='native.shell' || !nativeActionNames.has(action))) ||
       (exitCode!==undefined && (kind!=='native.shell' || !Number.isInteger(exitCode) || Math.abs(exitCode)>255)) ||
       (fileCount!==undefined && (kind!=='native.file' || !Number.isSafeInteger(fileCount) || fileCount<0)))
     throw problem(400,'Invalid native activity metadata.');
   const result={kind,status,...(action && {action}),...(exitCode!==undefined && {exitCode}),...(fileCount!==undefined && {fileCount}),
+    ...(denials && {denials}),
     ...(guidance && {guidance:{ownerVersion:guidance.ownerVersion,soulVersion:guidance.soulVersion}})};
   const pk='activity-native#'+actor+'#'+turnId;
   const key=itemId+'#'+(status==='started'?'start':'end');
@@ -31,8 +52,12 @@ export async function recordNativeActivity({records,actor,input}) {
   };
   if (await same()) return {recorded:true};
   const attributes={actor,employeeId:actor,turnId,itemId,status,action,exitCode,fileCount,guidance};
+  // Commit diagnostics in the same transaction as the native receipt. A retried
+  // callback cannot double count a denial or lose its associated command.
+  const observed=(denials ?? []).flatMap((denial,index)=>eventRows('aws.denied',
+    {actor,employeeId:actor,turnId,itemId,guidance,status:'denied',...denial},[turnId,itemId,index]));
   const done=await records.transact([{pk,sk:key,expect:null,value:{signature:digest(result)}},
-    ...eventRows(kind,attributes,[turnId,itemId,key])]);
+    ...eventRows(kind,attributes,[turnId,itemId,key]),...observed]);
   if (!done && !await same()) throw problem(503,'Native activity write conflicted.');
   return {recorded:true};
 }
@@ -64,7 +89,7 @@ export async function activityTimeline({actor,input,records,getRun}) {
     cursor=after.slice(65);
   }
   const events=[];
-  const partition=turnId ? 'activity-turn#'+turnId : 'company-events';
+  const partition=turnId ? 'activity-turn#'+turnId : kind==='aws.denied' ? 'activity-aws-denials' : 'company-events';
   const pageResult=more=>({events,...(more && {next:fingerprint+':'+cursor})});
   // Read a fixed-size range of the chronological partition per request. Older rows
   // have no turn index; employee, time and kind queries still include those rows.

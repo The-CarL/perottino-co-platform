@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { operationFailure } from './telemetry.mjs';
+import { awsDenials } from './aws-denials.mjs';
 
 const commands = [
   ['tests.run', /^(?:npm (?:test|run test)|yarn test|pnpm (?:test|run test)|node --test|pytest|python3? -m pytest|go test|cargo test)(?: |$)/],
@@ -20,8 +21,7 @@ function shellAction(raw) {
   return commands.find(([,pattern])=>pattern.test(command))?.[0];
 }
 
-// Consume the SDK event stream once. Only counts, lifecycle states and opaque IDs
-// cross the runtime activity boundary. Raw shell commands, output and paths stay local.
+// Consume the SDK event stream once. Keep raw shell commands, output and paths local.
 export async function observeNativeTurn(thread,prompt,options,publish) {
   const attempt=randomUUID(), open=new Map(), items=[];
   let finalResponse='', usage=null;
@@ -51,7 +51,11 @@ export async function observeNativeTurn(thread,prompt,options,publish) {
         const status=item.status==='failed' || (exit && item.exit_code!==0) ? 'failed' :
           item.status==='completed' ? 'succeeded' : 'unknown';
         items.push({type:item.type,status:item.status,...(exit && {exit_code:item.exit_code})});
+        // Stack event queries can succeed while reporting a failed resource action.
+        // Keep those observations separate from the exit status of the shell.
+        const denials=kind==='native.shell' ? awsDenials(item.command,item.aggregated_output) : [];
         await emit({...activity,status,...(exit && item.exit_code>=-255 && item.exit_code<=255 && {exitCode:item.exit_code}),
+          ...(denials.length && {denials}),
           ...(kind==='native.file' && Array.isArray(item.changes) && {fileCount:item.changes.length})});
       }
     }

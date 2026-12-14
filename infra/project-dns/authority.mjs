@@ -50,4 +50,3 @@ export function authorityResources(target, tags) {
         PermissionsBoundary: ceiling, ManagedPolicyArns: [ceiling] } },
   };
 }
-

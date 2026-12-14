@@ -1,5 +1,5 @@
 import {currentPulse, pulseStatus} from './employee-pulse.mjs';
-import { activityTimeline, recordNativeActivity } from './company-activity.mjs';
+import { activityTimeline, recordNativeActivity, recordRoleDenial } from './company-activity.mjs';
 import { companyCommunications, readCompanyMessage } from './company-communications.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createConversations } from './conversations.mjs';
@@ -160,6 +160,21 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
     if (op === 'telemetry.links') {
       requireOwner(actor);
       return {links:adapters.observability ?? null};
+    }
+    if (op==='application.role') {
+      requireAgent(actor);
+      const requestId=uniqueRequest(input.requestId);
+      if (Object.keys(input).some(k=>!['requestId','operation','name','service','commit','branch','author','roleId'].includes(k)))
+        throw problem(400,'Invalid application role request.');
+      if (!(await settings.effective(actor,{})).settings.networkAccess)
+        throw problem(403,'Network access is disabled for this employee.');
+      if (!adapters.projectRoles) throw problem(503,'Application roles are not configured.');
+      try {
+        return await adapters.projectRoles({...input,agentId:actor});
+      } catch(error) {
+        await recordRoleDenial({records,actor,requestId,error});
+        throw error;
+      }
     }
     if (op.startsWith('cost.')) return costs.execute(actor,op,input);
     if (op === 'directory' || op === 'directory.list') {

@@ -11,12 +11,22 @@ Use the target region in `AWS_REGION` and the task credentials already provided.
 | An internet-facing site or API | Lambda Function URL with managed HTTPS. Serve the UI and API on one origin. No domain registration, DNS edits, EC2 or VPC setup required. |
 | Shared durable state | DynamoDB on demand with conditional writes and transactions. Validate concurrent changes, retries, authorization and reconnects. A client can request changes since a revision over HTTPS. Lambda instances and their local files are disposable. |
 | Assets or build packages | Private S3 under `PEROTTINO_PROJECT_BUCKET_PREFIX`. Use a current SDK with tags on CreateBucket. Keep buckets private. Serve intended public content through the app. |
-| Infrastructure and releases | Named CloudFormation stacks, Lambda functions, versions and aliases, DynamoDB tables and project logs. Use the existing Lambda execution role. Check the current alias and record the previous version before moving traffic. |
+| Infrastructure and releases | Named CloudFormation stacks, Lambda functions, versions and aliases, DynamoDB tables and project logs. Use the supplied Lambda execution role or a scoped application role. Check the current alias and record the previous version before moving traffic. |
 | Messaging and images | SQS queues, SNS topics with subscriptions to company queues, and ECR repositories under the supplied project prefix. Keep policies private. |
 | Public routing | A regional API Gateway REST API with ownership tags at creation. Use the generated execute-api hostname. Use the scoped Lambda permission for the calling API and source account. |
+| Accounts and secrets | Cognito user pools, clients, groups and MFA. Include all ownership tags on pool updates. Use Secrets Manager only under `PEROTTINO_PROJECT_SECRET_PREFIX` with default encryption and no replicas. |
+| Messaging across components | EventBridge custom bus and rule names both start with `PEROTTINO_PROJECT_AWS_PREFIX`. Include tags on every PutRule. Target only project SQS queues or SNS topics with an appropriate destination policy. |
+| Database and shared storage | Where available, encrypted Aurora PostgreSQL Express under `PEROTTINO_PROJECT_RDS_PREFIX` with VPC networking disabled and IAM authentication. Allow room for the writer suffix `-instance-1` in 63 characters. Encrypted EFS supports IAM/TLS endpoints and access points, subject to client support. No mount targets in existing networks. |
+| Managed builds | CodeBuild projects with the standard prefix and ownership tags. Use an unprivileged Linux container, `aws/codebuild/standard:7.0`, small or medium general compute, `NO_SOURCE`, an inline buildspec and default encryption. Fetch inputs from project storage. Precreate the tagged `/aws/codebuild/<project-name>` log group. Replace the project to change its configuration. VPC, batch and EFS attachments are excluded. |
 | Dedicated server | A small EC2 web host inside your team's newly created network when managed options don't meet the need. See the isolation rules below. |
 
-Prefer managed services with low idle cost. Compare operational load, latency, limits, usage costs and recovery before choosing. Function URLs support HTTP, including response streaming. They cannot host a persistent WebSocket server. Use the REST API when you need gateway routing. V2 HTTP and WebSocket API resources have different ownership rules and are outside this grant. Do not edit DNS, existing networks, shared resources, IAM, secrets, or the company platform. Never add ownership tags to claim an existing resource. If a capability is essential, evaluate feasible alternatives and document the specific unmet requirement for the lead.
+Prefer managed services with low idle cost. Compare operational load, latency, limits, usage costs and recovery before choosing. Function URLs support HTTP, including response streaming. They cannot host a persistent WebSocket server. Use the REST API when you need gateway routing. V2 HTTP and WebSocket API resources have different ownership rules and are outside this grant. ECS permissions cover tagged cluster creation, inspection and removal. Application task launches, ECS services, load balancers, App Runner and Amplify fall outside these grants. Preserve existing networks, shared resources, other DNS zones, platform secrets and IAM settings. Never add ownership tags to claim an existing resource. If a capability is essential, evaluate feasible alternatives and document the specific unmet requirement for the lead.
+
+## Application roles
+
+Use `application.role` from a network-enabled workspace when the default Lambda role is insufficient or a build needs a service role. Supply `operation=ensure`, a stable lowercase application `name` (up to 40 letters, digits and hyphens, beginning with a letter), `service` (`lambda`, `codebuild` or `ecs`), and the projects Git `commit` (full SHA), `branch` and `author`. Use the returned `roleArn` for the matching AWS service. Save its `roleId` for retirement. Retry propagation delays with the same name and service. A role grants no new provisioning authority.
+
+For the application role to access an owned secret, EFS filesystem or Express database, set the resource tag `perottino:application` to that exact application name at creation. Use the database user `app` for the runtime and grant it only the necessary SQL privileges. Keep secret values out of commands, build logs and handoffs. When retiring the workload, remove consumers first. Use `operation=delete` with the original name, service and role ID.
 
 ## Protect the account and users
 
@@ -24,13 +34,13 @@ Use a distinct suffix and record the full identifiers of the resources you creat
 
 Expose only intended public routes. Use HTTPS, authorize private operations server-side, validate input, bound payloads, rate-limit abuse and check error handling. Use synthetic data for prototypes. Keep credentials, private messages and personal information out of public responses, source, logs and images. Test allowed and rejected requests. Limit lifetime, idle cost and blast radius, then check for resources left by unsuccessful changes.
 
-For an EC2 host, use native tagged creation calls for a new VPC, subnet, internet gateway, explicit route table and security group. Never use an existing VPC or its defaults. Use an Amazon Linux public AMI, default tenancy, on-demand t3 or t4g nano or micro, IMDSv2 required and encrypted gp3 up to 30 GiB. Apply TagSpecifications to the instance, its volume and a new network interface at launch. No instance profile or SSH key is supplied. Open only required web ports, terminate TLS, keep administration private and tear down temporary hosts, disks and networking. Favor serverless HTTPS whenever possible.
+For an EC2 host, use native tagged creation calls for a new VPC, subnet, internet gateway, explicit route table and security group. Never use an existing VPC or its defaults. Use an Amazon Linux public AMI, default tenancy, on-demand t3 or t4g nano or micro, IMDSv2 required and encrypted gp3 up to 30 GiB. Apply `TagSpecifications` to the instance, its volume and a new network interface at launch. No instance profile or SSH key is supplied. Open only required web ports, terminate TLS, keep administration private and tear down temporary hosts, disks and networking. Favor serverless HTTPS whenever possible.
 
 ## Prove the public path
 
 Use the smallest useful part of the actual application. The optional CloudFormation example at `/app/reference/public-https.json` illustrates a read-only route. Adapt it in your checkout. The example uses its stack name for the function. Prefix every stack, function and table with `PEROTTINO_PROJECT_AWS_PREFIX`. Use a distinctive short lowercase alphanumeric suffix. Check the final function name fits 64 characters. Use a project-specific name and verify ownership before updating. Employees share a namespace. Never adopt another project's resources.
 
-Supply `RoleArn` from `PEROTTINO_PROJECT_RUNTIME_ROLE_ARN` to the application function. Use the calling employee's permissions for CloudFormation. Pass the entire base tag map plus the project's source, commit, author and run attribution as stack tags on both creation and update. Preserve creation history. Use explicit tags on resources where stack tags do not propagate. For a reviewed new stack with these inputs prepared, a native CLI example is
+Supply `RoleArn` from `PEROTTINO_PROJECT_RUNTIME_ROLE_ARN` or the returned Lambda `roleArn` to the application function. Use the calling employee's permissions for CloudFormation. Pass the entire base tag map plus the project's source, commit, author and run attribution as stack tags on both creation and update. Preserve creation history. Use explicit tags on resources where stack tags do not propagate. For a reviewed new stack with these inputs prepared, a native CLI example is
 
 ```sh
 aws cloudformation create-stack --stack-name "$stack" \
@@ -41,6 +51,25 @@ aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outp
 ```
 
 `stack-tags.json` is an array of `{"Key":"…","Value":"…"}` objects. For a public URL use both permissions in the example. Allow `lambda:InvokeFunctionUrl` with auth type `NONE` and restrict `lambda:InvokeFunction` to requests arriving via the function URL. Authenticate protected actions inside the app. Check anonymously from outside the employee workspace and exercise the real user flow. Check errors and logs, document the URL, deployed SHA, owner, running cost, recovery and retirement plan. If a call fails, check stack events, target name, tags, role and region before escalation. A template, IAM grant or successful local run alone cannot prove delivery. Account controls can further limit a deployment.
+
+## Publish a custom hostname
+
+Use the generated AWS HTTPS URL while the optional child zone or TLS endpoint is unavailable. When `PEROTTINO_PROJECT_ZONE_ID` is set, create a separate CloudFormation stack for records below `PEROTTINO_PROJECT_DOMAIN`. Check the chosen name is available and the destination is yours. In `records.json` declare only `AWS::Route53::RecordSet` resources, using the supplied zone ID as `HostedZoneId`. The allowed types are A, AAAA, CNAME, TXT and CAA. Leave the zone apex, delegations, wildcard names and certificate validation records alone.
+
+For a new name, set `suffix` to the project's unique suffix and prepare the same provenance tags as above. Use the dedicated DNS role explicitly.
+
+```sh
+dns_stack="${PEROTTINO_PROJECT_DNS_STACK_PREFIX:?}${suffix:?}"
+aws cloudformation create-stack --stack-name "$dns_stack" \
+  --role-arn "${PEROTTINO_PROJECT_DNS_ROLE_ARN:?}" \
+  --resource-types AWS::Route53::RecordSet \
+  --template-body file://records.json --tags file://stack-tags.json
+aws cloudformation wait stack-create-complete --stack-name "$dns_stack"
+```
+
+To update a name after confirming ownership, use `update-stack` with the same flags and wait for `stack-update-complete`. Use the exact role on deletion or rollback recovery too. Direct Route 53 writes and DNS change sets are unavailable. Keep application resources in a different stack using employee credentials.
+
+DNS cannot issue certificates. For an operator-configured CloudFront site, use the distribution's CNAME target for its approved alias. A CNAME directly to a Lambda URL does not give the app a valid custom-domain certificate. Employees can inspect the tagged distribution and certificate and submit invalidations. Only the operator provisions or changes these resources. Verify resolution, TLS, public content and protected routes before sharing a link.
 
 ## Review the experience
 

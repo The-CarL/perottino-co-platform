@@ -58,6 +58,9 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   for (const [kind, metadata] of auditEvents) {
     assert(await records.transact(eventRows(kind, {actor:'ceo', ...metadata}, 'ui-audit-'+kind)));
   }
+  await command('kai','activity.record',{kind:'native.shell',turnId:'b'.repeat(64),itemId:'7'.repeat(64),
+    status:'failed',exitCode:254,denials:[{action:'logs:CreateLogGroup',reasonCode:'no_identity_policy',
+      resourceId:'aws-abcdef1234567890'}]});
   const handle = createCloudHandler({company,publicOrigin:origin,readOwner:async()=>({username:'owner',passwordHash})});
   const browser = await chromium.launch({executablePath:process.env.PEROTTINO_CHROMIUM_PATH || undefined});
   t.after(()=>browser.close());
@@ -124,6 +127,21 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   await page.getByRole('link',{name:'View turn'}).click();
   await page.getByText('Showing one employee turn.').waitFor();
   await page.getByText('Shell command',{exact:true}).waitFor();
+  await page.locator('#nav-dashboard').click();
+  await page.getByRole('link',{name:'AWS permission failures'}).click();
+  await page.getByRole('heading',{name:'AWS permission failures'}).waitFor();
+  const denial=page.locator('#content .event');
+  await denial.getByText('logs:CreateLogGroup',{exact:true}).waitFor();
+  assert.match(await denial.innerText(),/Kai Costa/);
+  assert.match(await denial.innerText(),/No identity policy allows this action/);
+  assert.match(await denial.innerText(),/aws-abcdef1234567890/);
+  assert.equal(await page.getByLabel('Event type').inputValue(),'aws.denied');
+  await page.setViewportSize({width:360,height:720});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+  await denial.getByRole('link',{name:'View turn'}).click();
+  await page.getByText('Showing one employee turn.').waitFor();
+  await page.getByText('Exit code 254',{exact:true}).waitFor();
+  await page.setViewportSize({width:1280,height:720});
   await page.locator('#nav-messages').click();
   await page.locator('#timeline').getByText('Owner conversation',{exact:true}).waitFor();
   assert.equal(await page.getByText('Private team discussion').count(),0);

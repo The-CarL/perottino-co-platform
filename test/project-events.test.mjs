@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { projectEventStatements, projectEventRuntimeStatements } from '../infra/project-events.mjs';
+
+const account = '111111111111', region = 'us-east-1', scope = '11111111-1111-4111-8111-111111111111-dev';
+const prefix = 'factory-' + scope + '-r-work-';
+const tags = { 'factory:s': scope, 'perottino:assessment': scope, 'perottino:purpose': 'project-workload' };
+const options = { account, region, scope, prefix, tags };
+const worker = projectEventStatements(options);
+const runtime = projectEventRuntimeStatements(options);
+const arn = (service, name) => 'arn:aws:' + service + ':' + region + ':' + account + ':' + name;
+const bus = arn('events', 'event-bus/' + prefix + 'bus');
+const rule = arn('events', 'rule/' + prefix + 'bus/' + prefix + 'orders');
+const tagContext = kind => Object.fromEntries(Object.entries(tags).map(([k, v]) => ['aws:' + kind + 'Tag/' + k, v]));
+const request = tagContext('Request'), owned = tagContext('Resource');
+
+function matches(pattern, value) {
+  return new RegExp('^' + pattern.split('*').map(RegExp.escape).join('.*') + '$').test(value);
+}
+function allowed(statements, action, resource, context) {
+  return statements.some(s => s.Effect === 'Allow' && [s.Action].flat().includes(action) &&
+    [s.Resource].flat().some(r => matches(r, resource)) &&
+    Object.entries(s.Condition).every(([op, checks]) => Object.entries(checks).every(([key, expected]) => {
+      const actual = context[key];
+      if (op === 'Null') return (actual === undefined) === (expected === 'true');
+      if (op === 'StringEqualsIfExists' && actual === undefined) return true;
+      if (op === 'ForAllValues:ArnLike') return (actual ?? []).every(v => expected.some(p => matches(p, v)));
+      assert.ok(['StringEquals', 'StringEqualsIfExists'].includes(op));
+      return expected === actual;
+    })));
+}
+
+test('custom buses and rules require both the project prefix and ownership tags', () => {
+  for (const bad of [{ account: '*' }, { region: '*' }, { scope: '*' }, { prefix: 'other-*-' }, { tags: {} }]) {
+    assert.throws(() => projectEventStatements({ ...options, ...bad }));
+    assert.throws(() => projectEventRuntimeStatements({ ...options, ...bad }));
+  }
+  for (const [resource, create, remove] of [[bus, 'CreateEventBus', 'DeleteEventBus'], [rule, 'PutRule', 'DeleteRule']]) {
+    assert.ok(allowed(worker, 'events:' + create, resource, request));
+    assert.ok(allowed(worker, 'events:TagResource', resource, request));
+    assert.ok(allowed(worker, 'events:' + remove, resource, owned));
+    for (const key of Object.keys(tags)) {
+      const missing = { ...request, ['aws:RequestTag/' + key]: undefined };
+      const foreign = { ...owned, ['aws:ResourceTag/' + key]: 'other-project' };
+      assert.ok(!allowed(worker, 'events:' + create, resource, missing));
+      assert.ok(!allowed(worker, 'events:TagResource', resource, { ...request, ...foreign }));
+      assert.ok(!allowed(worker, 'events:' + remove, resource, foreign));
+    }
+  }
+  for (const name of [prefix + 'default-rule', 'unrelated/' + prefix + 'orders', prefix + 'bus/unrelated']) {
+    assert.ok(!allowed(worker, 'events:PutRule', arn('events', 'rule/' + name), request));
+  }
+  for (const op of ['PutPermission', 'RemovePermission', 'CreateConnection', 'UntagResource']) {
+    assert.ok(!allowed(worker, 'events:' + op, bus, { ...owned, ...request }));
+  }
+});
+
+test('each event target must be an in-scope queue or topic, including mixed batches', () => {
+  const ok = targets => allowed(worker, 'events:PutTargets', rule, { ...owned, 'events:TargetArn': targets });
+  const queue = arn('sqs', prefix + 'orders');
+  assert.ok(ok([queue, arn('sns', prefix + 'notify')]));
+  assert.ok(!ok(undefined));
+  for (const foreign of [arn('sqs', 'existing'), arn('sns', 'existing'), arn('lambda', 'function:' + prefix + 'api'),
+    queue.replace(account, '222222222222'), queue.replace(region, 'us-west-2'), bus]) {
+    assert.ok(!ok([foreign]));
+    assert.ok(!ok([queue, foreign]));
+  }
+  assert.ok(!allowed(worker, 'events:PutTargets', rule, { ...request, 'events:TargetArn': [queue] }));
+});
+
+test('app runtimes can publish to owned custom buses and emit regional traces only', () => {
+  for (const policy of [worker, runtime]) {
+    assert.ok(allowed(policy, 'events:PutEvents', bus, owned));
+    assert.ok(!allowed(policy, 'events:PutEvents', bus, request));
+    assert.ok(!allowed(policy, 'events:PutEvents', arn('events', 'event-bus/default'), owned));
+  }
+  assert.deepEqual(runtime.flatMap(s => s.Action).sort(), ['events:PutEvents', 'xray:PutTelemetryRecords', 'xray:PutTraceSegments']);
+  for (const action of ['xray:PutTraceSegments', 'xray:PutTelemetryRecords']) {
+    assert.ok(allowed(runtime, action, '*', { 'aws:RequestedRegion': region }));
+    assert.ok(!allowed(runtime, action, '*', { 'aws:RequestedRegion': 'us-west-2' }));
+  }
+});

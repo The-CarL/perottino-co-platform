@@ -108,7 +108,9 @@ test('release stages only the exact employee policies with provenance and reuses
   const role=JSON.parse(o.content).Resources.WorkerRole.Properties;
   const receipt=await stageHostedTemplate(o,s.request);
   assert.ok(s.policies.size>0);
-  assert.deepEqual([...s.policies.keys()],role.ManagedPolicyArns);
+  const appArn=JSON.parse(o.content).Resources.ManagerFn.Properties.Environment.Variables.PEROTTINO_PROJECT_ROLE_POLICY_ARN;
+  assert.deepEqual([...s.policies.keys()],[...role.ManagedPolicyArns,appArn]);
+  assert.ok(!role.ManagedPolicyArns.includes(appArn));
   assert.deepEqual(receipt.workerPolicyArns,role.ManagedPolicyArns);
   assert.ok(s.calls.indexOf('get-policy-version')<s.calls.indexOf('put-object'));
   for(const {Policy,Tags,PolicyVersion} of s.policies.values()){
@@ -182,7 +184,7 @@ test('release stops on an unapproved caller or an IAM read error and reconciles 
   };
   const receipt=await stageHostedTemplate(o,race);
   assert.equal(delayed,false);
-  assert.equal(s.calls.filter(op=>op==='create-policy').length,receipt.workerPolicyArns.length);
+  assert.equal(s.calls.filter(op=>op==='create-policy').length,receipt.workerPolicyArns.length+1);
 });
 
 test('older assemblies without managed employee policies do not provision IAM resources',async t=>{

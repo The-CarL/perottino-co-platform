@@ -245,6 +245,8 @@ async function render() {
     const directory = await api('directory');
     if (token !== revision) return;
     roster = directory.agents || [];
+    if (currentPage==='dashboard' || (currentPage==='activity' && routeOption('kind')!=='aws.denied'))
+      actions.append(el('a',{href:routeTo('activity',{kind:'aws.denied'})},'AWS permission failures'));
     if (!['messages', 'admin'].includes(currentPage)) actions.append(btn('Refresh', render));
     if (currentPage === 'dashboard') await dashboard(token);
     if (currentPage === 'agenda') await agendaPage(token);
@@ -353,6 +355,15 @@ function auditEventDetails(event) {
     return el('details', { class: 'event-trace' }, el('summary', {}, 'Audit details'), facts(rows));
 }
 
+const awsDenialReasons={
+  access_denied:'AWS denied access.',
+  explicit_deny:'A policy explicitly denies this action.',
+  no_identity_policy:'No identity policy allows this action.',
+  no_resource_policy:'No resource policy allows this action.',
+  permissions_boundary:'AWS cited the permissions boundary.',
+  service_control_policy:'AWS cited a service control policy.',
+};
+
 function eventList(events, audited = false, compact = false, links) {
   if (!events.length) return empty('Company activity will appear here.');
   const employeeName = compact ? summaryName : nameOf;
@@ -360,7 +371,8 @@ function eventList(events, audited = false, compact = false, links) {
     'ol',
     { class: 'rows' },
     events.map((event) => {
-      const title = ({'native.shell':'Shell command','native.file':'File edit','tool.executed':'Tool call'})[event.kind] || label(event.kind);
+      const denial = event.kind==='aws.denied';
+      const title = ({'aws.denied':'AWS permission failure','native.shell':'Shell command','native.file':'File edit','tool.executed':'Tool call'})[event.kind] || label(event.kind);
       const who = event.actor ? employeeName(event.actor) : '';
       const people = [who, event.employeeId && event.employeeId!==event.actor && employeeName(event.employeeId)].filter(Boolean).join(' → ');
       const details = [people, date(event.at || event.createdAt), event.status && label(event.status),
@@ -373,6 +385,7 @@ function eventList(events, audited = false, compact = false, links) {
         return el('li', { class: 'row event' },
           el('div', {},
             el('strong', {}, title),
+            denial ? el('code',{class:'event-action'},event.action) : null,
             subject && btn(subject, () => event.taskId ? showWork('tasks', event.taskId) : showWork('goals', event.goalId), {
               class: 'link event-subject',
             }),
@@ -408,12 +421,16 @@ function eventList(events, audited = false, compact = false, links) {
       return el(
         'li',
         { class: 'row event' },
-        el('span', { class: 'event-mark', 'aria-hidden': 'true' }),
+        el('span', { class: denial ? 'event-mark denied' : 'event-mark', 'aria-hidden': 'true' }),
         el(
           'div',
           {},
           el('strong', {}, title),
-          event.action ? el('span',{class:'event-action'},label(event.action)) : null,
+          denial ? el('code',{class:'event-action'},event.action) :
+            event.action ? el('span',{class:'event-action'},label(event.action)) : null,
+          denial ? el('p',{},awsDenialReasons[event.reasonCode] || 'AWS denied access.',
+            event.itemId ? ' Observed in command output.' : ' Reported by the application role service.') : null,
+          denial && event.resourceId ? el('small',{},'Resource fingerprint ',el('code',{},event.resourceId)) : null,
           event.exitCode !== undefined ? el('small',{},'Exit code '+event.exitCode) : null,
           event.fileCount !== undefined ? el('small',{},event.fileCount+' '+(event.fileCount===1 ? 'file' : 'files')+' affected') : null,
           event.fileSha256 ? el('details',{class:'event-trace'},el('summary',{},'File receipt'),facts([['Version',event.fileVersion],['SHA-256',el('code',{},event.fileSha256)]])) : null,
@@ -479,10 +496,10 @@ async function activityPage(token) {
   const filters = Object.fromEntries(['employeeId','kind','status','turnId','since','until']
     .map(key=>[key,routeOption(key)]).filter(([,value])=>value));
   const employee=optionSelect('employeeId',[['','All employees'],['owner','Owner'],...roster.map(a=>[a.id,a.name+' · '+a.role])],filters.employeeId,false);
-  const kinds=['turn.started','turn.deferred','native.shell','native.file','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved','browser.action','browser.resolved'];
+  const kinds=['turn.started','turn.deferred','aws.denied','native.shell','native.file','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved','browser.action','browser.resolved'];
   const kind=textControl('kind',filters.kind,{required:false,max:80});
   kind.setAttribute('list','activity-kinds');
-  const statuses=['started','succeeded','rejected','failed','unknown'];
+  const statuses=['started','succeeded','rejected','failed','denied','unknown'];
   if(filters.status&&!statuses.includes(filters.status)) statuses.push(filters.status);
   const outcome=optionSelect('status',[['','All outcomes'],...statuses.map(s=>[s,label(s)])],filters.status,false);
   const timeInput = key => {
@@ -518,8 +535,10 @@ async function activityPage(token) {
         empty(after?'No matching events on this page.':'No activity matches this view.'));
     } finally {more.disabled=false;}
   }
+  const denials=filters.kind==='aws.denied';
   content.replaceChildren(bar,...(filters.turnId?[sectionNote('Showing one employee turn.')]:[]),
-    panel('Company events',rows,destinations),el('div',{class:'page-more'},more));
+    ...(denials?[sectionNote('Times show when each denial was observed. Matching fingerprints refer to the same AWS resource identifier.')]:[]),
+    panel(denials?'AWS permission failures':'Company events',rows,destinations),el('div',{class:'page-more'},more));
   const readLinks=api('telemetry.links').then(result=>{
     if(token!==revision || !result.links) return;
     links=result.links;

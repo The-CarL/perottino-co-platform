@@ -69,7 +69,12 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
   requireValue(Array.isArray(policyArns),'Invalid employee managed policy references.');
   if (policyArns.length) {
     const {stageProjectPolicies}=await import('./stage-project-policies.mjs');
-    await stageProjectPolicies({account,region,scope,source,resourceNamePrefix,factoryScopedNames},role,identity,request);
+    const vars=Object.fromEntries(worker.Environment.map(({Name,Value})=>[Name,Value]));
+    const projectDns=vars.PEROTTINO_PROJECT_DOMAIN===undefined ? undefined :
+      {domain:vars.PEROTTINO_PROJECT_DOMAIN,zoneId:vars.PEROTTINO_PROJECT_ZONE_ID};
+    const applicationRolePolicyArn=resources.ManagerFn?.Properties.Environment.Variables.PEROTTINO_PROJECT_ROLE_POLICY_ARN;
+    await stageProjectPolicies({account,region,scope,source,resourceNamePrefix,factoryScopedNames,projectDns,
+      applicationRolePolicyArn},role,identity,request);
   }
   const checksum=createHash('sha256').update(bytes).digest(), sha256=checksum.toString('hex');
   const key='releases/'+source+'/'+sha256+'/Hosted.template.json';

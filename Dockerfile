@@ -5,7 +5,7 @@ COPY package.json package-lock.json ./
 RUN --mount=type=secret,id=build_ca \
     if [ -f /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi; \
     npm ci --omit=dev --include=optional --ignore-scripts --no-audit --no-fund \
-    && rm -rf node_modules/@aws-sdk/client-secrets-manager node_modules/@aws-sdk/client-ecs node_modules/@aws-sdk/client-s3 node_modules/@aws-sdk/client-sesv2
+    && rm -rf node_modules/@aws-sdk/client-iam node_modules/@aws-sdk/client-secrets-manager node_modules/@aws-sdk/client-ecs node_modules/@aws-sdk/client-s3 node_modules/@aws-sdk/client-sesv2
 
 FROM node:24.19.0-bookworm-slim@sha256:a9f5f7c91a432850b2a8a7797adf5eadb6c733ceed61167806cee7ea7fbc29df
 ENV NODE_ENV=production
@@ -33,9 +33,9 @@ ENV PEROTTINO_WORKSPACE=/work
 WORKDIR /app
 COPY package.json ./
 COPY infra/WORKSPACE.md infra/examples/public-https.json ./reference/
-COPY scripts/prove-project.mjs ./scripts/
+COPY scripts/prove-project.mjs scripts/prove-dns.mjs ./scripts/
 COPY --from=dependencies /build/node_modules ./node_modules
-COPY src/browser-outcome.mjs src/telemetry.mjs src/company-worker.mjs src/company-capabilities.mjs src/mail-workspace.mjs src/file-limits.mjs src/payment-request-input.mjs src/project-source.mjs src/company-decisions.mjs src/company-governance.mjs src/company-agenda.mjs src/request-id.mjs src/company-work.mjs src/company-run.mjs src/company-notifications.mjs src/company-events.mjs src/foundation-records.mjs src/resident.mjs src/employee-store.mjs src/employee-identity.mjs src/headcount.mjs src/cloud-store.mjs src/agent.mjs src/native-activity.mjs src/agentcore-browser.mjs src/browser.mjs src/renderer.mjs src/private-socket.mjs src/executive.mjs ./src/
+COPY src/browser-outcome.mjs src/telemetry.mjs src/company-worker.mjs src/company-capabilities.mjs src/mail-workspace.mjs src/file-limits.mjs src/payment-request-input.mjs src/project-source.mjs src/company-decisions.mjs src/company-governance.mjs src/company-agenda.mjs src/request-id.mjs src/company-work.mjs src/company-run.mjs src/company-notifications.mjs src/company-events.mjs src/foundation-records.mjs src/resident.mjs src/employee-store.mjs src/employee-identity.mjs src/headcount.mjs src/cloud-store.mjs src/agent.mjs src/aws-denials.mjs src/native-activity.mjs src/agentcore-browser.mjs src/browser.mjs src/renderer.mjs src/private-socket.mjs src/executive.mjs ./src/
 RUN chmod -R a+rX,go-w src scripts package.json reference \
     && node node_modules/@openai/codex/bin/codex.js --version \
     && node --input-type=module -e "await import('./src/cloud-store.mjs'); await import('./src/company-worker.mjs')"
@@ -43,7 +43,7 @@ RUN chmod -R a+rX,go-w src scripts package.json reference \
 COPY --chmod=0755 src/employee-entrypoint.sh /usr/local/bin/employee-entrypoint
 USER 1000:1000
 # Check directory traversal and the bundled template as the deployed task user.
-RUN node --input-type=module -e "await import('./scripts/prove-project.mjs')"
+RUN node --input-type=module -e "await import('./scripts/prove-project.mjs'); await import('./scripts/prove-dns.mjs')"
 ENTRYPOINT ["/usr/local/bin/employee-entrypoint"]
 # Each resident employee checks its deliveries and personal agenda in its own task.
 CMD ["node", "src/resident.mjs"]

@@ -4,15 +4,16 @@ import { createCompanyService } from '../src/company-service.mjs';
 import { eventRows, withEmployeeTurn } from '../src/company-events.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { observeNativeTurn } from '../src/native-activity.mjs';
+import { awsDenials, iamDenial } from '../src/aws-denials.mjs';
 import { runCompanyPulse } from '../src/company-worker.mjs';
 
 const turnId='a'.repeat(64);
-function fixture(t) {
+function fixture(t,adapters={}) {
   const records=makeSqliteRecords({filename:':memory:'});
   t.after(()=>records.close());
   const employee={id:'chief',role:'CEO',handle:'chief',name:'Chief',createdAt:'2020-01-01T00:00:00Z',desiredState:'active'};
   const store={employee:id=>id==='chief'?employee:undefined,listEmployees:()=>[employee],ceoId:()=>employee.id};
-  const {execute}=createCompanyService({records,store});
+  const {execute}=createCompanyService({records,store,adapters});
   return {records,command:(op,input={})=>execute('chief',op,input),
     query:(input={})=>execute('owner','activity.timeline',input),execute,employee};
 }
@@ -86,4 +87,132 @@ test('a normal personal turn connects brokered tool receipts, domain effects and
   assert.equal((await query({turnId:turn,kind:'file.written'})).events.length,1);
   assert.equal((await query({since:'2100-01-01T00:00:00Z'})).events.length,0);
   assert.equal((await query({until:'2000-01-01T00:00:00Z'})).events.length,0);
+});
+
+test('AWS denials survive the resident callback and native receipt retries without persisting command contents',async t=>{
+  const {command,query,employee,records}=fixture(t);
+  const target='arn:aws:logs:us-east-1:111111111111:log-group:/aws/lambda/private-demo:*';
+  const denial='User: arn:aws:sts::111111111111:assumed-role/private-principal/test is not authorized to perform: logs:CreateLogGroup on resource: '+target+' because no identity-based policy allows the logs:CreateLogGroup action';
+  const shell=(id,cmd,output,exit_code)=>({type:'item.completed',item:{type:'command_execution',id,
+    status:exit_code?'failed':'completed',command:cmd,aggregated_output:output,exit_code}});
+  let turn;
+  const state=await runCompanyPulse({actor:employee,workerId:'test-worker',execute:command,mode:'local',nativeWorkspace:true,
+    decide:async (ctx,signal,{onNativeActivity})=>{
+      turn=ctx.turnId;
+      await observeNativeTurn(stream([
+        shell('one',"bash -lc 'aws logs create-log-group --log-group-name private-demo'",
+          'An error occurred (AccessDeniedException) when calling the CreateLogGroup operation: '+denial+'\nprivate-stdout',254),
+        shell('two','aws cloudformation describe-stack-events --stack-name private-demo',
+          JSON.stringify([{ResourceStatusReason:'Resource handler returned message: '+denial+' (HandlerErrorCode: AccessDenied)'},
+            {ResourceStatusReason:denial},
+            {ResourceStatusReason:'User: private-employee is not authorized to perform: lambda:PutFunctionConcurrency with an explicit deny in a permissions boundary'}]),0),
+        shell('three','python deploy.py','botocore.exceptions.ClientError: An error occurred (UnauthorizedOperation) when calling the RunInstances operation: You are not authorized to perform this operation.',1),
+        shell('four','node app.mjs','AccessDeniedException: User: private-person is not authorized to perform iam:PassRole on resource arn:aws:iam::111111111111:role/private-role',1),
+        shell('five','curl example.invalid','403 AccessDenied',22),
+      ]),'',{},async event=>{
+        assert.doesNotMatch(JSON.stringify(event),/arn:aws:|private-|111111111111|botocore|describe-stack-events/);
+        await onNativeActivity(event);
+        await onNativeActivity(event);
+      });
+      return {op:'pass',input:{}};
+    }});
+  assert.equal(state,'worked');
+  const {events}=await query({kind:'aws.denied'});
+  assert.equal(events.length,5);
+  assert.ok(events.every(e=>e.employeeId===employee.id && e.status==='denied' && e.turnId===turn && Number.isFinite(Date.parse(e.at))));
+  const logs=events.filter(e=>e.action==='logs:CreateLogGroup');
+  assert.equal(logs.length,2);
+  assert.ok(logs.every(e=>e.reasonCode==='no_identity_policy'));
+  assert.match(logs[0].resourceId,/^aws-[a-f0-9]{16}$/);
+  assert.equal(logs[0].resourceId,logs[1].resourceId);
+  assert.ok(events.some(e=>e.action==='iam:PassRole' && e.resourceId!==logs[0].resourceId));
+  assert.ok(events.some(e=>e.action==='ec2:RunInstances'));
+  const reserved=events.find(e=>e.action==='lambda:PutFunctionConcurrency');
+  assert.equal(reserved.reasonCode,'permissions_boundary');
+  const commandResult=(await query({kind:'native.shell',turnId:turn})).events.find(e=>e.itemId===reserved.itemId);
+  assert.equal(commandResult.status,'succeeded');
+  assert.equal(commandResult.exitCode,0);
+  assert.deepEqual((await query({turnId:turn,kind:'aws.denied',employeeId:'chief',status:'denied'})).events,events);
+  assert.equal((await query({kind:'aws.denied',employeeId:'other'})).events.length,0);
+  assert.doesNotMatch(JSON.stringify((await records.list('company-events')).items),/arn:aws:|private-|111111111111|botocore|describe-stack-events/);
+  const first=await query({kind:'aws.denied',limit:2});
+  const rest=await query({kind:'aws.denied',after:first.next});
+  assert.deepEqual([...first.events,...rest.events],events);
+  await assert.rejects(query({after:first.next}),{status:400});
+});
+
+test('shell denials are a bounded vocabulary, validated again by the broker',async t=>{
+  const {command,query}=fixture(t);
+  const report={kind:'native.shell',itemId:turnId,turnId,status:'failed'};
+  const valid={action:'logs:CreateLogGroup',reasonCode:'access_denied',resourceId:'aws-'+'1'.repeat(16)};
+  for(const denial of [{...valid,action:'logs:PrivateText'},{...valid,reasonCode:'private'},
+    {...valid,resourceId:'arn:aws:logs:private'},{...valid,details:'private'},null]) {
+    await assert.rejects(command('activity.record',{...report,denials:[denial]}),{status:400});
+  }
+  for(const invalid of [{status:'started'},{kind:'native.file'},{denials:[...Array(20).fill(valid)]}])
+    await assert.rejects(command('activity.record',{...report,denials:[valid],...invalid}),{status:400});
+  await command('activity.record',{...report,denials:[valid]});
+  await assert.rejects(command('activity.record',{...report,denials:[{...valid,action:'iam:PassRole'}]}),{status:409});
+  assert.equal((await query({kind:'aws.denied'})).events.length,1);
+});
+
+test('AWS output parsing ignores unrelated forbidden responses and never reflects unfamiliar tokens',()=>{
+  assert.deepEqual(awsDenials('curl https://example.test','HTTP 403 Forbidden\nAccessDenied'),[]);
+  assert.deepEqual(awsDenials('npm test','AccessDeniedException: no permission'),[]);
+  assert.deepEqual(awsDenials('aws s3api get-object','An error occurred (403) when calling the HeadObject operation: Forbidden'),
+    [{action:'s3:HeadObject',reasonCode:'access_denied'}]);
+  assert.deepEqual(awsDenials('aws --region us-east-1 logs create-log-group','AccessDeniedException: No access'),
+    [{action:'logs:CreateLogGroup',reasonCode:'access_denied'}]);
+  assert.deepEqual(awsDenials('aws cloudformation describe-stack-events',
+    'Resource handler returned message: "Access denied for operation AWS::Logs::LogGroup." (HandlerErrorCode: AccessDenied)'),
+    [{action:'logs:UnknownAction',reasonCode:'access_denied'}]);
+  assert.deepEqual(awsDenials('aws cloudformation describe-stack-events',
+    'Resource handler returned message: "Access denied." (HandlerErrorCode: AccessDenied)'),
+    [{action:'aws:UnknownAction',reasonCode:'access_denied'}]);
+  assert.deepEqual(awsDenials('node deploy','An error occurred (AccessDenied) when calling the PassRole operation: denied'),
+    [{action:'iam:PassRole',reasonCode:'access_denied'}]);
+  assert.deepEqual(awsDenials('aws iam read-private-key','User is not authorized to perform: iam:PrivateToken on resource: private-key'),
+    [{action:'iam:UnknownAction',reasonCode:'access_denied'}]);
+  const many=Array.from({length:100},(_,i)=>'User is not authorized to perform: logs:CreateLogGroup on resource: arn:aws:logs:us-east-1:111111111111:log-group:private-'+i).join('\n');
+  const reports=awsDenials('aws cloudformation describe-stack-events',many);
+  assert.equal(reports.length,16);
+  assert.doesNotMatch(JSON.stringify(reports),/arn:aws|private|111111111111/);
+});
+
+test('only active, network-enabled employees can request roles and provider denials link to their turn',async t=>{
+  const calls=[];
+  const roleArn='arn:aws:iam::111111111111:role/private-role';
+  const denial=iamDenial(new (class ListAttachedRolePoliciesCommand {})(),roleArn);
+  const {query,execute,command,employee}=fixture(t,{projectRoles:async input=>{
+    calls.push(input);
+    if (input.operation==='delete')
+      throw Object.assign(new Error('Synthetic IAM rejection'),{status:403,awsDenial:denial});
+    return {roleArn,state:'ready'};
+  }});
+  const params={operation:'ensure',name:'test',service:'lambda',commit:'a'.repeat(40),
+    author:'private-author',branch:'private-branch',requestId:'private-id'};
+  const request=input=>command('application.role',input);
+  await assert.rejects(execute('owner','application.role',params),{status:403});
+  for (const extra of [{agentId:'ceo'},{policy:'different'},{requestId:''}])
+    await assert.rejects(request({...params,...extra}),{status:400});
+  employee.desiredState='paused';
+  await assert.rejects(request(params),{status:403});
+  employee.desiredState='active';
+  await execute('owner','settings.update',{requestId:'offline',settings:{networkAccess:false}});
+  await assert.rejects(request(params),{status:403});
+  assert.equal(calls.length,0);
+  assert.deepEqual((await query({kind:'aws.denied'})).events,[]);
+  await execute('owner','settings.update',{requestId:'online',settings:{networkAccess:true}});
+  assert.deepEqual(await request(params),{roleArn,state:'ready'});
+  assert.deepEqual(calls,[{...params,agentId:'chief'}]);
+  const remove={operation:'delete',name:'test',service:'lambda',roleId:'private-role-id',requestId:'private-delete'};
+  for (let n=0;n<2;n++) await assert.rejects(withEmployeeTurn(employee.id,turnId,()=>request(remove)),{status:403});
+  const {events}=await query({kind:'aws.denied'});
+  assert.equal(events.length,1);
+  assert.equal(events[0].action,'iam:ListAttachedRolePolicies');
+  assert.equal(events[0].actor,employee.id);
+  assert.equal(events[0].turnId,turnId);
+  assert.equal(events[0].resourceId,denial.resourceId);
+  assert.doesNotMatch(JSON.stringify(events),/arn:aws|111111111111|private|Synthetic/);
+  await assert.rejects(fixture(t).command('application.role',params),{status:503});
 });

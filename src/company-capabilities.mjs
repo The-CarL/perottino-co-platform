@@ -7,6 +7,7 @@ export const capabilityFields = {
   'directory.team':{employeeId:'?string',after:'?string'},
   'agenda.history':{after:'?string'}, 'agenda.entry':{revision:'integer'}, 'journal.inspect':{turnId:'string'},
   'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
+  'application.role':{operation:'string',name:'string',service:'string',commit:'?string',branch:'?string',author:'?string',roleId:'?string'},
   'cost.report':{start:'?string',end:'?string'},
   'task.resume':{taskId:'string',clarification:'?string'},
   'communications.list':{channel:'?string',employeeId:'?string',query:'?string',threadId:'?string',after:'?string'},
@@ -52,7 +53,7 @@ export function capabilitiesFor(ctx) {
   if (isExternalMail(ctx)) return [];
   if (ctx.kind === 'blocker') return ['files.list','files.read','task.resume'];
   const ops = [...read,...write,'messages.receipts','project.create','project.handoff','project.review','project.merge.confirm'];
-  if (ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess === true) ops.push('files.fromWorkspace','files.toWorkspace');
+  if (ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess === true) ops.push('files.fromWorkspace','files.toWorkspace','application.role');
   if (ctx.canReadAwsCosts === true) ops.push('cost.report');
   if (isChiefExecutive(ctx.agent)) ops.push('promotion.approve','grant.revoke');
   // Historical work records can still be resumed by their original callers.

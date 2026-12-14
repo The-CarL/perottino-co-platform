@@ -10,6 +10,23 @@ const scope = '11111111-1111-4111-8111-111111111111-example';
 const opaque = 'a'.repeat(64);
 const secret = 'private email, receipt capability, full model output';
 
+test('AWS denial telemetry exports only known actions, opaque targets and safe reason codes', async () => {
+  const logs=[];
+  const t=createTelemetry({ mode:'aws', service:'resident', scope, exporter:new InMemorySpanExporter(),
+    write:raw=>logs.push(JSON.parse(raw)) });
+  t.operationFailure('aws.denied',{agent_id:'e-'+'a'.repeat(24),work_id:opaque,awsAction:'logs:CreateLogGroup',
+    awsResource:'aws-abcdef1234567890',reason:'no_identity_policy',status:'denied',output:secret});
+  t.operationFailure('aws.denied',{awsAction:'logs:PrivateText',awsResource:'arn:aws:logs:private',reason:secret});
+  assert.equal(logs[0].Failures,1);
+  assert.equal(logs[0].agent_id,'e-'+'a'.repeat(24));
+  assert.equal(logs[0].work_id,opaque);
+  assert.equal(logs[0].awsResource,'aws-abcdef1234567890');
+  assert.equal(logs[0].awsAction,'logs:CreateLogGroup');
+  assert.equal(logs[0].reason,'no_identity_policy');
+  assert.doesNotMatch(JSON.stringify(logs),/private|PrivateText|arn:aws/);
+  await t.shutdown();
+});
+
 test('traceparent crosses an internal handoff, child spans nest, and retries can use new linked traces', async () => {
   const exporter = new InMemorySpanExporter(), logs = [];
   const t = createTelemetry({ mode: 'test', exporter, write: raw => logs.push(JSON.parse(raw)) });

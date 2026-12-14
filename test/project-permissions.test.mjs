@@ -42,7 +42,7 @@ test('CloudFormation uses caller credentials, and only project resources or the 
     assert.equal(s.Resource, stack);
     assert.equal(s.Condition.Null['cloudformation:RoleArn'], 'true');
   }
-  const pass = occurrences(worker, 'iam:PassRole');
+  const pass = occurrences(inline, 'iam:PassRole');
   assert.deepEqual(pass.map(s => [s.Resource, s.Condition]), [[role, { StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' } }]]);
   assert.ok(worker.every(s => [s.Action].flat().every(a => !/^sts:|^iam:(?!PassRole$)/.test(a))));
   for (const a of ['cloudformation:ListStacks','lambda:ListFunctions','s3:ListAllMyBuckets']) {
@@ -89,7 +89,7 @@ test('project code can use its data and logs without receiving the worker deploy
   for (const a of ['dynamodb:GetItem','dynamodb:PutItem','s3:GetObject','s3:PutObject','logs:PutLogEvents']) {
     assert.equal(occurrences(access.runtimeStatements, a).length, 1);
   }
-  for (const s of access.runtimeStatements) for (const a of [s.Action].flat()) assert.match(a, /^(dynamodb|s3|logs|sqs|sns):/);
+  for (const s of access.runtimeStatements) for (const a of [s.Action].flat()) assert.match(a, /^(dynamodb|s3|logs|sqs|sns|events|xray):/);
   for (const a of ['s3:DeleteBucket','dynamodb:DeleteTable','cloudformation:CreateStack','iam:PassRole']) {
     assert.equal(occurrences(access.runtimeStatements, a).length, 0);
   }
@@ -125,8 +125,14 @@ test('employee policies are immutable, regional and fit both IAM quotas', () => 
       assert.ok(p.document.Statement.length);
       for (const s of p.document.Statement.filter(s=>s.Effect==='Allow')) {
         for (const action of [s.Action].flat()) {
-          assert.doesNotMatch(action,/[*?]|^(?:iam|route53|organizations|sts|secretsmanager):/);
-          if ([s.Resource].flat().includes('*')) assert.match(action,/^(?:logs:DescribeLogGroups|ec2:Describe\w+|ecr:GetAuthorizationToken)$/);
+          assert.doesNotMatch(action,/[*?]|^(?:route53|organizations|sts):/);
+          if(action.startsWith('iam:')) {
+            assert.equal(action,'iam:PassRole');
+            assert.ok(s.Resource.startsWith('arn:aws:iam::'+config.account+':role/factory/'+config.scope+'/work/'));
+            assert.ok(['lambda','codebuild','ecs-tasks'].some(k=>k+'.amazonaws.com'===s.Condition.StringEquals['iam:PassedToService']));
+          }
+          if(action.startsWith('secretsmanager:'))assert.ok([s.Resource].flat().filter(a=>a.includes(':secretsmanager:')).every(a=>a.endsWith(':secret:/factory/'+config.scope+'/projects/*')));
+          if ([s.Resource].flat().includes('*')) assert.match(action,/^(?:logs:DescribeLogGroups|ec2:Describe\w+|ecr:GetAuthorizationToken|cognito-idp:CreateUserPool|elasticfilesystem:CreateFileSystem)$/);
         }
       }
     }
@@ -137,7 +143,8 @@ test('employee policies are immutable, regional and fit both IAM quotas', () => 
 test('app log lifecycle, tagging and reserved capacity are independent of platform logs and Lambda', () => {
   const group = arnFor('logs','log-group:/aws/lambda/'+access.prefix+'*');
   for (const action of ['CreateLogGroup','DeleteLogGroup','ListTagsForResource','TagResource','FilterLogEvents','PutRetentionPolicy','DeleteRetentionPolicy']) {
-    assert.deepEqual(occurrences(worker,'logs:'+action).map(s=>s.Resource),[group]);
+    assert.deepEqual(occurrences(worker,'logs:'+action).flatMap(s=>s.Resource),[group,
+      ...['/aws/codebuild/','/ecs/'].map(path=>arnFor('logs','log-group:'+path+access.prefix+'*'))]);
   }
   for(const action of ['PutFunctionConcurrency','DeleteFunctionConcurrency','GetFunctionConcurrency']) {
     const [s]=occurrences(worker,'lambda:'+action);
@@ -152,7 +159,7 @@ test('app log lifecycle, tagging and reserved capacity are independent of platfo
 });
 
 test('DNS, the platform, prior app namespace and unrelated infrastructure are outside employee grants', () => {
-  const match=(arn,pattern)=>new RegExp('^'+pattern.replaceAll('*','.*')+'$').test(arn);
+  const match=(arn,pattern)=>new RegExp('^'+pattern.replaceAll('*','.*').replaceAll('?','.')+'$').test(arn);
   for (const policy of [worker,access.runtimeStatements]) {
     for(const s of policy.filter(s=>s.Effect==='Allow')) {
       for(const resource of [s.Resource].flat()) {

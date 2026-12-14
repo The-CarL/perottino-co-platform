@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { resourceTags } from '../infra/foundation.mjs';
-import { projectManagedPolicies } from '../infra/project-permissions.mjs';
+import { projectManagedPolicies, applicationRolePolicy } from '../infra/project-permissions.mjs';
 
 function check(value, message) {
   if (!value) throw new Error(message);
@@ -38,6 +38,9 @@ export async function stageProjectPolicies(target, worker, identity, request) {
     isDeepStrictEqual(worker.Properties.ManagedPolicyArns, policies.map(p => p.arn)) &&
     policies.every(p => p.path === path && p.arn === 'arn:aws:iam::' + account + ':policy' + path + p.name),
     'Employee policy references differ from the selected release.');
+  const app = applicationRolePolicy(target);
+  check(target.applicationRolePolicyArn === app.arn, 'Unexpected application runtime policy.');
+  policies.push(app);
   const tags = releaseTags(worker.Properties.Tags, target);
   const ownership = ['factory:s', 'factory:managed-by', 'factory:project-id', 'factory:environment',
     'factory:source-repo', 'factory:provenance-version', 'perottino:assessment', 'perottino:purpose'];

@@ -1,5 +1,8 @@
 import { App, CfnOutput, CfnResource, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
-import { projectDeploymentAccess, projectManagedPolicies } from './project-permissions.mjs';
+import { projectDatabasePrefix } from './project-data.mjs';
+import { projectRoleStatements } from './project-roles.mjs';
+import { projectDnsAccess } from './project-dns.mjs';
+import { projectDeploymentAccess, projectManagedPolicies, applicationRolePolicy } from './project-permissions.mjs';
 import { bucketName, infrastructureNames } from './naming.mjs';
 import { resourceTags } from './foundation.mjs';
 import { isValidEmployeeLimit, maxCompanyEmployees } from '../src/headcount.mjs';
@@ -177,9 +180,15 @@ export function synthHosted(config, provenance, outdir) {
   } });
   // X-Ray's ingestion API authorizes only Resource '*'. No app role needs trace read or administration.
   const traceWrite = allow('xray:PutTraceSegments', '*');
-  const projects = projectDeploymentAccess({
-    account, region, scope, resourceNamePrefix: config.resourceNamePrefix, factoryScopedNames: config.factoryScopedNames,
-  });
+  const projectOptions = {account, region, scope, resourceNamePrefix: config.resourceNamePrefix,
+    factoryScopedNames: config.factoryScopedNames, projectDns: config.projectDns};
+  const projects = projectDeploymentAccess(projectOptions);
+  const dns = projectDnsAccess({...projectOptions, ...projects});
+  if (dns.domain) requireField(config.factoryScopedNames && config.mailDomain && dns.domain === 'apps.'+config.mailDomain,
+    'dedicated projectDns under the company domain in a factory installation');
+  const appPolicy = applicationRolePolicy(projectOptions);
+  const appRoles = projectRoleStatements({...projectOptions, ...projects,
+    policyArn:appPolicy.arn,boundaryArn:config.permissionsBoundaryArn});
   // Creation date, commit and run attribution belong to the employee's deployment, not this platform release.
   const workloadTags = {
     ...Object.fromEntries(['managed-by', 'project-id', 'project-name', 'environment', 'owner', 'provenance-version']
@@ -192,8 +201,7 @@ export function synthHosted(config, provenance, outdir) {
     allow(['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'], resources),
     { ...allow('bedrock:InvokeModel', 'arn:aws:bedrock:' + region + ':' + account + ':project/default'),
       Condition: { ArnEquals: { 'bedrock:ModelArn': profile } } }], ecsArn + '*');
-  workerRole.addPropertyOverride('ManagedPolicyArns', projectManagedPolicies({account, region, scope,
-    resourceNamePrefix:config.resourceNamePrefix, factoryScopedNames:config.factoryScopedNames}).map(p => p.arn));
+  workerRole.addPropertyOverride('ManagedPolicyArns', projectManagedPolicies(projectOptions).map(p => p.arn));
   const [cpu, memory] = workerSizes[config.workerSize ?? 'small'];
   const workerTask = retain(resource('WorkerTask', 'ECS::TaskDefinition', { Family: existing ? legacyPrefix + 'worker' : names.name(components.WorkerTask), NetworkMode: 'awsvpc',
     RequiresCompatibilities: ['FARGATE'], Cpu: cpu, Memory: memory, RuntimePlatform: { OperatingSystemFamily: 'LINUX', CpuArchitecture: 'X86_64' },
@@ -205,7 +213,9 @@ export function synthHosted(config, provenance, outdir) {
         PEROTTINO_FACTORY_MANAGER_ARN: functionArn('ManagerFn'), PEROTTINO_BEDROCK_MODEL: config.bedrockModel,
         PEROTTINO_WORKSPACE: '/work', PEROTTINO_PROJECTS_REPOSITORY: projectsRepo,
         PEROTTINO_PROJECT_AWS_PREFIX: projects.prefix, PEROTTINO_PROJECT_AWS_SCOPE: scope,
-        PEROTTINO_PROJECT_BUCKET_PREFIX: projects.bucketPrefix,
+        ...dns.env, PEROTTINO_PROJECT_BUCKET_PREFIX: projects.bucketPrefix,
+        PEROTTINO_PROJECT_RDS_PREFIX: projectDatabasePrefix(scope),
+        PEROTTINO_PROJECT_SECRET_PREFIX: '/factory/'+scope+'/projects/',
         PEROTTINO_PROJECT_RUNTIME_ROLE_ARN: arn(projectRuntime), PEROTTINO_PROJECT_AWS_TAGS: JSON.stringify(workloadTags),
         PEROTTINO_BEDROCK_MODELS:models.map(m=>m.id).join(','),PEROTTINO_BROWSER_VIA_BROKER:'1' }).map(([Name, Value]) => ({ Name, Value })),
       LogConfiguration: { LogDriver: 'awslogs', Options: { 'awslogs-region': region, 'awslogs-group': logs.ref, 'awslogs-stream-prefix': 'employee' } },
@@ -248,7 +258,7 @@ export function synthHosted(config, provenance, outdir) {
     'arn:aws:ce:us-east-1:'+account+':/GetCostAndUsage',
   ]);
   const costTagStatus=allow('ce:ListCostAllocationTags','*');
-  const factoryRole = role('FactoryRole', lambda, [costRead,costTagStatus,logWrite, traceWrite, allow('lambda:InvokeFunction',arn(gitWorker)),
+  const factoryRole = role('FactoryRole', lambda, [...appRoles,costRead,costTagStatus,logWrite, traceWrite, allow('lambda:InvokeFunction',arn(gitWorker)),
     {...allow(['secretsmanager:CreateSecret','secretsmanager:TagResource'],paymentSecrets),Condition:paymentSetupTags},
     allow('secretsmanager:DescribeSecret',paymentSecrets),
     allow('s3:ListBucket',arn(files)),allow(['s3:GetObject','s3:PutObject'],[arn(files)+'/objects/*',arn(files)+'/company/*']),allow(browserActions,browser),
@@ -276,7 +286,10 @@ export function synthHosted(config, provenance, outdir) {
     PEROTTINO_EMPLOYEE_TASK_LABEL: names.label('employee'), PEROTTINO_EMPLOYEE_LIMIT: employeeLimit };
   const factory = fn('FactoryFn', 'src/factory.handler', factoryRole, factoryConfig, 240);
   const owner = fn('OwnerFn', 'src/factory.owner', factoryRole, factoryConfig, 60);
-  const manager = fn('ManagerFn', 'src/factory.manager', factoryRole, factoryConfig, 60);
+  const manager = fn('ManagerFn', 'src/factory.manager', factoryRole, {
+    ...factoryConfig, PEROTTINO_PROJECT_AWS_PREFIX:projects.prefix, PEROTTINO_PROJECT_AWS_TAGS:JSON.stringify(workloadTags),
+    PEROTTINO_PROJECT_ROLE_POLICY_ARN:appPolicy.arn, PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:config.permissionsBoundaryArn,
+  }, 60);
   const retry = { MaximumEventAgeInSeconds: 600, MaximumRetryAttempts: 3 };
   const stopped = resource('StoppedWork', 'Events::Rule', { Name: names.label(components.StoppedWork), Description: 'Reconcile an employee when its Fargate task stops.', State: 'ENABLED',
     EventPattern: { source: ['aws.ecs'], 'detail-type': ['ECS Task State Change'], detail: {

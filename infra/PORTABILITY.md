@@ -12,6 +12,12 @@ Bedrock Runtime authorizes each Responses API request against both the inference
 
 For a Marketplace-backed model, have a subscription-authorized account operator activate the model in the destination account. When a live model-access test is requested after activation, use a fresh conversation for the native worker reply. AWS can allow initial requests while its background subscription is pending, so one successful response can precede a later access denial. Keep Marketplace subscription permissions with the operator. [Bedrock model access](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html)
 
+### Optional application DNS
+
+Omit `projectDns` by default. To enable it, first [install and verify the child zone](project-dns/README.md) in the target account. Use the resulting receipt’s `projectDns` object with exactly `domain` and `zoneId` in the private hosted configuration. The domain must equal `apps.` followed by the configured `mailDomain`. Confirm that the target boundary permits passing the dedicated role to CloudFormation. Retain the operator installation and its receipts across platform upgrades and employee resets. Never reuse another account’s zone ID.
+
+Before handing the installation to employees, use the [operator deployment check](DELIVERY.md#operator-deployment-check) and repeat it with `scripts/prove-dns.mjs`, a fresh run identifier and no concurrency flag. The latter creates, resolves and removes a disposable TXT record with the worker identity. Verify that only the expected records remain. Application TLS and an HTTPS endpoint must be configured separately.
+
 ### Optional project-owned network
 
 If the target has no suitable shared network, create a separate stack from the [pilot network template](pilot-network.yaml). Set `AvailabilityZoneA` and `AvailabilityZoneB` to distinct standard AZ names in the target account and region. Use an unused, aligned RFC 1918 `VpcCidr` of size /22. The default `10.230.0.0/22` produces `10.230.0.0/23` and `10.230.2.0/23`, each with 507 assignable addresses. The stack creates one internet gateway and a shared public route. The employee factory explicitly requests a public IPv4 address when it starts each task. This network requires no NAT gateway, load balancer or public DNS changes.

@@ -87,7 +87,7 @@ export function template(config, release) {
   return doc;
 }
 
-function client(config, env) {
+export function client(config, env) {
   // Child processes receive the ECS provider only. Keep the projects PAT, profiles and endpoint overrides out.
   const cliEnv = { PATH: env.PATH, AWS_REGION: config.region, AWS_PAGER: '', AWS_MAX_ATTEMPTS: '2',
     AWS_RETRY_MODE:'standard', AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI };

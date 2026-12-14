@@ -1,3 +1,9 @@
+import { projectPassRoleStatements, projectBoundaryStatements } from './project-roles.mjs';
+import { projectDataStatements } from './project-data.mjs';
+import { projectComputeStatements } from './project-compute.mjs';
+import { projectDnsAccess } from './project-dns.mjs';
+import { projectEdgeStatements } from './project-edge.mjs';
+import { projectEventStatements, projectEventRuntimeStatements } from './project-events.mjs';
 import { createHash } from 'node:crypto';
 import { Token } from 'aws-cdk-lib';
 import { infrastructureNames } from './naming.mjs';
@@ -56,6 +62,7 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow('sns:Publish', topic, owned),
   ];
   const runtimeStatements = [
+    ...projectEventRuntimeStatements({account,region,scope,tags,prefix}),
     // The Lambda service can still create an implicit default group. Explicit
     // stack-managed groups have ownership tags and retention from creation.
     allow('logs:CreateLogGroup', logs),
@@ -156,17 +163,43 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
 
 // IAM caps the aggregate inline role policy at 10,240 characters. Content hashes
 // keep releases reversible without mutating a policy already used by another task.
+function managedPolicy(options, purpose, Statement) {
+  const {scope, account} = options;
+  const document = { Version: '2012-10-17', Statement };
+  const bytes = JSON.stringify(document);
+  if (!Statement.length || bytes.length > 6144) throw new Error('Invalid IAM policy size for ' + purpose + ': ' + bytes.length);
+  const name = infrastructureNames(scope, options).label(purpose + '-' + digest(bytes));
+  const path = '/factory/' + scope + '/';
+  return { name, path, arn: 'arn:aws:iam::' + account + ':policy' + path + name, document };
+}
+
+// The role policy is staged and verified with the worker policies, but is never
+// attached to the worker. The authenticated manager attaches it only to app roles.
+export function applicationRolePolicy(options) {
+  const context = {...options, ...projectDeploymentAccess(options)};
+  return managedPolicy(options, 'application-runtime', projectBoundaryStatements(context));
+}
+
 export function projectManagedPolicies(options) {
-  const { scope, account, region, resourceNamePrefix, factoryScopedNames } = options;
-  const { storage, services, publicApi, tags } = projectDeploymentAccess(options);
-  const names = infrastructureNames(scope, { resourceNamePrefix, factoryScopedNames });
-  const network = projectNetworkStatements({ account, region, tags });
-  return Object.entries({ storage, services, api: publicApi, network }).map(([purpose, Statement]) => {
-    const document = { Version: '2012-10-17', Statement };
-    const bytes = JSON.stringify(document);
-    if (!Statement.length || bytes.length > 6144) throw new Error('Invalid IAM policy size for ' + purpose + ': ' + bytes.length);
-    const name = names.label('employee-' + purpose + '-' + digest(bytes));
-    const path = '/factory/' + scope + '/';
-    return { name, path, arn: 'arn:aws:iam::' + account + ':policy' + path + name, document };
-  });
+  const { storage, services, publicApi, tags, prefix } = projectDeploymentAccess(options);
+  const context = {...options, tags, prefix};
+  const network = projectNetworkStatements(context);
+  const dns = projectDnsAccess(context);
+  const extra = [
+    ...projectComputeStatements(context), ...projectDataStatements(context),
+    ...projectEventStatements(context), ...projectPassRoleStatements(context),
+    ...projectEdgeStatements({...context,domain:dns.domain}), ...dns.statements,
+  ];
+  // Keep the existing documents stable. Fit whole statements into immutable
+  // documents by size. Neither conditions nor actions are split or combined.
+  const bins = [];
+  for (const statement of extra.sort((a,b)=>JSON.stringify(b).length-JSON.stringify(a).length)) {
+    const target = bins.find(items=>JSON.stringify({Version:'2012-10-17',Statement:[...items,statement]}).length<=6144);
+    if (target) target.push(statement);
+    else bins.push([statement]);
+  }
+  const groups = {storage, services, api:publicApi, network};
+  bins.forEach((items,i)=>{groups['workloads-'+(i+1)] = items;});
+  if (Object.keys(groups).length>10) throw new Error('Too many employee managed policies');
+  return Object.entries(groups).map(([purpose,statements])=>managedPolicy(options,'employee-'+purpose,statements));
 }

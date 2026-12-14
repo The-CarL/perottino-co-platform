@@ -59,4 +59,3 @@ Use `AWS::Route53::RecordSet` with the exact `HostedZoneId` in a dedicated stack
 ## Interruptions and recovery
 
 Rerun with the original inventory. Once a stack intent exists, activation only reconciles that stack's identity, installation nonce, tags and state. A timed-out parent request that lacks a change receipt requires an operator to reconcile the original AWS event. Keep unknown outcomes on hold. Do not retry under a new inventory, adopt existing DNS records or turn a conflict into an update. A partial installation can accrue charges. Retire only after an approved inventory of the exact owned resources. Remove or redirect the parent delegation and confirm propagation before retiring an authoritative child zone.
-
