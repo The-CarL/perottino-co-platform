@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 mod=runpy.run_path("scripts/reset-assessment.py")
 Assessment,digest,target,key=(mod[k] for k in ("Assessment","digest","target","key"))
+scope_digest=mod["scope_digest"]
 
 def refusal(work):
     try: work()
@@ -36,6 +37,10 @@ class Fake(Assessment):
         self.marker=None
         self.fail_delete=False
         self.suspended=True
+        self.project_scope="synthetic-dev"
+        self.mail_stack="synthetic-mail"
+        self.environment="dev"
+        self.queued=0
 
     def enable_raw_mail(self,bucket):
         self.raw_bucket=bucket
@@ -51,10 +56,21 @@ class Fake(Assessment):
     def drained(self):
         if not self.suspended:raise RuntimeError("active")
     def inventory(self):return copy.deepcopy(self.items)
-    def queue_size(self):return {"count":0}
+    def queue_size(self):return {"count":self.queued}
+    def recheck_binding(self):self.check_assessment()
     def concurrency(self,n):return self.limits[n]
     def aws(self,*a):
         service,op=a[:2]
+        if service=="cloudformation":
+            assert a[:3]==("cloudformation","describe-stacks","--stack-name") and a[3] in (self.stack,self.mail_stack)
+            return {"Stacks":[{"StackId":a[3],"StackStatus":"UPDATE_COMPLETE","Tags":[{"Key":"factory:s","Value":"synthetic-dev"},
+                                       {"Key":"perottino:assessment","Value":"synthetic-dev"},
+                                       {"Key":"factory:environment","Value":self.environment}]}]}
+        if service=="sqs":
+            assert a==("sqs","purge-queue","--queue-url",self.queue)
+            self.mutations.append((op,self.queue))
+            self.queued=0
+            return {}
         if service=="ses":
             assert a[2:4]==("--rule-set-name","receiving")
             if op=="describe-receipt-rule":
@@ -227,6 +243,73 @@ def raw_mail():
         refusal(lambda:op.prepare(plan,digest(plan),pathlib.Path(private)/"drifted.json"))
         assert not op.mutations
 
+def scope():
+    with patch("time.sleep") as sleep, tempfile.TemporaryDirectory() as private:
+        path=pathlib.Path(private)/"sealed.json"
+        op=Fake();op.queue="synthetic-queue";op.enable_raw_mail("raw")
+        before=op.plan();approval=scope_digest(before)
+        # A mail version and queue item can arrive before the last writer drains.
+        original_freeze=op.freeze
+        def finish_mail(plan):
+            original_freeze(plan)
+            op.items["rawMailVersions"].append(["incoming/msg","later","Versions"])
+            op.items["tableRows"].append(["V2#mail-messages","last","digest-3"])
+            op.queued=1
+        op.freeze=finish_mail
+        result=op.reset_scope(before,approval,path)
+        sealed=json.loads(path.read_text())
+        assert result["verified"] and result["planDigest"]==digest(sealed)!=digest(before)
+        assert scope_digest(sealed)==approval and op.state["scopeDigest"]=={"S":approval}
+        assert len(sealed["inventory"]["rawMailVersions"])==2 and len(sealed["inventory"]["tableRows"])==3
+        assert sealed["mailDlq"]=={"count":1} and ("purge-queue",op.queue) in op.mutations
+        assert not any(op.items.values()) and not op.queued and op.limits==before["concurrency"]
+        assert path.stat().st_mode & 0o077==0 and op.receipt_config==before["receiptRule"]
+        assert op.rule["State"]=="ENABLED" and [args.args[0] for args in sleep.call_args_list]==[65,5,65]
+        # The same confirmation cannot authorize erasing new records after completion.
+        op.items["versions"].append(["a","2","Versions"])
+        refusal(lambda:op.reset_scope(before,approval,path.with_name("again.json")))
+        assert op.items["versions"]
+
+        op=Fake();op.enable_raw_mail("raw")
+        before=op.plan();approval=scope_digest(before)
+        retry=path.with_name("retry.json")
+        refusal(lambda:op.reset_scope(before,digest(before),retry))
+        refusal(lambda:op.reset_scope(before,approval,path))
+        for attr,value in [("suspended",False),("environment","production"),("project_scope","other"),
+                           ("version",{"N":"5"}),("limits",{"web":None,"sender":3})]:
+            saved=getattr(op,attr);setattr(op,attr,value)
+            refusal(lambda:op.reset_scope(before,approval,retry))
+            setattr(op,attr,saved)
+        for field in ("binding","receiptRule","outboxClock","concurrency"):
+            altered=copy.deepcopy(before);altered[field]["changed"]=True
+            refusal(lambda:op.reset_scope(altered,approval,retry))
+        op.rule["State"]="DISABLED"
+        refusal(lambda:op.reset_scope(before,approval,retry))
+        op.rule["State"]="ENABLED"
+        assert not op.mutations and not retry.exists()
+
+        # A failed pre-deletion recheck restores traffic. A post-marker failure
+        # leaves all writers off and can only resume against the exact seal.
+        with patch.object(op,"recheck_binding",side_effect=RuntimeError("changed scope")):
+            refusal(lambda:op.reset_scope(before,approval,retry))
+        assert not op.state and op.receipt_config["Enabled"] and op.rule["State"]=="ENABLED"
+        assert op.limits==before["concurrency"] and not retry.exists()
+        op.items["rawMailVersions"].append(["incoming/msg","new","Versions"])
+        op.fail_delete=True
+        refusal(lambda:op.reset_scope(before,approval,retry))
+        actual=json.loads(retry.read_text())
+        assert op.state["planDigest"]=={"S":digest(actual)} and not op.receipt_config["Enabled"]
+        assert op.rule["State"]=="DISABLED" and op.limits=={"web":0,"sender":0}
+        op.fail_delete=False
+        refusal(lambda:op.reset_scope(before,approval,path.with_name("new.json")))
+        refusal(lambda:op.apply(actual,approval))
+        refusal(lambda:op.apply(before,digest(before)))
+        op.items["rawMailVersions"].append(["incoming/msg","unsealed","Versions"])
+        refusal(lambda:op.apply(actual,digest(actual)))
+        op.items["rawMailVersions"].pop()
+        assert op.apply(actual,digest(actual))["verified"]
+        assert op.receipt_config["Enabled"] and op.rule["State"]=="ENABLED"
+
 def integration():
     ddb,s3=os.environ["PEROTTINO_DDB_TEST_ENDPOINT"],os.environ["S3_TEST_ENDPOINT"]
     import urllib.parse
@@ -239,7 +322,7 @@ def integration():
             super().__init__();self.table="Reset"+uuid.uuid4().hex
             self.bucket="qa-reset-"+uuid.uuid4().hex;self.account="123456789012"
         def aws(self,*args):
-            if args[0] in ("lambda","events","ses"):return super().aws(*args)
+            if args[0] in ("lambda","events","ses","cloudformation"):return super().aws(*args)
             port={"dynamodb":ddb,"s3api":s3}[args[0]]
             out=subprocess.run([aws,"--output","json","--no-cli-pager","--endpoint-url",port,*args],capture_output=True,text=True,env=env,timeout=30)
             if out.returncode:raise RuntimeError(out.stderr)
@@ -271,10 +354,15 @@ def integration():
         assert len(before["inventory"]["rawMailVersions"])==2
         assert len(before["inventory"]["versions"])==3 and len(before["inventory"]["uploads"])==1
         assert len(before["inventory"]["tableRows"])==2
-        with patch("time.sleep"):assert op.apply(before,digest(before))["verified"]
+        op.aws("s3api","put-object","--bucket",op.raw_bucket,"--key","incoming/receipt")
+        with patch("time.sleep"), tempfile.TemporaryDirectory() as private:
+            path=pathlib.Path(private)/"sealed.json"
+            assert op.reset_scope(before,scope_digest(before),path)["verified"]
+            sealed=json.loads(path.read_text())
+            assert len(sealed["inventory"]["rawMailVersions"])==3
         assert not any(op.inventory().values())
         assert op.item("V2#settings","company","pk") and op.item("COMPANY#GATE","STATE","pk")
-        assert op.item("FACTORY#CONTROL","WORKFORCE_RETIRED","planDigest")["planDigest"]["S"]==digest(before)
+        assert op.item("FACTORY#CONTROL","WORKFORCE_RETIRED","planDigest")["planDigest"]["S"]==digest(sealed)
     finally:
         op.aws("dynamodb","delete-table","--table-name",op.table)
         for bucket in [op.bucket,op.raw_bucket]:
@@ -283,4 +371,4 @@ def integration():
             op.aws("s3api","delete-bucket","--bucket",bucket)
 
 if __name__=="__main__":
-    {"guards":guards,"clocks":clocks,"raw_mail":raw_mail,"integration":integration}[sys.argv[1]]()
+    {"guards":guards,"clocks":clocks,"raw_mail":raw_mail,"scope":scope,"integration":integration}[sys.argv[1]]()

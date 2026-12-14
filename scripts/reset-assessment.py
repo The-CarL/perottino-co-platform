@@ -25,6 +25,13 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def scope_digest(plan):
+    """Pin the operation and stores. The final rows and version IDs are sealed after drain."""
+    controls={name:value for name,value in plan.items() if name not in ("inventory","mailDlq")}
+    return digest({"operation":"clear-assessment-data-v1","controls":controls,
+                   "stores":sorted(plan["inventory"]),"queueCounters":sorted(plan["mailDlq"])})
+
+
 def target(pk, sk):
     if pk == CONTROL:
         if sk in {"COMPANY", MARKER, RESET} or sk.startswith(("CF#", "OWNER#", "LOST#")):
@@ -58,12 +65,14 @@ def private_file(path, data):
 class Assessment(Retirement):
     def __init__(self, args):
         super().__init__(args)
+        self.args=args
         self.account = args.account
         mail = self.aws("cloudformation", "describe-stacks", "--stack-name", args.mail_stack)["Stacks"][0]
         self.mail_stack = mail["StackId"]
         require(self.mail_stack != self.stack and self.mail_stack.split(":")[3:5] == [self.region, self.account],
                 "Unexpected mail stack.")
         params = {p["ParameterKey"]:p.get("ParameterValue") for p in mail.get("Parameters", [])}
+        self.project_scope=params.get("ProjectScope")
         require(params.get("StateTableName") == self.table and mail["StackStatus"] in
                 ("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"), "Mail stack is not bound to this company's state table.")
         def resources(stack):
@@ -187,15 +196,17 @@ class Assessment(Retirement):
             time.sleep(2)
         raise RuntimeError("Mail receipt rule state change was not confirmed.")
 
-    def plan(self):
+    def controls(self):
         company=self.item(CONTROL,"COMPANY","stackId,suspended,#v",{"#v":"version"})
         require(company.get("stackId",{}).get("S")==self.stack,"Company ownership mismatch.")
         return {"schema":2, "binding":self.binding,"companyVersion":company["version"],
                 "suspended":company.get("suspended",{}).get("BOOL",False),
                 "outboxClock":{**self.clock,"state":self.clock_state()},
                 **({"receiptRule":self.receipt_rule()} if self.receipt else {}),
-                "concurrency":{name:self.concurrency(name) for name in self.functions},
-                "inventory":self.inventory(),"mailDlq":self.queue_size()}
+                "concurrency":{name:self.concurrency(name) for name in self.functions}}
+
+    def plan(self):
+        return {**self.controls(),"inventory":self.inventory(),"mailDlq":self.queue_size()}
 
     def validate_plan(self, plan, approval):
         require(plan.get("schema") in (1,2) and plan.get("binding")==self.binding and digest(plan)==approval,
@@ -212,6 +223,54 @@ class Assessment(Retirement):
         require(plan["suspended"],"This was an online estimate. Pause the company and save a fresh plan.")
         self.drained()
         require(plan["companyVersion"]==self.version,"Company version changed since planning.")
+
+    def check_assessment(self):
+        environments=set()
+        for arn in (self.stack,self.mail_stack):
+            stack=self.aws("cloudformation","describe-stacks","--stack-name",arn)["Stacks"][0]
+            tags={tag["Key"]:tag["Value"] for tag in stack.get("Tags",[])}
+            require(stack["StackId"]==arn and stack["StackStatus"] in
+                    ("CREATE_COMPLETE","UPDATE_COMPLETE","UPDATE_ROLLBACK_COMPLETE")
+                    and tags.get("factory:environment") in ("dev","development","assessment","test","qa","sandbox")
+                    and self.project_scope and tags.get("factory:s")==tags.get("perottino:assessment")==self.project_scope,
+                    "Scoped reset requires a matching non-production assessment installation.")
+            environments.add(tags["factory:environment"])
+        require(len(environments)==1,"Hosted and mail environments differ.")
+
+    def recheck_binding(self):
+        # A stack/resource replacement during the timeout window invalidates the scope.
+        current=Assessment(self.args)
+        current.check_assessment()
+        require(current.binding==self.binding and current.clock==self.clock and current.project_scope==self.project_scope,
+                "Deployment changed during reset. Review a new plan.")
+
+    def reset_scope(self,plan,approval,path):
+        require(plan.get("schema")==2 and approval==scope_digest(plan),"Assessment scope digest mismatch.")
+        require(not path.exists(),"Refusing to overwrite an existing private manifest.")
+        self.check_assessment()
+        self.validate_plan(plan,digest(plan))
+        require(self.controls()=={k:v for k,v in plan.items() if k not in ("inventory","mailDlq")},
+                "Suspension or writer controls changed. Review a new plan.")
+        status=self.item(CONTROL,RESET,"scopeDigest,#s",{"#s":"status"})
+        require(status.get("status",{}).get("S") in (None,"completed"),
+                "Resume the existing deletion with --apply and its exact sealed digest.")
+        require(status.get("scopeDigest",{}).get("S")!=approval,"This assessment reset has already completed.")
+        return self._execute(plan,approval,False,path)
+
+    def seal_scope(self,plan,approval,path):
+        self.recheck_binding()
+        fresh=self.plan()
+        require(all(count==0 for count in fresh["concurrency"].values()) and fresh["outboxClock"]["state"]=="DISABLED",
+                "A writer was re-enabled during reset.")
+        if self.receipt:
+            require(fresh["receiptRule"]=={**plan["receiptRule"],"Enabled":False},
+                    "The mail receipt rule changed during reset.")
+            fresh["receiptRule"]=plan["receiptRule"]
+        fresh["concurrency"]=plan["concurrency"]
+        fresh["outboxClock"]=plan["outboxClock"]
+        require(scope_digest(fresh)==approval,"Assessment scope changed while writers drained.")
+        private_file(path,fresh)
+        return fresh
 
     def prepare(self,plan,approval,path):
         self.validate_plan(plan,approval)
@@ -310,11 +369,18 @@ class Assessment(Retirement):
         require(same or status.get("status",{}).get("S") in (None,"completed"),"Finish the previous reset using its sealed plan.")
         require(plan["schema"]==2 or (same and status.get("status")=={"S":"deleting"}),
                 "Save a new manifest with the mail outbox clock before starting deletion.")
+        return self._execute(plan,approval,same)
+
+    def _execute(self,plan,approval,same,scope_path=None):
         destructive_started=same
         try:
             self.freeze(plan)
             self.drained()
             require(plan["companyVersion"]==self.version,"Company activation changed during quiescence.")
+            if scope_path is not None:
+                scope=approval
+                plan=self.seal_scope(plan,scope,scope_path)
+                approval=digest(plan)
             current=self.inventory()
             require(all(subset_or_exact(plan["inventory"][k],rows,same) for k,rows in current.items()),
                     "Target data changed. Save and review a fresh, drained manifest.")
@@ -322,6 +388,7 @@ class Assessment(Retirement):
             require(all(queued[k]<=plan["mailDlq"][k] for k in queued),"DLQ changed; review a fresh manifest.")
             if not same:
                 row={**key(CONTROL,RESET),"planDigest":{"S":approval},"status":{"S":"deleting"}}
+                if scope_path is not None:row["scopeDigest"]={"S":scope}
                 # Once submitted, a lost response can mean the marker committed. Reconcile before reopening traffic.
                 destructive_started=True
                 self.checked([{"Put":{"TableName":self.table,"Item":row,"ConditionExpression":
@@ -357,14 +424,19 @@ def main():
     for key_name in ("region","account","stack","mail-stack"):parser.add_argument("--"+key_name,required=True)
     group=parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--plan",type=Path,help="Write a new private manifest. An active company yields an estimate only.")
+    group.add_argument("--reset-scope",type=Path,help="Clear all assessment data within the confirmed suspended installation.")
     group.add_argument("--apply",type=Path,help="Apply or resume this sealed, suspended-company manifest.")
     group.add_argument("--quiesce",type=Path,help="Temporarily stop writers for a consistent second inventory.")
     group.add_argument("--restore-traffic",type=Path,help="Cancel a preparation before deletion and restore concurrency.")
-    parser.add_argument("--save-plan",type=Path,help="New private manifest destination when using --quiesce")
+    parser.add_argument("--save-plan",type=Path,help="New private manifest destination for --quiesce or --reset-scope")
     parser.add_argument("--confirm",help="Exact SHA-256 of the input manifest")
+    parser.add_argument("--confirm-scope",help="Scope digest from a suspended --plan. Includes all versions at drain time.")
 
     args=parser.parse_args()
-    require(bool(args.save_plan)==bool(args.quiesce),"--quiesce requires --save-plan and vice versa.")
+    require(bool(args.save_plan)==bool(args.quiesce or args.reset_scope),
+            "--save-plan must accompany --quiesce or --reset-scope.")
+    require(bool(args.confirm_scope)==bool(args.reset_scope) and not (args.reset_scope and args.confirm),
+            "Use --confirm-scope only with --reset-scope, in place of --confirm.")
     operation=Assessment(args)
     if args.plan or args.quiesce:
         if args.plan:
@@ -372,8 +444,11 @@ def main():
             private_file(args.plan,plan)
         else:
             plan=operation.prepare(json.loads(args.quiesce.read_text()),args.confirm,args.save_plan)
-        print(json.dumps({"digest":digest(plan),"suspended":plan["suspended"],"targetCounts":
+        print(json.dumps({"digest":digest(plan),"scopeDigest":scope_digest(plan),"suspended":plan["suspended"],"targetCounts":
               {group:len(items) for group,items in plan["inventory"].items()},"mailDlq":plan["mailDlq"]}))
+    elif args.reset_scope:
+        result=operation.reset_scope(json.loads(args.reset_scope.read_text()),args.confirm_scope,args.save_plan)
+        print(json.dumps({**result,"scopeDigest":args.confirm_scope}))
     elif args.restore_traffic:
         operation.restore_preparation(json.loads(args.restore_traffic.read_text()),args.confirm)
         print(json.dumps({"restored":True}))
