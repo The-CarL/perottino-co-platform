@@ -33,6 +33,7 @@ ENV PEROTTINO_WORKSPACE=/work
 WORKDIR /app
 COPY package.json ./
 COPY infra/WORKSPACE.md infra/examples/public-https.json ./reference/
+COPY --chmod=0444 scripts/prove-project.mjs ./scripts/
 COPY --from=dependencies /build/node_modules ./node_modules
 COPY src/browser-outcome.mjs src/telemetry.mjs src/company-worker.mjs src/company-capabilities.mjs src/mail-workspace.mjs src/file-limits.mjs src/payment-request-input.mjs src/project-source.mjs src/company-decisions.mjs src/company-governance.mjs src/company-agenda.mjs src/request-id.mjs src/company-work.mjs src/company-run.mjs src/company-notifications.mjs src/company-events.mjs src/foundation-records.mjs src/resident.mjs src/employee-store.mjs src/employee-identity.mjs src/headcount.mjs src/cloud-store.mjs src/agent.mjs src/native-activity.mjs src/agentcore-browser.mjs src/browser.mjs src/renderer.mjs src/private-socket.mjs src/executive.mjs ./src/
 RUN chmod -R a+rX,go-w src package.json reference \

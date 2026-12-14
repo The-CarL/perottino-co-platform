@@ -7,6 +7,9 @@
 src/**
 !src/*.mjs
 !src/employee-entrypoint.sh
+!scripts/
+scripts/**
+!scripts/prove-project.mjs
 !infra/
 infra/**
 !infra/WORKSPACE.md

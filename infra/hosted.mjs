@@ -1,5 +1,5 @@
 import { App, CfnOutput, CfnResource, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
-import { projectDeploymentAccess } from './project-permissions.mjs';
+import { projectDeploymentAccess, projectManagedPolicies } from './project-permissions.mjs';
 import { bucketName, infrastructureNames } from './naming.mjs';
 import { resourceTags } from './foundation.mjs';
 import { isValidEmployeeLimit, maxCompanyEmployees } from '../src/headcount.mjs';
@@ -192,6 +192,8 @@ export function synthHosted(config, provenance, outdir) {
     allow(['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'], resources),
     { ...allow('bedrock:InvokeModel', 'arn:aws:bedrock:' + region + ':' + account + ':project/default'),
       Condition: { ArnEquals: { 'bedrock:ModelArn': profile } } }], ecsArn + '*');
+  workerRole.addPropertyOverride('ManagedPolicyArns', projectManagedPolicies({account, region, scope,
+    resourceNamePrefix:config.resourceNamePrefix, factoryScopedNames:config.factoryScopedNames}).map(p => p.arn));
   const [cpu, memory] = workerSizes[config.workerSize ?? 'small'];
   const workerTask = retain(resource('WorkerTask', 'ECS::TaskDefinition', { Family: existing ? legacyPrefix + 'worker' : names.name(components.WorkerTask), NetworkMode: 'awsvpc',
     RequiresCompatibilities: ['FARGATE'], Cpu: cpu, Memory: memory, RuntimePlatform: { OperatingSystemFamily: 'LINUX', CpuArchitecture: 'X86_64' },

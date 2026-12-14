@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { projectDeploymentAccess } from '../infra/project-permissions.mjs';
+import { projectDeploymentAccess, projectManagedPolicies } from '../infra/project-permissions.mjs';
 
 const target = { account: '111111111111', region: 'us-east-1',
   scope: '11111111-1111-4111-8111-111111111111-dev', factoryScopedNames: true };
 const role = 'arn:aws:iam::111111111111:role/factory/' + target.scope + '/application-runtime';
 const access = projectDeploymentAccess(target);
-const worker = access.workerStatements(role);
+const inline = access.workerStatements(role);
+const managed = projectManagedPolicies(target);
+const worker = [...inline, ...managed.flatMap(p => p.document.Statement)];
 const arnFor = (service, name) => 'arn:aws:' + service + ':' + target.region + ':' + target.account + ':' + name;
 const occurrences = (policy, action) => policy.filter(s => [s.Action].flat().includes(action));
 
 test('native resource namespaces distinguish company workloads, accounts, regions and other installations', () => {
-  assert.equal(access.prefix, 'factory-' + target.scope + '-r-app-');
+  assert.equal(access.prefix, 'factory-' + target.scope + '-r-work-');
   assert.equal(projectDeploymentAccess({ ...target, factoryScopedNames: false }).prefix, 'perottino-co-dev-app-');
   assert.ok((access.prefix + 'hello').length <= 64);
   assert.match(access.bucketPrefix, /^perottino-co-dev-app-[a-f0-9]{12}-$/);
@@ -29,10 +31,8 @@ test('CloudFormation uses caller credentials, and only project resources or the 
   const stack = arnFor('cloudformation', 'stack/' + access.prefix + '*/*');
   const fn = arnFor('lambda', 'function:' + access.prefix + '*');
   const table = arnFor('dynamodb', 'table/' + access.prefix + '*');
-  const logs = arnFor('logs', 'log-group:/aws/lambda/' + access.prefix + '*');
-  const bucket = 'arn:aws:s3:::' + access.bucketPrefix + '*';
-  const permitted = new Set([stack, fn, table, table + '/index/*', logs, logs + ':log-stream:*', bucket, bucket + '/*', role]);
-  for (const s of [...worker, ...access.runtimeStatements]) {
+  const permitted = new Set([stack, fn, table, role]);
+  for (const s of inline) {
     assert.equal(s.Effect, 'Allow');
     for (const a of [s.Action].flat()) assert.ok(!a.includes('*'), a);
     for (const r of [s.Resource].flat()) assert.ok(permitted.has(r), r);
@@ -45,13 +45,13 @@ test('CloudFormation uses caller credentials, and only project resources or the 
   const pass = occurrences(worker, 'iam:PassRole');
   assert.deepEqual(pass.map(s => [s.Resource, s.Condition]), [[role, { StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' } }]]);
   assert.ok(worker.every(s => [s.Action].flat().every(a => !/^sts:|^iam:(?!PassRole$)/.test(a))));
-  for (const a of ['cloudformation:ListStacks','lambda:ListFunctions','logs:DescribeLogGroups','s3:ListAllMyBuckets']) {
+  for (const a of ['cloudformation:ListStacks','lambda:ListFunctions','s3:ListAllMyBuckets']) {
     assert.equal(occurrences(worker, a).length, 0);
   }
   assert.ok(occurrences(worker, 'lambda:CreateFunctionUrlConfig').length);
   assert.ok(occurrences(worker, 'cloudformation:ExecuteChangeSet').length);
   assert.deepEqual(occurrences(worker, 'lambda:AddPermission').map(s => [s.Resource,s.Condition]),
-    [[fn, { StringEquals: { 'lambda:Principal': '*' } }]]);
+    [[fn, { StringEquals: { 'lambda:Principal': ['*', 'apigateway.amazonaws.com'] } }]]);
 });
 
 test('employees can publish and roll back project versions and transact on app data without account administration', () => {
@@ -63,8 +63,8 @@ test('employees can publish and roll back project versions and transact on app d
   for (const policy of [worker, access.runtimeStatements]) {
     assert.deepEqual(occurrences(policy, 'dynamodb:ConditionCheckItem').map(s => s.Resource),
       [arnFor('dynamodb', 'table/' + access.prefix + '*')]);
-    const actions = policy.flatMap(s => s.Action);
-    assert.ok(!actions.some(a => /^(route53|route53domains|ec2|apigateway|organizations|cloudfront):/.test(a)));
+    const actions = policy.filter(s=>s.Effect==='Allow').flatMap(s => s.Action);
+    assert.ok(!actions.some(a => /^(route53|route53domains|organizations|cloudfront):/.test(a)));
     assert.ok(!actions.includes('s3:PutBucketPolicy'));
   }
 });
@@ -72,15 +72,15 @@ test('employees can publish and roll back project versions and transact on app d
 test('ownership tags accompany resource creation, and protected tag keys cannot be dropped', () => {
   const request = Object.fromEntries(Object.entries(access.tags).map(([k,v]) => ['aws:RequestTag/' + k,v]));
   for (const action of ['cloudformation:CreateStack','cloudformation:UpdateStack','cloudformation:CreateChangeSet',
-    'lambda:CreateFunction','dynamodb:CreateTable']) {
+    'lambda:CreateFunction','dynamodb:CreateTable','logs:CreateLogGroup','sqs:CreateQueue','ecr:CreateRepository','sns:CreateTopic']) {
     const [s] = occurrences(worker, action);
     assert.deepEqual(s.Condition.StringEquals, request);
   }
-  for (const service of ['cloudformation','lambda','dynamodb']) {
+  for (const service of ['cloudformation','lambda','dynamodb','logs','sns','ecr']) {
     const [tag] = occurrences(worker, service + ':TagResource');
     const [untag] = occurrences(worker, service + ':UntagResource');
-    assert.deepEqual(tag.Condition.StringEqualsIfExists, request);
-    assert.deepEqual(untag.Condition['ForAllValues:StringNotEquals']['aws:TagKeys'], Object.keys(access.tags));
+    assert.deepEqual(tag.Condition.StringEqualsIfExists, { ...request, ...Object.fromEntries(Object.entries(access.tags).map(([k,v])=>['aws:ResourceTag/'+k,v])) });
+    assert.deepEqual(untag.Condition['ForAllValues:StringNotEqualsIgnoreCase']['aws:TagKeys'], Object.keys(access.tags));
     assert.equal(untag.Condition.Null['aws:TagKeys'], 'false');
   }
 });
@@ -89,7 +89,7 @@ test('project code can use its data and logs without receiving the worker deploy
   for (const a of ['dynamodb:GetItem','dynamodb:PutItem','s3:GetObject','s3:PutObject','logs:PutLogEvents']) {
     assert.equal(occurrences(access.runtimeStatements, a).length, 1);
   }
-  for (const s of access.runtimeStatements) for (const a of [s.Action].flat()) assert.match(a, /^(dynamodb|s3|logs):/);
+  for (const s of access.runtimeStatements) for (const a of [s.Action].flat()) assert.match(a, /^(dynamodb|s3|logs|sqs|sns):/);
   for (const a of ['s3:DeleteBucket','dynamodb:DeleteTable','cloudformation:CreateStack','iam:PassRole']) {
     assert.equal(occurrences(access.runtimeStatements, a).length, 0);
   }
@@ -98,7 +98,7 @@ test('project code can use its data and logs without receiving the worker deploy
 test('global S3 operations enforce the bucket owner; new buckets remain private in the target region', () => {
   for (const region of ['us-east-1','eu-west-1']) {
     const p = projectDeploymentAccess({ ...target, region });
-    for (const s of [...p.workerStatements(role), ...p.runtimeStatements]) {
+    for (const s of [...p.workerStatements(role), ...p.runtimeStatements, ...p.storage]) {
       const actions = [s.Action].flat().filter(a => a.startsWith('s3:'));
       if (!actions.length) continue;
       assert.ok(actions.every(a => !/BucketAcl|BucketPolicy|PutBucketPublicAccessBlock|AccountPublicAccessBlock/.test(a)));
@@ -110,4 +110,69 @@ test('global S3 operations enforce the bucket owner; new buckets remain private 
       } else assert.equal(s.Condition.StringEquals['s3:ResourceAccount'], target.account);
     }
   }
+});
+
+test('employee policies are immutable, regional and fit both IAM quotas', () => {
+  for (const config of [target, { ...target, region:'eu-west-1' }, { ...target, factoryScopedNames:false }]) {
+    const policies = projectManagedPolicies(config);
+    assert.ok(policies.length <= 10 && policies.length >= 1);
+    assert.deepEqual(policies, projectManagedPolicies(config));
+    assert.equal(new Set(policies.map(x=>x.arn)).size, policies.length);
+    for (const p of policies) {
+      assert.equal(p.path, '/factory/'+target.scope+'/');
+      assert.equal(p.arn, 'arn:aws:iam::'+target.account+':policy'+p.path+p.name);
+      assert.ok(JSON.stringify(p.document).length <= 6144);
+      assert.ok(p.document.Statement.length);
+      for (const s of p.document.Statement.filter(s=>s.Effect==='Allow')) {
+        for (const action of [s.Action].flat()) {
+          assert.doesNotMatch(action,/[*?]|^(?:iam|route53|organizations|sts|secretsmanager):/);
+          if ([s.Resource].flat().includes('*')) assert.match(action,/^(?:logs:DescribeLogGroups|ec2:Describe\w+|ecr:GetAuthorizationToken)$/);
+        }
+      }
+    }
+  }
+  assert.ok(projectManagedPolicies({...target,region:'eu-central-1'}).every(p=>!managed.some(m=>m.arn===p.arn)));
+});
+
+test('app log lifecycle, tagging and reserved capacity are independent of platform logs and Lambda', () => {
+  const group = arnFor('logs','log-group:/aws/lambda/'+access.prefix+'*');
+  for (const action of ['CreateLogGroup','DeleteLogGroup','ListTagsForResource','TagResource','FilterLogEvents','PutRetentionPolicy','DeleteRetentionPolicy']) {
+    assert.deepEqual(occurrences(worker,'logs:'+action).map(s=>s.Resource),[group]);
+  }
+  for(const action of ['PutFunctionConcurrency','DeleteFunctionConcurrency','GetFunctionConcurrency']) {
+    const [s]=occurrences(worker,'lambda:'+action);
+    assert.equal(s.Resource,arnFor('lambda','function:'+access.prefix+'*'));
+    if(!action.startsWith('Get'))assert.equal(s.Condition.StringEquals['aws:ResourceTag/perottino:purpose'],'project-workload');
+  }
+  for(const action of ['RollbackStack','ContinueUpdateRollback','CancelUpdateStack']) {
+    assert.equal(occurrences(worker,'cloudformation:'+action)[0].Condition.Null['cloudformation:RoleArn'],'true');
+  }
+  assert.equal(occurrences(worker,'s3:PutBucketTagging').length,0);
+  assert.equal(occurrences(worker,'s3:CreateBucket')[0].Condition.StringEquals['aws:RequestTag/factory:s'],target.scope);
+});
+
+test('DNS, the platform, prior app namespace and unrelated infrastructure are outside employee grants', () => {
+  const match=(arn,pattern)=>new RegExp('^'+pattern.replaceAll('*','.*')+'$').test(arn);
+  for (const policy of [worker,access.runtimeStatements]) {
+    for(const s of policy.filter(s=>s.Effect==='Allow')) {
+      for(const resource of [s.Resource].flat()) {
+        if (resource==='*') continue;
+        for (const arn of ['arn:aws:route53:::hostedzone/EXAMPLE', 'arn:aws:s3:::personal-site/file',
+          arnFor('dynamodb','table/platform'),arnFor('lambda','function:personal'),
+          arnFor('logs','log-group:/aws/lambda/factory-'+target.scope+'-r-app-old'),
+          arnFor('cloudformation','stack/factory-'+target.scope+'-r-events/abcd')]) {
+          assert.ok(!match(arn,resource), arn+' matches '+resource);
+        }
+      }
+    }
+  }
+  const [dns]=occurrences(worker,'route53:*');
+  assert.equal(dns.Effect,'Deny');
+  const [rest]=occurrences(worker,'apigateway:DELETE');
+  assert.equal(rest.Resource,'arn:aws:apigateway:us-east-1::/restapis/*');
+  assert.equal(rest.Condition.StringEquals['aws:ResourceTag/factory:s'],target.scope);
+  assert.equal(rest.Condition.StringEquals['aws:ResourceTag/perottino:purpose'],'project-workload');
+  const [subscribe]=occurrences(worker,'sns:Subscribe');
+  assert.equal(subscribe.Condition.StringEquals['sns:Protocol'],'sqs');
+  assert.equal(subscribe.Condition.StringLike['sns:Endpoint'],arnFor('sqs',access.prefix+'*'));
 });

@@ -86,6 +86,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
   const {chief,report,pulse,mail,execute} = company(t);
   const {calls,decide} = captureDecisions();
   await execute('owner','policy.set',{requestId:'allow-promotions',allowCeoPromotions:true,maxDirectReports:10});
+  await execute('owner','settings.update',{requestId:'deployment-scope',settings:{instructions:'Keep the reporting API private.'}});
   const root = await mkdtemp(join(tmpdir(),'executive-'));
   t.after(() => rm(root,{recursive:true,force:true}));
   for (const [name,value] of Object.entries({AGENT_ID:chief.id,PEROTTINO_WORKSPACE:root})) {
@@ -93,6 +94,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
     t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
     process.env[name] = value;
   }
+  let trustedBrief;
   for (const trustedOwner of [true,false]) {
     await mail.receive({employeeId:chief.id,to:chief.handle+'@company.invalid',from:'sender@example.net',
       subject:'New product',text:'Launch a shared planning app.',providerId:'brief-'+trustedOwner,trustedOwner});
@@ -104,10 +106,11 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
     if (!trustedOwner) {
       assert.equal(context.nativeWorkspace,undefined);
       assert.equal(context.hiringCapacity,undefined);
-      assert.doesNotMatch(guidance,/You lead the company|promotion\.approve|employee\.hire|workspace tools|Function URLs|WORKSPACE.md/);
+      assert.doesNotMatch(guidance,/You lead the company|promotion\.approve|employee\.hire|workspace tools|standing authority|Function URLs|WORKSPACE.md/);
       assert.ok(operations.every(op=>['reply','pass'].includes(op)));
       continue;
     }
+    trustedBrief = calls.get(chief.id);
     assert.equal(context.nativeWorkspace,true);
     assert.equal(context.hiringCapacity.canApprovePromotions,true);
     for (const op of ['employee.hire','dm.send','governance.get','promotion.list','promotion.approve']) {
@@ -129,8 +132,17 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
   assert.equal(await pulse(report,{mode:'bedrock',nativeWorkspace:true,decide}),'worked');
   const peer = calls.get(report.id);
   assert.equal(peer.shell,true);
+  for (const {guidance,owner} of [trustedBrief,peer]) {
+    assert.match(owner,/Keep the reporting API private/);
+    assert.match(guidance,/mandate, budget and explicit owner constraints.*standing authority.*public HTTPS/);
+    assert.match(guidance,/without asking the founder to approve each resource/);
+    assert.match(guidance,/Verify ownership.*Never adopt or retag.*shared DNS.*other projects untouched/);
+    assert.match(guidance,/Authenticate protected actions.*authorization.*validate input.*private data/);
+  }
   assert.match(peer.guidance,/Function URLs.*DynamoDB.*verify|Function URLs.*DynamoDB.*verification/);
   assert.match(peer.guidance,/WORKSPACE.md.*public-https.json.*PEROTTINO_PROJECT_RUNTIME_ROLE_ARN/);
+  assert.match(peer.guidance,/PEROTTINO_PROJECT_AWS_PREFIX.*PEROTTINO_PROJECT_BUCKET_PREFIX.*PEROTTINO_PROJECT_AWS_TAGS at creation/);
+  assert.match(peer.guidance,/reconcile partial changes.*Verify the deployed user flow.*verify their removal/);
   assert.match(peer.guidance,/chromium-headless-shell/);
   assert.match(peer.guidance,/fetch the PR/);
 });

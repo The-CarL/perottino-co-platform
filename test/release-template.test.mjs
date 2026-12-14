@@ -19,7 +19,8 @@ async function assembly(t, options = {}) {
     source:tags['factory:last-source-commit'],content,registry:c.lambdaImage.split('@')[0]};
 }
 function provider(o) {
-  const calls=[];
+  const calls=[], policies=new Map();
+  const iamError=code=>Object.assign(new Error(code),{code});
   const bootstrap=o.existingDeployment ? 'factory-'+o.scope+'-r-runtime' : (o.resourceNamePrefix ?? 'perottino-co-example')+'-release-bootstrap';
   const bucket='synthetic-release-bucket';
   let stored, publicBlock=true, account=o.account, damaged=false;
@@ -27,7 +28,27 @@ function provider(o) {
     calls.push(op);
     const arg=x=>args[args.indexOf(x)+1];
     assert.equal(arg('--region'),o.region);
-    if(service==='sts')return {Account:account};
+    if(service==='sts')return {Account:account,Arn:'arn:aws:sts::'+account+':assumed-role/operator/fixture'};
+    if(service==='iam'){
+      if(op==='create-policy'){
+        const PolicyName=arg('--policy-name'), Path=arg('--path');
+        const Arn='arn:aws:iam::'+account+':policy'+Path+PolicyName;
+        if(policies.has(Arn))throw iamError('EntityAlreadyExists');
+        policies.set(Arn,{
+          Policy:{Arn,PolicyName,Path,DefaultVersionId:'v1'},
+          Tags:JSON.parse(arg('--tags')),
+          PolicyVersion:{VersionId:'v1',IsDefaultVersion:true,Document:JSON.parse(arg('--policy-document'))},
+        });
+        return {Policy:policies.get(Arn).Policy};
+      }
+      const entry=policies.get(arg('--policy-arn'));
+      if(!entry)throw iamError('NoSuchEntity');
+      if(op==='get-policy')return {Policy:entry.Policy};
+      if(op==='list-policy-tags')return {Tags:entry.Tags};
+      assert.equal(op,'get-policy-version');
+      assert.equal(arg('--version-id'),entry.Policy.DefaultVersionId);
+      return {PolicyVersion:entry.PolicyVersion};
+    }
     if(service==='cloudformation'){
       assert.equal(arg('--stack-name'),bootstrap);
       return {Stacks:[{StackName:bootstrap,StackId:'arn:aws:cloudformation:'+o.region+':'+o.account+':stack/'+bootstrap+'/fixture',StackStatus:'CREATE_COMPLETE',
@@ -50,7 +71,7 @@ function provider(o) {
     assert.equal(op,'head-object');assert.equal(arg('--checksum-mode'),'ENABLED');
     return damaged?{...stored,ChecksumSHA256:'wrong'}:stored;
   }
-  return {request,calls,allowPublic:()=>{publicBlock=false;},wrongAccount:()=>{account='999999999999';},damageChecksum:()=>{damaged=true;}};
+  return {request,calls,policies,allowPublic:()=>{publicBlock=false;},wrongAccount:()=>{account='999999999999';},damageChecksum:()=>{damaged=true;}};
 }
 test('oversized CloudFormation template is pinned to verified bytes, target account and a reusable private S3 version',async t=>{
   const o=await assembly(t),s=provider(o);
@@ -70,7 +91,7 @@ test('mismatched scope or provider account and public-access settings stop befor
   await assert.rejects(stageHostedTemplate({...o,source:'f'.repeat(40)},wrong.request),/provenance/);assert.deepEqual(wrong.calls,[]);
   wrong.wrongAccount();await assert.rejects(stageHostedTemplate(o,wrong.request),/caller account/);
   const pub=provider(o);pub.allowPublic();await assert.rejects(stageHostedTemplate(o,pub.request),/public-access/);
-  assert.ok(!pub.calls.includes('put-object'));
+  assert.ok(!pub.calls.includes('put-object') && !pub.calls.includes('create-policy'));
 });
 
 test('release staging checks both an explicitly named installation and an existing factory stack',async t=>{
@@ -80,4 +101,97 @@ test('release staging checks both an explicitly named installation and an existi
   const receipt=await stageHostedTemplate(legacy,provider(legacy).request);
   assert.equal(receipt.stack,'factory-'+legacy.scope+'-r-events');
   assert.equal(receipt.bootstrapStack,'factory-'+legacy.scope+'-r-runtime');
+});
+
+test('release stages only the exact employee policies with provenance and reuses verified versions',async t=>{
+  const o=await assembly(t),s=provider(o);
+  const role=JSON.parse(o.content).Resources.WorkerRole.Properties;
+  const receipt=await stageHostedTemplate(o,s.request);
+  assert.ok(s.policies.size>0);
+  assert.deepEqual([...s.policies.keys()],role.ManagedPolicyArns);
+  assert.deepEqual(receipt.workerPolicyArns,role.ManagedPolicyArns);
+  assert.ok(s.calls.indexOf('get-policy-version')<s.calls.indexOf('put-object'));
+  for(const {Policy,Tags,PolicyVersion} of s.policies.values()){
+    const labels=Object.fromEntries(Tags.map(t=>[t.Key,t.Value]));
+    assert.equal(Policy.Path,'/factory/'+o.scope+'/');
+    assert.equal(labels.Name,Policy.PolicyName);
+    assert.equal(labels['perottino:purpose'],'employee-policy');
+    for(const {Key,Value} of role.Tags.filter(t=>t.Key.startsWith('factory:')))assert.equal(labels[Key],Value);
+    assert.equal(labels['factory:last-source-commit'],o.source);
+    assert.ok(PolicyVersion.Document.Statement.length>0);
+    PolicyVersion.Document=encodeURIComponent(JSON.stringify(PolicyVersion.Document));
+    Tags.find(t=>t.Key==='factory:last-source-commit').Value='f'.repeat(40);
+  }
+  assert.deepEqual(await stageHostedTemplate(o,s.request),receipt);
+  assert.equal(s.calls.filter(op=>op==='create-policy').length,s.policies.size);
+});
+
+test('release rejects a policy outside the selected installation or with modified content',async t=>{
+  const o=await assembly(t),s=provider(o);
+  await stageHostedTemplate(o,s.request);
+  const entry=[...s.policies.values()].at(-1);
+  if(s.policies.size>1)s.policies.delete(s.policies.keys().next().value);
+  s.calls.length=0;
+  const tag=entry.Tags.find(t=>t.Key==='factory:s');
+  tag.Value='different-installation';
+  await assert.rejects(stageHostedTemplate(o,s.request),/outside the deployment scope/);
+  tag.Value=o.scope;
+  entry.PolicyVersion.Document.Statement=[];
+  await assert.rejects(stageHostedTemplate(o,s.request),/content differs/);
+  entry.Policy.Arn='arn:aws:iam::111111111111:policy/outside';
+  await assert.rejects(stageHostedTemplate(o,s.request),/policy identity/);
+  assert.ok(!s.calls.includes('put-object') && !s.calls.includes('create-policy'));
+});
+
+test('release validates the template policy set and role provenance before IAM calls',async t=>{
+  const o=await assembly(t),s=provider(o);
+  for(const [mutate,message] of [
+    [role=>role.ManagedPolicyArns={Ref:'InjectedPolicy'},/policy references/],
+    [role=>role.ManagedPolicyArns.push('arn:aws:iam::aws:policy/AdministratorAccess'),/policy references/],
+    [role=>role.Path='/other/',/policy references/],
+    [role=>role.Tags.find(t=>t.Key==='factory:last-source-commit').Value='f'.repeat(40),/policy provenance/],
+    [role=>role.Tags.push({Key:'factory:s',Value:o.scope}),/policy provenance/],
+  ]){
+    const template=JSON.parse(o.content);
+    mutate(template.Resources.WorkerRole.Properties);
+    await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
+    await assert.rejects(stageHostedTemplate(o,s.request),message);
+  }
+  assert.ok(!s.calls.includes('get-policy') && !s.calls.includes('put-object'));
+});
+
+test('release stops on an unapproved caller or an IAM read error and reconciles a concurrent create',async t=>{
+  const o=await assembly(t),s=provider(o);
+  const root=(service,op,...args)=>service==='sts'?{Account:o.account,Arn:'arn:aws:iam::'+o.account+':root'}:s.request(service,op,...args);
+  await assert.rejects(stageHostedTemplate(o,root),/assumed deployment role/);
+  const denied=(service,op,...args)=>{
+    if(op==='get-policy')throw Object.assign(new Error('Denied'),{code:'AccessDenied'});
+    return s.request(service,op,...args);
+  };
+  await assert.rejects(stageHostedTemplate(o,denied),/Denied/);
+  assert.ok(!s.calls.includes('create-policy') && !s.calls.includes('put-object'));
+  let delayed=true;
+  const race=async(service,op,...args)=>{
+    if(op==='get-policy-version' && delayed){
+      delayed=false;
+      throw Object.assign(new Error('Replicating'),{code:'NoSuchEntity'});
+    }
+    const result=await s.request(service,op,...args);
+    if(op==='create-policy')throw Object.assign(new Error('Concurrent create'),{code:'EntityAlreadyExists'});
+    return result;
+  };
+  const receipt=await stageHostedTemplate(o,race);
+  assert.equal(delayed,false);
+  assert.equal(s.calls.filter(op=>op==='create-policy').length,receipt.workerPolicyArns.length);
+});
+
+test('older assemblies without managed employee policies do not provision IAM resources',async t=>{
+  const o=await assembly(t),s=provider(o);
+  const template=JSON.parse(o.content);
+  delete template.Resources.WorkerRole.Properties.ManagedPolicyArns;
+  o.content=JSON.stringify(template);
+  await writeFile(join(o.assembly,'Hosted.template.json'),o.content);
+  const receipt=await stageHostedTemplate(o,s.request);
+  assert.equal(receipt.workerPolicyArns,undefined);
+  assert.ok(!s.calls.includes('get-policy') && !s.calls.includes('create-policy'));
 });

@@ -64,6 +64,13 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
   requireValue(btMap['factory:s']===scope && btMap['perottino:purpose']==='release-templates' && location===region &&
     v.Status==='Enabled' && ['BlockPublicAcls','IgnorePublicAcls','BlockPublicPolicy','RestrictPublicBuckets']
       .every(k=>p.PublicAccessBlockConfiguration?.[k]===true),'Release bucket ownership, region, versioning or public-access controls do not match.');
+  const role=resources.WorkerRole;
+  const {ManagedPolicyArns: policyArns = []}=role?.Properties ?? {};
+  requireValue(Array.isArray(policyArns),'Invalid employee managed policy references.');
+  if (policyArns.length) {
+    const {stageProjectPolicies}=await import('./stage-project-policies.mjs');
+    await stageProjectPolicies({account,region,scope,source,resourceNamePrefix,factoryScopedNames},role,identity,request);
+  }
   const checksum=createHash('sha256').update(bytes).digest(), sha256=checksum.toString('hex');
   const key='releases/'+source+'/'+sha256+'/Hosted.template.json';
   const folder=await mkdtemp(join(tmpdir(),'perottino-release-'));
@@ -88,7 +95,8 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
   url.searchParams.set('versionId',head.VersionId);
   requireValue(url.href.length<=1024,'Version URL exceeds the CloudFormation limit.');
   return {account,region,scope,source,stack:hostedStack,bootstrapStack,bucket,key,versionId:head.VersionId,sha256,bytes:bytes.length,
-    workerImage:worker.Image,lambdaImage:app.Code.ImageUri,templateUrl:url.href};
+    workerImage:worker.Image,lambdaImage:app.Code.ImageUri,templateUrl:url.href,
+    ...(policyArns.length && {workerPolicyArns:policyArns})};
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
   try {
