@@ -104,7 +104,9 @@ try {
   const web = start('company-api',[...companyEnv,...lambdaLimits,...noDirectStore,'--env','PEROTTINO_SERVICE=api',
     '--env','PEROTTINO_OWNER_SECRET_ARN=synthetic-owner',
     '--env','PEROTTINO_FACTORY_OWNER_ARN=arn:aws:lambda:us-east-1:111111111111:function:test-owner',lambda]);
-  const employeeEnv = [...companyEnv,...noDirectStore,'--env','PEROTTINO_SERVICE=resident','--cpus','0.25','--memory','1g','--read-only',
+  // The resident starts its workspace before its first heartbeat. Mirror the
+  // task user's writable /work while retaining a read-only probe root.
+  const employeeEnv = [...companyEnv,'--tmpfs','/work:rw,mode=0700,uid=1000,gid=1000',...noDirectStore,'--env','PEROTTINO_SERVICE=resident','--cpus','0.25','--memory','1g','--read-only',
     '--tmpfs','/tmp:rw,mode=1777','--cap-drop=ALL','--security-opt','no-new-privileges',
     '--env','NODE_ENV=test','--env','AGENT_ID=ceo','--env','EMPLOYEE_GENERATION=1','--env','PEROTTINO_COMPANY_EPOCH=1',
     '--env','PEROTTINO_EMPLOYEE_CAPABILITY='+'b'.repeat(64),'--env','ECS_CONTAINER_METADATA_URI_V4=http://127.0.0.1:8098/v4/employee',
@@ -114,6 +116,13 @@ try {
   docker(['exec',web,'node','-e',`(async()=>{for(let i=0;i<120;i++){try{if((await fetch('http://127.0.0.1:8098/test-pulse')).ok)return}catch{}await new Promise(r=>setTimeout(r,250))}process.exitCode=1})()`]);
   const idleEmployee = start('company-employee',[...employeeEnv,worker]);
   companyRun(web,'heartbeat');
+  docker(['exec',idleEmployee,'node','-e',`
+    const fs = require('node:fs');
+    const dir = '/work/ceo';
+    const stats = fs.statSync(dir);
+    if (!stats.isDirectory() || stats.uid !== process.getuid()) process.exit(1);
+    fs.accessSync(dir,fs.constants.W_OK);
+  `]);
   // The broker persists the heartbeat before the worker receives its acknowledgement and logs it.
   const until=Date.now()+8_000;
   let events;
