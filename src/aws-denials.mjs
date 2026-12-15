@@ -26,9 +26,9 @@ const permissions = {
   events: 'CreateEventBus DescribeEventBus DeleteEventBus PutRule PutEvents PutTargets RemoveTargets DescribeRule EnableRule DisableRule DeleteRule ListTagsForResource ListTargetsByRule TagResource UntagResource',
   secretsmanager: 'CreateSecret GetSecretValue DescribeSecret PutSecretValue UpdateSecret DeleteSecret TagResource UntagResource',
   kms: 'Encrypt Decrypt GenerateDataKey',
-  'cognito-idp': 'CreateUserPool UpdateUserPool DeleteUserPool CreateUserPoolClient TagResource UntagResource',
+  'cognito-idp': 'DescribeUserPool DescribeUserPoolClient DescribeUserPoolDomain CreateUserPoolDomain GetUserPoolMfaConfig DescribeManagedLoginBrandingByClient CreateManagedLoginBranding ListTagsForResource CreateUserPool UpdateUserPool DeleteUserPool CreateUserPoolClient TagResource UntagResource',
   codebuild: 'CreateProject UpdateProject DeleteProject StartBuild BatchGetBuilds',
-  cloudfront: 'CreateDistribution CreateDistributionWithTags UpdateDistribution DeleteDistribution TagResource',
+  cloudfront: 'GetDistribution GetDistributionConfig ListTagsForResource CreateDistribution CreateDistributionWithTags UpdateDistribution DeleteDistribution TagResource',
   amplify: 'CreateApp UpdateApp DeleteApp StartDeployment',
   apprunner: 'CreateService UpdateService DeleteService StartDeployment',
   elasticfilesystem: 'CreateFileSystem DeleteFileSystem CreateMountTarget TagResource',
@@ -93,7 +93,8 @@ export function awsDenials(command,output) {
     // handler's error must not be attributed to DescribeStackEvents itself.
     const stackEvent=/\b(?:ResourceStatusReason|HandlerErrorCode|Resource handler returned message)\b/i.test(line);
     const provider=stackEvent ? /\bAWS::([A-Za-z0-9]+)::/i.exec(line)?.[1]?.toLowerCase() : undefined;
-    const service=iam?.[1].toLowerCase() ?? (stackEvent ? provider : cliService);
+    const namespace={cognito:'cognito-idp',elasticloadbalancingv2:'elasticloadbalancing',apigatewayv2:'apigateway'};
+    const service=iam?.[1].toLowerCase() ?? (stackEvent ? (namespace[provider] ?? provider) : cliService);
     const name=iam?.[2] ?? operation ?? (stackEvent ? 'UnknownAction' :
       cli?.[2].split('-').map(t=>t.charAt(0).toUpperCase()+t.slice(1)).join(''));
     const action=service ? actions.get((service+':'+name).toLowerCase()) ?? actions.get(service+':unknownaction') ?? 'aws:UnknownAction' :

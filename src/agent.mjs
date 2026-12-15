@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { observeNativeTurn } from './native-activity.mjs';
+import { publishModelUsage } from './model-usage.mjs';
 import { spanAttributes, withSpan } from './telemetry.mjs';
 import { listenPrivateSocket, listenServer } from './private-socket.mjs';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -227,6 +228,7 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
   if (!/^(?:us|global)\.openai\.[a-z0-9.-]+$/.test(model)) throw new Error('Invalid Bedrock inference profile.');
   const Codex = CodexImplementation ?? (await import('@openai/codex-sdk')).Codex;
   const base = await mkdtemp(path.join(tmpdir(), 'perottino-codex-'));
+  let attempted = false, result, decision;
   try {
     const employeeWork = protocol.employeeWorkspace;
     const workspace = employeeWork?.path ?? path.join(base, 'work');
@@ -245,7 +247,10 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
     }] }));
     const env = { PATH: '/usr/bin:/bin', HOME: base, CODEX_HOME: codexHome, TMPDIR: base, AWS_REGION: region };
     const projectEnv = ['PEROTTINO_PROJECTS_REPOSITORY', 'PEROTTINO_PROJECT_AWS_PREFIX', 'PEROTTINO_PROJECT_BUCKET_PREFIX', 'PEROTTINO_PROJECT_AWS_SCOPE',
-      'PEROTTINO_PROJECT_AWS_TAGS', 'PEROTTINO_PROJECT_RUNTIME_ROLE_ARN'];
+      'PEROTTINO_PROJECT_AWS_TAGS', 'PEROTTINO_PROJECT_RUNTIME_ROLE_ARN', 'PEROTTINO_WORKSPACE_SOCKET',
+      'PEROTTINO_PROJECT_RDS_PREFIX', 'PEROTTINO_PROJECT_SECRET_PREFIX', 'PEROTTINO_PROJECT_CUSTOMER_AUTH',
+      'PEROTTINO_PROJECT_DOMAIN', 'PEROTTINO_PROJECT_ZONE_ID', 'PEROTTINO_PROJECT_DNS_ROLE_ARN', 'PEROTTINO_PROJECT_DNS_STACK_PREFIX',
+      'PEROTTINO_PROJECT_CERTIFICATE_ARN', 'PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN', 'PEROTTINO_PROJECT_HTTPS_SITES'];
     // Git uses the image's github.com credential helper. Forward the writer token
     // through process environments only; never interpolate it into CLI flags or prompts.
     let shellEnvironment = { inherit: 'none' };
@@ -292,7 +297,8 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
       approvalPolicy: 'never', webSearchMode: 'disabled', ...(protocol.settings?.reasoningEffort&&{modelReasoningEffort:protocol.settings.reasoningEffort}) });
     const prompt = protocol.instructions + '\n\n' + JSON.stringify(context);
     const turnOptions = {outputSchema:protocol.schema,signal};
-    const result = employeeWork && protocol.onNativeActivity
+    attempted = true;
+    result = employeeWork && protocol.onNativeActivity
       ? await observeNativeTurn(thread,prompt,turnOptions,protocol.onNativeActivity)
       : await thread.run(prompt,turnOptions);
     if (employeeWork) {
@@ -304,15 +310,20 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
     }
     const usage = result.usage;
     spanAttributes({ inputTokens: usage?.input_tokens, outputTokens: usage?.output_tokens,
-      cachedInputTokens: usage?.cached_input_tokens, reasoningOutputTokens: usage?.reasoning_output_tokens });
+      cachedInputTokens: usage?.cached_input_tokens, cacheWriteInputTokens: usage?.cache_write_input_tokens,
+      reasoningOutputTokens: usage?.reasoning_output_tokens });
     let parsed;
     try { parsed = JSON.parse(result.finalResponse); }
     catch (error) {
       spanAttributes({ reason: result.finalResponse?.trim() ? 'invalid_json' : 'empty_response' });
       throw error;
     }
-    return protocol.validate(parsed);
+    decision = protocol.validate(parsed);
+    return decision;
   } finally {
+    // Provider failures can lack counts. Invalid decisions can still consume tokens.
+    if (attempted && protocol.onModelUsage)
+      await publishModelUsage(protocol.onModelUsage, { model, context, result, decision });
     await rm(base, { recursive: true, force: true });
   }
 }

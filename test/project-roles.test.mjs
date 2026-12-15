@@ -188,3 +188,13 @@ test('attachment visibility is verified, unknown outcomes surface safely and phy
     return true;
   });
 });
+
+test('bad role inputs receive deterministic safe field codes before calling IAM',async()=>{
+  const mock=fixture();
+  for(const [key,value,code] of [
+    ['name','*','ROLE_NAME'],['service','iam','ROLE_SERVICE'],['operation','update','ROLE_OPERATION'],
+    ['commit','latest','ROLE_COMMIT'],['branch','bad branch','ROLE_BRANCH'],
+    ['author','person@example.test','ROLE_AUTHOR'],['operation','delete','ROLE_ID'],
+  ]) await assert.rejects(mock.use({...input,[key]:value}),{status:400,code});
+  assert.equal(mock.calls.length,0);
+});

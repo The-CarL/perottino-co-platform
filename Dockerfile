@@ -33,9 +33,12 @@ ENV PEROTTINO_WORKSPACE=/work
 WORKDIR /app
 COPY package.json ./
 COPY infra/WORKSPACE.md infra/examples/public-https.json ./reference/
+COPY infra/RESIDENT-TOOLS.md ./reference/
 COPY scripts/prove-project.mjs scripts/prove-dns.mjs ./scripts/
+COPY scripts/workspace.mjs scripts/publish-site.mjs ./scripts/
+COPY src/workspace-runtime.mjs src/workspace-browser.mjs src/company-principles.mjs src/role-diagnostics.mjs src/project-git-review.mjs ./src/
 COPY --from=dependencies /build/node_modules ./node_modules
-COPY src/browser-outcome.mjs src/telemetry.mjs src/company-worker.mjs src/company-capabilities.mjs src/mail-workspace.mjs src/file-limits.mjs src/payment-request-input.mjs src/project-source.mjs src/company-decisions.mjs src/company-governance.mjs src/company-agenda.mjs src/request-id.mjs src/company-work.mjs src/company-run.mjs src/company-notifications.mjs src/company-events.mjs src/foundation-records.mjs src/resident.mjs src/employee-store.mjs src/employee-identity.mjs src/headcount.mjs src/cloud-store.mjs src/agent.mjs src/aws-denials.mjs src/native-activity.mjs src/agentcore-browser.mjs src/browser.mjs src/renderer.mjs src/private-socket.mjs src/executive.mjs ./src/
+COPY src/browser-outcome.mjs src/telemetry.mjs src/company-worker.mjs src/company-capabilities.mjs src/mail-workspace.mjs src/file-limits.mjs src/payment-request-input.mjs src/project-source.mjs src/company-decisions.mjs src/company-governance.mjs src/company-agenda.mjs src/request-id.mjs src/company-work.mjs src/company-run.mjs src/company-notifications.mjs src/company-events.mjs src/foundation-records.mjs src/resident.mjs src/employee-store.mjs src/employee-identity.mjs src/headcount.mjs src/cloud-store.mjs src/agent.mjs src/aws-denials.mjs src/native-activity.mjs src/model-usage.mjs src/agentcore-browser.mjs src/browser.mjs src/renderer.mjs src/private-socket.mjs src/executive.mjs ./src/
 RUN chmod -R a+rX,go-w src scripts package.json reference \
     && node node_modules/@openai/codex/bin/codex.js --version \
     && node --input-type=module -e "await import('./src/cloud-store.mjs'); await import('./src/company-worker.mjs')"
@@ -43,7 +46,8 @@ RUN chmod -R a+rX,go-w src scripts package.json reference \
 COPY --chmod=0755 src/employee-entrypoint.sh /usr/local/bin/employee-entrypoint
 USER 1000:1000
 # Check directory traversal and the bundled template as the deployed task user.
-RUN node --input-type=module -e "await import('./scripts/prove-project.mjs'); await import('./scripts/prove-dns.mjs')"
+RUN node --input-type=module -e "await import('./scripts/prove-project.mjs'); await import('./scripts/prove-dns.mjs'); await import('./src/workspace-runtime.mjs')" \
+    && node scripts/workspace.mjs help >/dev/null
 ENTRYPOINT ["/usr/local/bin/employee-entrypoint"]
 # Each resident employee checks its deliveries and personal agenda in its own task.
 CMD ["node", "src/resident.mjs"]

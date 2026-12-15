@@ -1145,3 +1145,104 @@ dialog::backdrop {
 .preserve-lines { white-space:pre-wrap; overflow-wrap:anywhere; }
 .preference-range { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.6rem; }
 .preference-range .field { min-width:0; }
+
+/* The model report shares the console's panels and keeps token columns aligned. */
+.usage-controls {
+  container: model-usage / inline-size;
+}
+.usage-controls .resource-toolbar .field {
+  min-width: min(185px, 100%);
+}
+.usage-controls .resource-toolbar :is(input, select, button) {
+  min-height: 46px;
+}
+@container model-usage (max-width: 425px) {
+  .usage-controls .resource-toolbar .primary {
+    width: 100%;
+  }
+}
+.usage-controls .section-note {
+  margin-top: 0;
+}
+.usage-report {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.usage-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--paper);
+}
+.usage-totals dt {
+  color: var(--soft);
+  font-size: 14px;
+}
+.usage-totals dd {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+.usage-totals div:first-child dd {
+  color: var(--blue);
+}
+.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+  font-size: 14px;
+}
+.usage-table :is(td, th) {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 6px;
+}
+.usage-table th:first-child {
+  text-align: left;
+}
+.usage-table thead,
+.usage-table small {
+  color: var(--soft);
+}
+.usage-table small {
+  display: block;
+}
+.usage-report details {
+  margin-block: 14px;
+  font-size: 14px;
+}
+.usage-report summary {
+  color: var(--blue);
+  cursor: pointer;
+}
+@container model-usage (max-width: 720px) {
+  .usage-table, .usage-table tbody, .usage-table tr, .usage-table th {
+    display: block;
+  }
+  .usage-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .usage-table tr th {
+    background: var(--paper);
+  }
+  .usage-table td {
+    display: grid;
+    grid-template-columns: 35% minmax(0, 1fr);
+    gap: 0 6px;
+    padding: 6px;
+  }
+  .usage-table td::before {
+    content: attr(data-label);
+    color: var(--soft);
+    text-align: left;
+  }
+  .usage-table td small {
+    grid-column: 2;
+  }
+}

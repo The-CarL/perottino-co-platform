@@ -44,6 +44,8 @@ function githubFixture(bareRepo) {
         base: { ref: 'main', sha: pull.baseSha, repo: repoInfo },
       });
       if (path === '/pulls/1/reviews') return Response.json(reviews);
+      if (path === '/pulls/1/reviews/101') return Response.json(reviews[0]);
+      if (path === '/branches/main') return Response.json({ name: 'main', protected: true });
     }
     if (path === '/pulls/1/reviews' && init.method === 'POST') {
       assert.equal(init.headers.Authorization, 'Bearer app-fixture');
@@ -61,7 +63,7 @@ function githubFixture(bareRepo) {
     git: createGitHubProjects({ repository, getToken: async () => 'writer-fixture',
       getReviewerToken: async () => ({ token: 'app-fixture', actorId: appId }), fetchImpl }),
     open(branch, baseSha) {
-      pull = { number: 1, branch, baseSha, user: { id: writerId }, state: 'open', merged: false, draft: false };
+      pull = { number: 1, branch, baseSha, user: { id: writerId }, state: 'open', merged: false, draft: false, mergeable_state: 'clean' };
     },
     merged(mergeSha) { Object.assign(pull, { state: 'closed', merged: true, merge_commit_sha: mergeSha }); },
     reviews,
@@ -142,6 +144,14 @@ test('an employee tests before push and a separate checkout reviews and confirms
   assert.equal(review.publication.state, 'APPROVED');
   assert.deepEqual(provider.reviews.map(row => [row.user.id, row.commit_id]), [[appId, sha]]);
 
+  const readiness = () => projects.execute('ceo', 'project.review.status', target);
+  const status = await readiness();
+  assert.equal(status.current, true);
+  assert.equal(status.approved, true);
+  assert.deepEqual(status.github, {approvalValid:true,protectedBranch:true,mergeableState:'clean'});
+  provider.reviews[0].state='DISMISSED';
+  assert.equal((await readiness()).approved, false);
+  provider.reviews[0].state='APPROVED';
   const confirm = { ...target, requestId: 'confirm' };
   await assert.rejects(projects.execute('ceo', 'project.merge.confirm', confirm), error => error.status === 409);
   await git(reviewer, 'switch', 'main');

@@ -1,3 +1,4 @@
+import { roleDiagnostics } from './role-diagnostics.mjs';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -54,7 +55,7 @@ function readTrust(encoded) {
 
 const valid = (value, pattern) => typeof value === 'string' && pattern.test(value);
 const roleId = /^AROA[A-Z0-9]{12,124}$/;
-const conflict = () => fault(409, 'Application role identity, ownership, trust or policy does not match.');
+const conflict = () => Object.assign(fault(409,roleDiagnostics.ROLE_CONFLICT),{code:'ROLE_CONFLICT'});
 const fields = ['operation', 'service', 'name', 'agentId', 'requestId', 'roleId', 'commit', 'branch', 'author'];
 
 // The authenticated manager supplies the actor and request ID. The app supplies
@@ -75,15 +76,19 @@ export function createProjectRoles(env = process.env, { iam, pause = sleep, now 
 
   return async input => {
     const { operation, service, name, agentId, requestId, commit, branch, author } = input ?? {};
-    insist(['ensure','delete'].includes(operation) && valid(name, /^[a-z][a-z0-9-]{0,39}$/) &&
-      typeof service === 'string' && Object.hasOwn(roleServices, service) &&
-      valid(agentId, /^[\w-]{1,120}$/) && valid(requestId, /^[\w.:-]{1,160}$/) &&
-      Object.keys(input).every(k => fields.includes(k)), 400, 'Supply a role name and a supported application service.');
+    const check=(ok,code)=>{if (!ok) throw Object.assign(fault(400,roleDiagnostics[code]),{code});};
+    check(['ensure','delete'].includes(operation),'ROLE_OPERATION');
+    check(valid(name,/^[a-z][a-z0-9-]{0,39}$/),'ROLE_NAME');
+    check(typeof service==='string' && Object.hasOwn(roleServices,service),'ROLE_SERVICE');
+    insist(valid(agentId, /^[\w-]{1,120}$/) && valid(requestId, /^[\w.:-]{1,160}$/) &&
+      Object.keys(input).every(k => fields.includes(k)), 400, 'Supply a valid role request.');
     const deleting = operation === 'delete';
-    if (deleting) insist(valid(input.roleId, roleId), 400, 'Supply the IAM roleId returned by ensure.');
-    else insist(valid(commit, /^[a-f0-9]{40}$/) && valid(branch, /^[\w./-]{1,256}$/) &&
-      valid(author, /^[\p{L}\p{N} ._-]{1,256}$/u) && author.trim() === author && !input.roleId, 400,
-      'Supply the full projects commit, branch and author for this role.');
+    check(deleting ? valid(input.roleId,roleId) : input.roleId===undefined,'ROLE_ID');
+    if (!deleting) {
+      check(valid(commit,/^[a-f0-9]{40}$/),'ROLE_COMMIT');
+      check(valid(branch,/^[\w./-]{1,256}$/),'ROLE_BRANCH');
+      check(valid(author,/^[\p{L}\p{N} ._-]{1,256}$/u) && author.trim()===author,'ROLE_AUTHOR');
+    }
 
     const digest = createHash('sha256').update(JSON.stringify([scope,region,service,name])).digest('hex');
     const RoleName = prefix + roleServices[service].code + digest.slice(0, suffixLength);
@@ -93,7 +98,7 @@ export function createProjectRoles(env = process.env, { iam, pause = sleep, now 
       catch (error) {
         if (error.name === 'AccessDenied' || error.name === 'AccessDeniedException') {
           throw Object.assign(fault(403, 'IAM denied the application role operation. Check the reserved path and policy.'),
-            { awsDenial: iamDenial(command, roleArn) });
+            { code:'ROLE_DENIED', awsDenial: iamDenial(command, roleArn) });
         }
         // Even a dependency failure carrying a status or error message cannot
         // insert a provider response into the agent's journal.

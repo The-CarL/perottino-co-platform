@@ -1,6 +1,15 @@
+import { publicationSpec } from './project-git-review.mjs';
 import { fault, inspectSpec, insist, mergeSpec, pathFor, projectsRepository, reviewSpec, shaFormat, sourceFiles, taskBranch } from './project-source.mjs';
 import { operationEvent, operationFailure } from './telemetry.mjs';
 import { getProjectsReviewerCredential } from './project-reviewer-credential.mjs';
+
+function approvalReference(review) {
+  if (!review) return undefined;
+  const {reviewId,reviewerId,decision}=reviewSpec(review);
+  const id=review.publication?.id;
+  insist(decision==='approve' && Number.isSafeInteger(id) && id>0,400,'A published GitHub approval is required.');
+  return {reviewId,reviewerId,decision,publication:{id}};
+}
 
 export function createGitHubProjects({ repository: configured, getToken, getReviewerToken, fetchImpl=fetch }) {
   const repository=projectsRepository(configured);
@@ -103,7 +112,7 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
   }
   async function publishReview(input,decision) {
     const handoff = mergeSpec(input,repository);
-    const {reviewerId,reviewId,decision:outcome} = reviewSpec(decision);
+    const {reviewerId,reviewId,decision:outcome,publicSummary} = publicationSpec(decision);
     const reviewer = await getReviewerToken?.();
     insist(typeof reviewer?.token === 'string' && Number.isSafeInteger(reviewer.actorId) &&
       reviewer.actorId > 0,503,'Enroll the projects reviewer GitHub App to publish a review.','reviewer_unconfigured');
@@ -120,7 +129,9 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
     const event = outcome === 'approve' ? 'APPROVE' : 'REQUEST_CHANGES';
     const state = outcome === 'approve' ? 'APPROVED' : 'CHANGES_REQUESTED';
     const text = 'Project peer review by `' + reviewerId + '` for `' + handoff.sha + '`: ' +
-      (outcome === 'approve' ? 'approved.' : 'changes requested.') + '\n\n<!-- perottino-peer-review:' + reviewId + ' -->';
+      (outcome === 'approve' ? 'approved.' : 'changes requested.') +
+      (publicSummary ? '\n\nReview findings: '+publicSummary.split(',').map(label=>label.replaceAll('-',' ')).join(', ')+'.' : '') +
+      '\n\n<!-- perottino-peer-review:' + reviewId + ' -->';
     const reviews = path + '/reviews';
     function receipt(row) {
       if (row?.body !== text || row.commit_id !== handoff.sha || row.user?.id !== actorId) return null;
@@ -150,16 +161,46 @@ export function createGitHubProjects({ repository: configured, getToken, getRevi
     await readOpenPull();
     return published;
   }
-  async function confirmMerge(input) {
+  async function approvalStatus({api,path},pr,review) {
+    const ref=approvalReference(review);
+    const [branch,row]=await Promise.all([
+      api('/branches/'+encodeURIComponent(pr.base.ref)),
+      ref && api(path+'/reviews/'+ref.publication.id,{allow:[404]}),
+    ]);
+    // The receipt ID was verified against the App identity at publication.
+    // GitHub may dismiss that receipt without changing the commit SHA.
+    const approvalValid=Boolean(ref && row?.id===ref.publication.id && row.state==='APPROVED' &&
+      row.commit_id===pr.head.sha && row.user?.id && row.user.id!==pr.user?.id &&
+      row.body?.includes('<!-- perottino-peer-review:'+ref.reviewId+' -->'));
+    const protectedBranch=branch.name===pr.base.ref && branch.protected===true;
+    return {approvalValid,protectedBranch};
+  }
+  async function reviewReadiness(input,review) {
+    const handoff=mergeSpec(input,repository);
+    const session=await pullSession(handoff);
+    const pr=await session.readPull();
+    insist(pr.state==='open' && !pr.merged,409,'An open pull request is required.');
+    const status=await approvalStatus(session,pr,review);
+    // Branch protection and mergeability are advisory. Required CI results
+    // and approvals are enforced by the repository's rules on the merge.
+    const latest=await session.readPull();
+    insist(latest.state==='open' && !latest.merged,409,'The pull request is closed.');
+    return {...status,mergeableState:latest.draft ? 'draft' : latest.mergeable_state??'unknown'};
+  }
+  async function confirmMerge(input,review) {
     const handoff = mergeSpec(input,repository);
-    const {readPull} = await pullSession(handoff);
-    const pr = await readPull();
+    const session = await pullSession(handoff);
+    const pr = await session.readPull();
     insist(pr.merged === true && pr.state === 'closed',409,'The reviewed pull request has not merged.');
+    if (review) {
+      const status=await approvalStatus(session,pr,review);
+      insist(status.approvalValid && status.protectedBranch,409,'A protected branch and an active GitHub approval are required.');
+    }
     insist(shaFormat.test(pr.merge_commit_sha),503,'GitHub has not confirmed the merge commit.');
     return {sha:handoff.sha,mergeSha:pr.merge_commit_sha,prNumber:pr.number,
       ...(typeof pr.merged_at === 'string' && Number.isFinite(Date.parse(pr.merged_at)) && {mergedAt:pr.merged_at})};
   }
-  return {repo:repository,inspectPull,readSnapshot,publishReview,confirmMerge};
+  return {repo:repository,inspectPull,readSnapshot,publishReview,reviewReadiness,confirmMerge};
 }
 
 export function createRemoteProjectGit({functionName=process.env.PEROTTINO_PROJECTS_GIT_ARN,repository:configured=process.env.PEROTTINO_PROJECTS_REPOSITORY,client}={}) {
@@ -184,13 +225,14 @@ export function createRemoteProjectGit({functionName=process.env.PEROTTINO_PROJE
     repo:repository,
     inspectPull:input=>invoke('inspectPull',inspectSpec(input),undefined,input),
     readSnapshot:handoff=>invoke('readSnapshot',mergeSpec(handoff,repository),undefined,handoff),
-    confirmMerge:handoff=>invoke('confirmMerge',mergeSpec(handoff,repository),undefined,handoff),
-    publishReview:(handoff,review)=>invoke('publishReview',mergeSpec(handoff,repository),reviewSpec(review),handoff),
+    reviewReadiness:(handoff,review)=>invoke('reviewReadiness',mergeSpec(handoff,repository),approvalReference(review),handoff),
+    confirmMerge:(handoff,review)=>invoke('confirmMerge',mergeSpec(handoff,repository),approvalReference(review),handoff),
+    publishReview:(handoff,review)=>invoke('publishReview',mergeSpec(handoff,repository),publicationSpec(review),handoff),
   };
 }
 
 const gitOperations=new Map([['inspectPull','git.inspect'],['readSnapshot','git.snapshot'],
-  ['publishReview','git.review'],['confirmMerge','git.confirm_merge']]);
+  ['publishReview','git.review'],['reviewReadiness','git.inspect'],['confirmMerge','git.confirm_merge']]);
 
 function configuredGit() {
   return createGitHubProjects({

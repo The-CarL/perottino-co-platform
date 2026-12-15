@@ -1,6 +1,7 @@
 import { App, CfnOutput, CfnResource, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import { projectDatabasePrefix } from './project-data.mjs';
 import { projectRoleStatements } from './project-roles.mjs';
+import { customerAuthEnvironment } from './project-auth.mjs';
 import { projectDnsAccess } from './project-dns.mjs';
 import { projectDeploymentAccess, projectManagedPolicies, applicationRolePolicy } from './project-permissions.mjs';
 import { bucketName, infrastructureNames } from './naming.mjs';
@@ -213,7 +214,8 @@ export function synthHosted(config, provenance, outdir) {
         PEROTTINO_FACTORY_MANAGER_ARN: functionArn('ManagerFn'), PEROTTINO_BEDROCK_MODEL: config.bedrockModel,
         PEROTTINO_WORKSPACE: '/work', PEROTTINO_PROJECTS_REPOSITORY: projectsRepo,
         PEROTTINO_PROJECT_AWS_PREFIX: projects.prefix, PEROTTINO_PROJECT_AWS_SCOPE: scope,
-        ...dns.env, PEROTTINO_PROJECT_BUCKET_PREFIX: projects.bucketPrefix,
+        ...dns.env, ...customerAuthEnvironment(config.customerAuth,region,dns.domain,config.projectDns?.sites),
+        PEROTTINO_PROJECT_BUCKET_PREFIX: projects.bucketPrefix,
         PEROTTINO_PROJECT_RDS_PREFIX: projectDatabasePrefix(scope),
         PEROTTINO_PROJECT_SECRET_PREFIX: '/factory/'+scope+'/projects/',
         PEROTTINO_PROJECT_RUNTIME_ROLE_ARN: arn(projectRuntime), PEROTTINO_PROJECT_AWS_TAGS: JSON.stringify(workloadTags),

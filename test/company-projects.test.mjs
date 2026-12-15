@@ -398,3 +398,64 @@ test('a missing reviewer App produces an actionable unapproved receipt until a l
   assert.equal(after.publication.state,'APPROVED');
   assert.equal(after.reason,undefined);
 });
+
+test('employee handoffs can advance, review and confirm independent PRs on the same project',async t=>{
+  const f=await fixture(t);
+  const heads=new Map(),published=[];
+  const git={
+    repo:'local:projects',
+    async inspectPull({projectId,prNumber,branch,sha}) {
+      if (heads.get(prNumber)!==sha) throw Object.assign(Error('Replaced head'),{status:409});
+      return {repo:this.repo,path:'apps/'+projectId,branch,baseSha:'0'.repeat(40),
+        sha,pr:{local:true,url:null,number:prNumber}};
+    },
+    async publishReview(h,r) {
+      published.push(r);
+      return {id:r.reviewId,url:null,sha:h.sha,prNumber:h.pr.number,state:r.decision==='approve'?'APPROVED':'CHANGES_REQUESTED'};
+    },
+    async confirmMerge(h,r) {
+      assert.equal(r.publication.sha,h.sha);
+      return {sha:h.sha,prNumber:h.pr.number,mergeSha:'e'.repeat(40)};
+    },
+  };
+  const {execute}=f.open(git);
+  const {project}=await execute('engineer','project.create',{name:'Parallel work',requestId:'new'});
+  function head(prNumber,letter,previousSha) {
+    const commitSha=letter.repeat(40);
+    heads.set(prNumber,commitSha);
+    return {projectId:project.id,prNumber,branch:'pr-'+prNumber,commitSha,previousSha,requestId:'publish-'+letter};
+  }
+  const a=head(1,'a'),b=head(2,'b');
+  const submit=(actor,h)=>execute(actor,'project.handoff',h);
+  await Promise.all([submit('engineer',a),submit('unrelated',b)]);
+  const status=h=>execute('owner','project.review.status',h);
+  const review=(h,extra={})=>execute('ceo','project.review',{...h,decision:'approve',note:'internal',
+    requestId:'review-'+h.requestId,publicSummary:'tests-passed, accessibility',...extra});
+  const confirm=h=>execute('ceo','project.merge.confirm',{...h,requestId:'confirm-'+h.requestId});
+  await rejects(review(a,{publicSummary:'internal text'}),400);
+  await rejects(review(a,{publicSummary:'tests-failed'}),400);
+  await rejects(execute('engineer','project.review',{...a,decision:'approve',note:'self'}),403);
+  await Promise.all([review(a),review(b)]);
+  assert.equal(published.length,2);
+  assert.ok(published.every(r=>r.publicSummary==='tests-passed,accessibility' && !('note' in r)));
+  await rejects(review(a,{publicSummary:'tests-passed'}),409);
+  assert.equal((await status(a)).approved,true);
+  assert.equal((await status(b)).approved,true);
+
+  const revised=head(2,'c',b.commitSha);
+  assert.equal((await status(b)).approved,false); // Git advanced before a new catalog entry
+  await rejects(submit('engineer',revised),409);
+  await rejects(submit('unrelated',{...revised,previousSha:a.commitSha}),409);
+  await submit('unrelated',revised);
+  assert.equal((await status(b)).current,false);
+  assert.equal((await status(revised)).approved,false);
+  await rejects(review(b,{requestId:'stale-review'}),409);
+  await rejects(confirm(b),409);
+  await rejects(confirm(revised),409);
+  assert.equal((await status(a)).approved,true);
+  await review(revised);
+  const receipts=await Promise.all([confirm(a),confirm(revised)]);
+  assert.deepEqual(receipts.map(r=>r.merge.sha),[a.commitSha,revised.commitSha]);
+  assert.equal((await status(a)).approved,false);
+  assert.deepEqual(await confirm(revised),receipts[1]);
+});

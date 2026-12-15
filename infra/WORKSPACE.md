@@ -22,6 +22,10 @@ Use the target region in `AWS_REGION` and the task credentials already provided.
 
 Prefer managed services with low idle cost. Compare operational load, latency, limits, usage costs and recovery before choosing. Function URLs support HTTP, including response streaming. They cannot host a persistent WebSocket server. Use the REST API when you need gateway routing. V2 HTTP and WebSocket API resources have different ownership rules and are outside this grant. ECS permissions cover tagged cluster creation, inspection and removal. Application task launches, ECS services, load balancers, App Runner and Amplify fall outside these grants. Preserve existing networks, shared resources, other DNS zones, platform secrets and IAM settings. Never add ownership tags to claim an existing resource. If a capability is essential, evaluate feasible alternatives and document the specific unmet requirement for the lead.
 
+## Discover available tools
+
+Call `capabilities.list` for current actions and configured integrations. Read the directory for reporting lines and hiring capacity. Use `cost.usage` only with reporting access. A tool being listed does not prove a specific provider operation will succeed. If a request returns a field error, fix the field. For a cloud denial capture the operation, resource reference and relevant tag or policy requirement, check the deployed state and try an authorized alternative. Avoid repeating an unchanged request.
+
 ## Application roles
 
 Use `application.role` from a network-enabled workspace when the default Lambda role is insufficient or a build needs a service role. Supply `operation=ensure`, a stable lowercase application `name` (up to 40 letters, digits and hyphens, beginning with a letter), `service` (`lambda`, `codebuild` or `ecs`), and the projects Git `commit` (full SHA), `branch` and `author`. Use the returned `roleArn` for the matching AWS service. Save its `roleId` for retirement. Retry propagation delays with the same name and service. A role grants no new provisioning authority.
@@ -71,8 +75,27 @@ To update a name after confirming ownership, use `update-stack` with the same fl
 
 When `PEROTTINO_PROJECT_CERTIFICATE_ARN` is set, reuse the platform ACM certificate for a single label such as `game.$PEROTTINO_PROJECT_DOMAIN`. Check its status and covered names with `aws acm describe-certificate --region us-east-1 --certificate-arn "$PEROTTINO_PROJECT_CERTIFICATE_ARN"`. Include the ARN and exact alias in the endpoint configuration you propose. Keep the validation CNAME intact. Never request a duplicate certificate or try to retrieve a private key. The wildcard excludes the bare zone and nested names.
 
-DNS alone cannot establish HTTPS. For an operator-configured CloudFront site, use the distribution's CNAME target for its approved alias. A CNAME directly to a Lambda URL does not give the app a valid custom-domain certificate. Employees can inspect the tagged distribution and certificate and submit invalidations. Only the operator provisions or changes these resources. Verify resolution, TLS, public content and protected routes before sharing a link.
+DNS alone cannot establish HTTPS. A CNAME directly to a Lambda URL does not give the app a valid custom-domain certificate. Use a mapped HTTPS site when available. Otherwise propose an endpoint with the exact alias to the operator. Verify public DNS, TLS, content and access to protected routes before sharing a link.
+
+## Publish a mapped HTTPS site
+
+Use `capabilities.list` for the capabilities configured on this turn. If `PEROTTINO_PROJECT_HTTPS_SITES` exists, read its public list of `host` and `functionName` pairs. Agree on the site with the delivery owner, confirm ownership, and use that exact function name in your project stack. Use a public HTTPS Lambda URL and apply all required project tags and release provenance directly to the function. Enforce access checks at the app since the origin is public too. Never derive an OAuth callback from a request's Host header.
+
+1. Check `node /app/scripts/publish-site.mjs status <label>` and verify the origin independently.
+2. Run `node /app/scripts/publish-site.mjs publish <label>`. It creates a separate record-only stack for an unused name. Wait for completion, inspect its state and repeat publish to enable the mapped endpoint. A DNS conflict needs investigation. Preserve existing records.
+3. Check status and wait for CloudFront deployment. Verify the public hostname in a fresh browser, including an authenticated route if applicable. Retain the origin, DNS stack, release commit, endpoint, operations owner and rollback steps in the shared handoff.
+4. To withdraw a site, `disable` stops the distribution after propagation. It leaves the DNS record and direct origin in place. Also restrict the origin if access needs to end.
+
+## Customer accounts
+
+When `PEROTTINO_PROJECT_CUSTOMER_AUTH` is set, parse its JSON. Use those public Cognito settings for the registered application only. Its exact `CallbackUrl` is the route to serve and `LogoutUrl` is the return destination. Keep the application HTTPS hostname stable across releases. Customers sign themselves up, verify email, sign back in and recover passwords through the managed login UI at `LoginOrigin`. Offer Google only when `GoogleEnabled` equals the string `"true"`. Native sign-up also accepts Gmail addresses.
+
+Use authorization code with S256 PKCE, a random state and nonce per transaction, and the exact callback. Validate signatures against the pinned `Issuer`, client binding to `ClientId`, expiry, token use and verification status. Keep sessions in a durable shared store for multiple instances and use Secure HttpOnly cookies. Identify the owner by issuer and subject. Enforce resource access server-side, including from the direct origin. End both the application and Cognito sessions at logout. Keep passwords, codes, cookies, tokens, private keys and secret values out of logs, shared files, chat and screenshots.
+
+Exercise first registration with an authorized mailbox, confirmation, sign-out, return, recovery, isolation across customers and persistence. Label any untested or blocked steps explicitly. A working sign-in page alone does not establish a successful customer journey.
 
 ## Review the experience
+
+For a server or browser session spanning turns, see [resident tools](RESIDENT-TOOLS.md) and run `node /app/scripts/workspace.mjs help`. A task replacement starts an empty local workspace.
 
 For trusted local builds, start the app on loopback. In Node use `const {chromium} = require('/app/node_modules/playwright-core')` and `await chromium.launch({executablePath:'/usr/bin/chromium-headless-shell'})`. Reuse one browser with separate contexts for different users. Close it after testing. Use the managed browser for the public entry point and untrusted pages. Review first use on small and large screens, keyboard navigation, recovery from mistakes and concurrent use. Share findings and evidence with the author and verify fixes independently.

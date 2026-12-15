@@ -33,7 +33,103 @@ function costReportContent(report) {
   return body;
 }
 
+const usageDimensions = {employee:'Employee',model:'Model',activity:'Activity',trigger:'Trigger',project:'Project'};
+const usageCount = n => n === null ? 'Unknown' : n.toLocaleString();
+const usageDollars = n => n === null ? 'Unavailable' : n > 0 && n < 0.0001 ? '<$0.0001'
+  : n.toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:4});
+
+function modelUsageContent(report) {
+  const {start,end,groupBy,totals,rateCard,rows} = report;
+  const result=el('div',{class:'usage-report'},
+    el('p',{class:'section-note'},'From '+start+' until '+end+' (exclusive, UTC)'));
+  if (!totals.calls) {
+    result.append(el('p',{},'No employee model calls recorded for this period in the current run.'));
+    return result;
+  }
+  const metrics=[
+    ['Estimated USD',usageDollars(totals.estimatedUsd)],
+    ['SDK calls',usageCount(totals.calls)],
+    ['Input tokens',usageCount(totals.inputTokens)],
+    ['Cached input',usageCount(totals.cachedInputTokens)],
+    ['Output tokens',usageCount(totals.outputTokens)],
+  ];
+  result.append(el('dl',{class:'usage-totals'},metrics.map(([title,value])=>
+    el('div',{},el('dt',{},title),el('dd',{},value)))));
+  const warnings=[];
+  const unpriced=totals.calls-totals.pricedCalls-totals.missingUsageCalls;
+  if (totals.missingUsageCalls) warnings.push(usageCount(totals.missingUsageCalls)+(totals.missingUsageCalls===1?' call lacked':' calls lacked')+' token counts.');
+  if (unpriced) warnings.push(usageCount(unpriced)+(unpriced===1?' call had':' calls had')+' no matching rate.');
+  if (totals.missingCacheCalls) warnings.push('Missing cache counts use the full input price.');
+  const coverage='The estimate covers '+usageCount(totals.pricedCalls)+' of '+usageCount(totals.calls)+' SDK '+(totals.calls===1?'call.':'calls.');
+  result.append(el('p',{class:warnings.length?'error':'section-note'},[coverage,...warnings].join(' ')));
+
+  const columns=[['calls','Calls'],['failedCalls','Failed'],['inputTokens','Input'],['cachedInputTokens','Cached'],
+    ['outputTokens','Output'],['estimatedUsd','Est. USD']];
+  const table=el('table',{class:'usage-table','aria-label':'Model usage by '+groupBy},
+    el('thead',{},el('tr',{},el('th',{scope:'col'},usageDimensions[groupBy]),
+      columns.map(([,title])=>el('th',{scope:'col'},title)))));
+  const tbody=el('tbody',{});
+  for (const row of rows) {
+    const title = groupBy==='employee' ? summaryName(row.key) : row.key==='unallocated' ? 'Unallocated'
+      : ['activity','trigger'].includes(groupBy) ? label(row.key) : row.key;
+    tbody.append(el('tr',{},el('th',{scope:'row'},title),columns.map(([key,name])=>
+      el('td',{'data-label':name},key==='estimatedUsd'
+        ? [usageDollars(row[key]),row.pricedCalls<row.calls ? el('small',{},row.pricedCalls+' of '+row.calls+' priced') : null]
+        : usageCount(row[key])))));
+  }
+  table.append(tbody);
+  const assumptions=el('details',{},el('summary',{},'Coverage and provisional rates'),
+    el('p',{},'Each call is one employee SDK decision attempt. A decision can use several tools or provider requests. '+
+      'Cached input is included in input tokens. Reasoning is included in output tokens.'),
+    facts([['Failed decisions',usageCount(totals.failedCalls)],['No known project',usageCount(totals.unallocatedCalls)],
+      ['Reported cache writes',usageCount(totals.cacheWriteInputTokens)],
+      ['Reported reasoning tokens',usageCount(totals.reasoningOutputTokens)],['Pricing basis',rateCard.version+' · '+rateCard.unit],
+      ...Object.entries(rateCard.profiles).map(([id,p])=>[id,usageDollars(p.input)+' input · '+
+        usageDollars(p.cachedInput)+' cached input · '+usageDollars(p.output)+' output'])]),
+    el('p',{},'The current rates apply to the selected period. Calls can be missing if reporting failed. '+
+      'Check AWS Billing for actual charges. The AWS report below can overlap with this estimate.'));
+  result.append(table,assumptions);
+  return result;
+}
+
+function modelUsagePanel(token) {
+  const start=textControl('usageStart','',{type:'date',required:false});
+  const end=textControl('usageEnd','',{type:'date',required:false});
+  const group=optionSelect('usageDimension',Object.entries(usageDimensions),'employee');
+  const output=el('div',{'aria-live':'polite'});
+  const runButton=btn('View usage',()=>load([]),{class:'primary'});
+  async function load(cursors) {
+    for (const control of [start,end,group,runButton]) control.disabled=true;
+    output.replaceChildren(el('p',{},'Loading usage…'));
+    try {
+      const input={groupBy:group.value,after:cursors.at(-1)};
+      if (start.value) input.start=start.value;
+      if (end.value) input.end=end.value;
+      const {report}=await api('cost.usage',input);
+      if (token!==revision) return;
+      output.replaceChildren(modelUsageContent(report));
+      if (report.nextAfter || cursors.length) {
+        const nav=el('div',{class:'resource-toolbar'},
+          btn('Previous',()=>load(cursors.slice(0,-1)),{disabled:!cursors.length}),
+          btn('Next',()=>load([...cursors,report.nextAfter]),{disabled:!report.nextAfter}),
+          el('span',{},'Page '+(cursors.length+1)+' · '+report.groupCount+' groups'));
+        output.append(nav);
+      }
+    } catch (error) {
+      if (token===revision) output.replaceChildren(el('p',{class:'error'},error.message));
+    } finally {
+      for (const control of [start,end,group,runButton]) control.disabled=false;
+    }
+  }
+  for (const control of [start,end,group]) control.onchange=()=>output.replaceChildren();
+  return panel('Employee model usage',el('div',{class:'panel-pad usage-controls'},
+    el('p',{class:'section-note'},'Review this run’s token counts and provisional cost estimates. Leave dates blank for this month in UTC.'),
+    el('div',{class:'resource-toolbar'},field('Group by',group),field('From (UTC)',start),field('Until (exclusive, UTC)',end),runButton),
+    output));
+}
+
 async function companyCostsPage(body,token) {
+  body.append(modelUsagePanel(token));
   const start=textControl('start','',{type:'date'}),end=textControl('end','',{type:'date'});
   const result=el('div',{'aria-live':'polite'});
   const reportButton=btn('Run report',async()=>{
@@ -49,7 +145,7 @@ async function companyCostsPage(body,token) {
       if(token===revision)result.replaceChildren(el('p',{},error.message));
     }finally{reportButton.disabled=false;}
   });
-  body.append(panel('AWS cost report',el('div',{class:'stack'},
+  body.append(panel('AWS cost report',el('div',{class:'panel-pad stack'},
     el('p',{},'Includes charges attributed to this company’s assessment tag in the deployment account. Untagged, shared and delayed charges can be absent.'),
     el('p',{},'Leave dates blank for the current UTC month to date. Each run queries Cost Explorer and can incur API request charges.'),
     el('div',{class:'resource-toolbar'},field('From (UTC)',start),field('Until (exclusive, UTC)',end),reportButton),result)));
@@ -57,7 +153,7 @@ async function companyCostsPage(body,token) {
   if(!people.length)return;
   const who=optionSelect('employee',people.map(p=>[p.id,p.name+' · '+p.role]),people[0].id);
   const grant=el('div',{'aria-live':'polite'});
-  const grantBody=el('div',{class:'stack'},field('Employee',who),grant);
+  const grantBody=el('div',{class:'panel-pad stack'},el('p',{},'This permission covers both employee model usage and AWS cost reports.'),field('Employee',who),grant);
   body.append(panel('Report access',grantBody));
   let selection=0;
   async function load() {
@@ -70,7 +166,7 @@ async function companyCostsPage(body,token) {
       try{await change('cost.access.set',{employeeId:id,allowed:!allowed});await load();}
       finally{toggle.disabled=false;}
     });
-    grant.replaceChildren(el('p',{},allowed?'This employee can request AWS cost reports.':'This employee has no AWS cost report access.'),toggle);
+    grant.replaceChildren(el('p',{},allowed?'This employee can request both reports.':'This employee has no report access.'),toggle);
   }
   who.onchange=()=>run(load);
   await load();

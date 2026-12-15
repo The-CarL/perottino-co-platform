@@ -5,6 +5,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { checkCompanyDecision, companySdkDecision, localCompanyDecision } from './company-decisions.mjs';
 import { capabilitiesFor, useCapability, capabilityFields } from './company-capabilities.mjs';
 import { withSpan, operationEvent, operationFailure, spanAttributes } from './telemetry.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { roleDiagnostics } from './role-diagnostics.mjs';
 import { retirementTeam } from './headcount.mjs';
 import { isChiefExecutive } from './executive.mjs';
 
@@ -21,11 +23,23 @@ const managerCheckMs = 120_000;
 const hiringErrors = new Map([
   ['DIRECT_REPORT_LIMIT','Direct report limit reached. Replan with the existing team.'],
   ['EMPLOYEE_LIMIT','Company headcount limit reached. Replan with the existing team.'],
+  ['HIRING_DELEGATION_DENIED','Check hiringCapacity.canDelegateHiring. If unavailable, hire an individual contributor or use the promotion process.'],
+  ['HIRING_DELEGATION_LIMIT','Use the same project, a subset of granted roles and a smaller delegationDepth. Check maxDirectReports.'],
   ['HIRING_GRANT_SCOPE','The project or role is outside your hiring grant. Check the allowed project and roles.'],
   ['HIRING_GRANT_INACTIVE','You no longer have an active hiring grant.'],
   ['GOVERNANCE_CHANGED','Hiring authority changed during the request. Check the current directory and grant.'],
   ['EMPLOYEE_IDENTITY_TAKEN','The generated employee identity is already in use.'],
 ]);
+
+// The closest owner policy wins. An employee-level base model pin takes
+// precedence over a less specific route. Personal preferences cannot set routes.
+export function inferenceSettings(runtime,kind) {
+  const {settings,origins={}}=runtime;
+  const key={mail:'mailModelId',message:'chatModelId',pulse:'initiativeModelId'}[kind];
+  const rank=origin=>({employee:3,role:2,company:1})[origin?.split('#')[0]] ?? 0;
+  const route=key && settings[key] && rank(origins[key])>=rank(origins.modelId);
+  return {...pick(settings,['modelId','reasoningEffort']),...(route && {modelId:settings[key]})};
+}
 
 function rosterContext(actor,directory) {
   const people=directory.agents.filter(person=>person.desiredState!=='fired').map(employee);
@@ -279,12 +293,12 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
   let runtimeSettings,entry;
   try {
     runtimeSettings=await adoptSettings(polled,execute);
+    await onSettings(runtimeSettings);
     if (!runtimeSettings) {
       await release(unit,execute);
       onWakeAt(now()+1000);
       return 'idle';
     }
-    onSettings(runtimeSettings);
     if (inboxes.waitingForDelivery) {
       if (inboxes.retryAt) onWakeAt(inboxes.retryAt);
       return 'idle';
@@ -383,7 +397,8 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
             onWakeAt(now()+1000);
             return 'idle';
           }
-          const choice=checkCompanyDecision(await decide(modelContext,signal,{settings:pick(settings,['modelId','reasoningEffort']),
+          const choice=checkCompanyDecision(await decide(modelContext,signal,{settings:inferenceSettings(runtimeSettings,ctx.kind),
+            onModelUsage:input=>command('cost.record',input,AbortSignal.timeout(2000)),
             onNativeActivity:event=>{
               for (const denial of event.denials ?? []) {
                 operationFailure('aws.denied',{agent_id:actor.id,work_id:id,status:'denied',awsAction:denial.action,
@@ -437,6 +452,14 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
               }
               if (decision.op==='employee.fire' && !decision.input.expectedEmployeeIds)
                 return {error:'The previous dismissal lacked a confirmed team. Check the directory before deciding again.'};
+              // Deterministic field failures are safe to reuse within this turn.
+              // Never infer success or suppress a retry from an uncertain write.
+              if (decision.op==='application.role') {
+                const prior=entry.steps.slice(0,index).find(step=>step.decision.op===decision.op &&
+                  Object.hasOwn(roleDiagnostics,step.result?.code) &&
+                  !['ROLE_DENIED','ROLE_CONFLICT'].includes(step.result.code) && isDeepStrictEqual(step.decision.input,decision.input));
+                if (prior) return {code:prior.result.code,error:'Same invalid request. Change the field before retrying. '+roleDiagnostics[prior.result.code]};
+              }
               return await applyTool(unit,ctx,execute,browse,signal,requestId,decision);
             }
             catch (error) {
@@ -451,6 +474,8 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
                   ? 'The browser action may have succeeded. Verify its outcome before any repeat. Read browser.list for open actions.'
                   : 'The browser rejected this action before it took effect.'};
               }
+              if (decision.op==='application.role' && Object.hasOwn(roleDiagnostics,error.code))
+                return {code:error.code,error:roleDiagnostics[error.code]};
               if (decision.op==='employee.hire' && hiringErrors.has(error.code))
                 return {code:error.code,error:hiringErrors.get(error.code)};
               if (decision.op==='employee.fire' && error.status===409)
@@ -504,8 +529,19 @@ export async function runCompanyPulse({actor,execute:command,decide,browse,signa
   });
 }
 
-export async function runCompanyResident({ actor, execute, workerId, browse, signal, now = Date.now,
+export async function runCompanyResident({ actor, execute:command, workerId, browse, signal, now = Date.now, onWorkspaceAccess,
   wait = (ms,s) => sleep(ms,undefined,{signal:s}), reportFailure = () => {} }) {
+  // A busy turn can lose its binding before the next nominal pulse.
+  const execute = async (op,input,abortSignal) => {
+    try {
+      const result = await command(op,input,abortSignal);
+      if (op === 'worker.heartbeat' && !result.active) await onWorkspaceAccess?.(false);
+      return result;
+    } catch (error) {
+      if (error.code === 'MANAGER_DENIED' || error.code === 'BINDING_PENDING') await onWorkspaceAccess?.(false);
+      throw error;
+    }
+  };
   let heartbeat = 0, failures = 0, idleMs=30_000;
   const startupDeadline = now() + 30_000;
   let bound = false;
@@ -516,7 +552,10 @@ export async function runCompanyResident({ actor, execute, workerId, browse, sig
       const state = await runCompanyPulse({ actor,execute,workerId,browse,signal,now,
         nativeWorkspace:Boolean(process.env.PEROTTINO_WORKSPACE),
         onWakeAt:value=>{nextWakeAt=value;},
-        onSettings:runtime=>{if(runtime?.settings?.pulseSeconds)idleMs=runtime.settings.pulseSeconds*1000;} });
+        onSettings:runtime=>{
+          if (runtime?.settings?.pulseSeconds) idleMs=runtime.settings.pulseSeconds*1000;
+          return onWorkspaceAccess?.(runtime?.settings?.networkAccess === true);
+        } });
       bound = true;
       delay = state === 'idle' ? Math.min(idleMs,Math.max(1000,(nextWakeAt ?? Infinity)-now())) : 1000;
       if (state === 'deferred' || now()+delay > heartbeat) {

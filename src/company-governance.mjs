@@ -35,11 +35,12 @@ function clean(row) {
 function authorityView(row) {
   if (!row) return null;
   const fields = ['id','employeeId','active','projectId','roles','maxDirectReports','proposalId','proposedBy',
-    'evidenceTaskIds','evidenceAgendaRevisions','artifacts','firstHireCase','status','createdAt','approvedBy','approvedAt','revision','allowCeoPromotions'];
+    'evidenceTaskIds','evidenceAgendaRevisions','artifacts','firstHireCase','status','createdAt','approvedBy','approvedAt','revision','allowCeoPromotions',
+    'allowHiringDelegation','grantId','grantedBy','delegationDepth'];
   return Object.fromEntries(fields.filter(key=>Object.hasOwn(row,key)).map(key=>[key,row[key]]));
 }
 function policyFor(row) { return {...defaultPolicy,...authorityView(row)}; }
-const grantIdFor = grant => grant?.proposalId ?? (grant ? 'bootstrap' : undefined);
+const grantIdFor = grant => grant?.proposalId ?? grant?.grantId ?? (grant ? 'bootstrap' : undefined);
 function write([pk,sk],old,value) {
   return {pk,sk,expect:old?.version ?? null,value:value && {...clean(old),...value}};
 }
@@ -50,7 +51,7 @@ function ordered(value) {
 }
 function grantFor(id,row,policy,chiefId) {
   // A former chief's stored bootstrap grant never becomes a delegated grant.
-  if (id !== chiefId) return row?.proposalId ? authorityView(row) : null;
+  if (id !== chiefId) return row?.proposalId || (row?.grantId && row.grantedBy) ? authorityView(row) : null;
   return {...(authorityView(row) ?? {employeeId:id,active:true,projectId:'*',roles:['*']}),maxDirectReports:policy.maxDirectReports};
 }
 // grantFor applies the company limit to the chief's bootstrap grant. A
@@ -62,6 +63,26 @@ function authorityScope(input,policy) {
   const normalized = [...new Set(roles.map(role=>text(role,120).toLowerCase()))];
   requireThat(!normalized.includes('*'),400,'Specify individual hiring roles.');
   return {projectId:id(input.projectId),roles:normalized,maxDirectReports:integer(input.maxDirectReports,1,policy.maxDirectReports)};
+}
+
+// Delegation is a separate owner opt-in. The chief can issue a bounded
+// grant. A recipient can only pass on a subset and must spend one level.
+function canDelegate(policy,grant,isChief) {
+  return policy.allowHiringDelegation === true && (isChief || grant?.delegationDepth > 0);
+}
+function grantAtHire(actor,input,policy,grant,isChief) {
+  if ([input.hiringRoles,input.maxDirectReports,input.delegationDepth].every(value=>value === undefined)) return;
+  if (!canDelegate(policy,grant,isChief)) deny('HIRING_DELEGATION_DENIED');
+  try {
+    const scope = authorityScope({...input,roles:input.hiringRoles},policy);
+    const delegationDepth = integer(input.delegationDepth ?? 0,0,isChief ? maxCompanyEmployees-1 : grant.delegationDepth-1);
+    if (!isChief && (scope.projectId !== grant.projectId || scope.maxDirectReports > grant.maxDirectReports ||
+        scope.roles.some(role=>!grant.roles.includes(role)))) deny('HIRING_DELEGATION_LIMIT');
+    return {...scope,delegationDepth,active:true,grantedBy:actor,grantId:digest([actor,'employee.hire',input.requestId])};
+  } catch (err) {
+    if (err.status !== 400) throw err;
+    throw error(400,err.message,'HIRING_DELEGATION_LIMIT');
+  }
 }
 
 // A permit is a process-local capability created by hire/fire after checking the current grant.
@@ -166,8 +187,10 @@ export function createGovernance({records,store}) {
     return {canHire,hiringCapacity:{
       headcount:current.length,employeeLimit,directReports,directReportLimit,
       remainingHires:Math.max(0,Math.min(employeeLimit-current.length,directReportLimit-directReports)),
+      ...(canDelegate(policy,grant,actor===chief) && {canDelegateHiring:true}),
       ...(actor===chief ? {canApprovePromotions:policy.allowCeoPromotions}
-        : {projectId:grant.projectId,roles:grant.roles,proposalId:grant.proposalId}),
+        : {projectId:grant.projectId,roles:grant.roles,...(grant.proposalId ? {proposalId:grant.proposalId}
+          : {grantId:grant.grantId,delegationDepth:grant.delegationDepth})}),
     }};
   }
   async function verifiedWork(subject,projectId,revision,pinned) {
@@ -242,7 +265,10 @@ export function createGovernance({records,store}) {
       if (op === 'policy.set') {
         if (actor !== 'owner') deny();
         requireThat(typeof input.allowCeoPromotions === 'boolean',400,'Specify CEO promotion authority.');
+        requireThat(input.allowHiringDelegation === undefined || typeof input.allowHiringDelegation === 'boolean',400,'Specify hiring delegation authority.');
+        const allowHiringDelegation = input.allowHiringDelegation ?? policy.allowHiringDelegation;
         const next = {revision:policy.revision+1,allowCeoPromotions:input.allowCeoPromotions,
+          ...(allowHiringDelegation !== undefined && {allowHiringDelegation}),
           maxDirectReports:integer(input.maxDirectReports,1,maxCompanyEmployees)};
         changes.push(write(policyKey,policyRow,next));
         result = {policy:next}; subject = chiefId;
@@ -293,7 +319,9 @@ export function createGovernance({records,store}) {
           await verifiedWork(subject,scope.projectId,revision,old.artifacts?.find(a=>a.revision===revision));
         const proposal = {...authorityView(old),status:'approved',approvedBy:actor,approvedAt:new Date().toISOString()};
         const grant = {employeeId:subject,active:true,...scope,proposalId:proposal.id};
-        changes.push(write(policyKey,policyRow,policy),write(key,old,proposal),write(grantKey(subject),g,grant));
+        // A new promotion must not revive delegation rights from a revoked hire.
+        const {grantId,grantedBy,delegationDepth,...prior} = g ?? {};
+        changes.push(write(policyKey,policyRow,policy),write(key,old,proposal),write(grantKey(subject),prior,grant));
         result = {proposal,grant};
         Object.assign(audit,{managerId:candidate.managerId,proposalId:proposal.id,grantId:proposal.id,projectId:grant.projectId});
       } else if (op === 'grant.restore') {
@@ -342,11 +370,13 @@ export function createGovernance({records,store}) {
       if (actor !== 'owner' && !grant?.active) deny('HIRING_GRANT_INACTIVE');
       const changes = [write(policyKey,p,policy)];
       const audit = {policyVersion:policy.revision,managerId};
+      let delegated;
       if (actor === 'owner' || op === 'employee.hire') audit.grantId = actor === 'owner' ? 'owner' : grantIdFor(grant);
       if (op === 'employee.hire') {
         const role = text(input.role,120).toLowerCase();
         if (actor !== 'owner' && managerId !== chiefId && (grant.projectId !== input.projectId || !grant.roles.includes(role))) deny('HIRING_GRANT_SCOPE');
-        const projectId = id(input.projectId ?? (managerId === chiefId ? 'company' : ''));
+        delegated = grantAtHire(actor,input,policy,grant,managerId===chiefId);
+        const projectId = delegated?.projectId ?? id(input.projectId ?? (managerId === chiefId ? 'company' : ''));
         const directs = (await store.listEmployees()).filter(e=>e.managerId === managerId && e.desiredState !== 'fired').length;
         if (actor !== 'owner' && !(directs < reportLimit(policy,grant)))
           throw error(409,'Direct report limit reached.','DIRECT_REPORT_LIMIT');
@@ -370,7 +400,11 @@ export function createGovernance({records,store}) {
         if (op === 'employee.fire' && employeeId !== input.agentId) deny();
         if(op==='employee.fire' && affected?.length)
           changes.push(retirementIntent(actor,input.requestId,employeeId,affected));
-        return [...changes,...receipt.resultWrites({employeeId,...(op==='employee.fire' && affected && {affected})},employeeId,audit)];
+        const grantWrites = delegated ? [
+          write(grantKey(employeeId),null,{...delegated,employeeId}),
+          ...eventRows('grant.delegated',{...audit,actor,employeeId,grantId:delegated.grantId},input.requestId),
+        ] : [];
+        return [...changes,...grantWrites,...receipt.resultWrites({employeeId,...(op==='employee.fire' && affected && {affected})},employeeId,audit)];
       }});
       try {
         const result = await perform(permit);

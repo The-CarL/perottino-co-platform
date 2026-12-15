@@ -9,6 +9,7 @@ import test from 'node:test';
 import { Codex } from '@openai/codex-sdk';
 import { checkCompanyDecision, companySdkDecision } from '../src/company-decisions.mjs';
 import { capabilitiesFor, useCapability } from '../src/company-capabilities.mjs';
+import { startWorkspaceRuntime } from '../src/workspace-runtime.mjs';
 
 function configure(t, values) {
   for (const [key, value] of Object.entries(values)) {
@@ -29,6 +30,8 @@ test('an employee has the same checkout on timer, peer chat, and company mail pu
   t.after(() => rm(dir,{recursive:true,force:true}));
   configure(t, {
     PEROTTINO_WORKSPACE:dir, AGENT_ID:'ada', GH_TOKEN:'fixture-writer',
+    PEROTTINO_WORKSPACE_SOCKET:'/tmp/fixture.sock', PEROTTINO_PROJECT_DOMAIN:'apps.example.test',
+    PEROTTINO_PROJECT_CUSTOMER_AUTH:'{"clientId":"public-test"}',
     PEROTTINO_EMPLOYEE_CAPABILITY:'fixture-broker', PEROTTINO_PROJECTS_REPOSITORY:'co/projects',
     AWS_ACCESS_KEY_ID:'synthetic-operator', AWS_SECRET_ACCESS_KEY:'synthetic-key',
     AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:'/v2/credentials/synthetic',
@@ -40,11 +43,15 @@ test('an employee has the same checkout on timer, peer chat, and company mail pu
         assert.equal(options.config.features.shell_tool, expected);
         assert.equal(options.config.project_doc_max_bytes, expected ? undefined : 0);
         assert.equal(options.env.GH_TOKEN, expected ? 'fixture-writer' : undefined);
+        assert.equal(options.env.PEROTTINO_WORKSPACE_SOCKET, expected ? '/tmp/fixture.sock' : undefined);
+        assert.equal(options.env.PEROTTINO_PROJECT_DOMAIN, expected ? 'apps.example.test' : undefined);
+        assert.equal(options.env.PEROTTINO_PROJECT_CUSTOMER_AUTH, expected ? '{"clientId":"public-test"}' : undefined);
         assert.equal(options.env.PEROTTINO_EMPLOYEE_CAPABILITY, undefined);
         assert.equal(options.env.AWS_ACCESS_KEY_ID, undefined);
         assert.equal(options.env.AWS_SECRET_ACCESS_KEY, undefined);
         if (expected) {
           const policy = options.config.shell_environment_policy;
+          assert.ok(policy.include_only.includes('PEROTTINO_WORKSPACE_SOCKET'));
           assert.ok(policy.include_only.includes('AWS_CONTAINER_CREDENTIALS_RELATIVE_URI'));
           assert.ok(!policy.include_only.some(key => ['AWS_*','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_PROFILE'].includes(key)));
           assert.equal(options.env.AWS_DEFAULT_REGION, options.env.AWS_REGION);
@@ -183,13 +190,18 @@ test('the image entrypoint consumes the broker credential before employee shells
 test('an employee builds and tests locally before a push, then resumes its checkout on a later turn', {timeout:60_000}, async t => {
   const dir = await mkdtemp(path.join(tmpdir(),'co-checkout-'));
   t.after(() => rm(dir,{recursive:true,force:true}));
-  configure(t, {PEROTTINO_WORKSPACE:dir, AGENT_ID:'ada', GH_TOKEN:'synthetic-writer-token'});
+  const runtime = await startWorkspaceRuntime({base:dir,employeeId:'ada'});
+  t.after(() => runtime.close());
+  await runtime.setEnabled(true);
+  const cli = 'node ' + JSON.stringify(new URL('../scripts/workspace.mjs',import.meta.url).pathname);
+  configure(t, {PEROTTINO_WORKSPACE:dir, PEROTTINO_WORKSPACE_SOCKET:runtime.socket, AGENT_ID:'ada', GH_TOKEN:'synthetic-writer-token'});
   const remote = path.join(dir,'origin.git');
   execFileSync('git',['init','--bare','-q',remote]);
   let steps = [
     'test -n "$GH_TOKEN" && git init -q && git switch -qc task-42 && printf "module.exports = false;\\n" > app.cjs && printf "require(\x27node:assert\x27).equal(require(\x27./app.cjs\x27), true);\\n" > test.cjs && node test.cjs',
     'printf "module.exports = true;\\n" > app.cjs && node test.cjs && git add app.cjs test.cjs && git commit -qm tested && git status --porcelain',
   ];
+  steps[1] += ' && ' + cli + ' start fixture sleep 300';
   const projectGuide = 'Run the module tests with node test.cjs before pushing.';
   let sawGuide = false;
   let callCount = 0;
@@ -257,8 +269,10 @@ test('an employee builds and tests locally before a push, then resumes its check
   assert.equal(execFileSync('git',['-C',checkout,'log','-1','--format=%an']).toString().trim(),'Ada Reed');
   assert.equal(execFileSync('git',['--git-dir',remote,'branch','--list']).toString(),'');
   await writeFile(path.join(checkout,'AGENTS.md'),projectGuide);
-  steps = ['git remote add origin '+remote+' && git push -q origin task-42'];
+  steps = [cli + ' status fixture | grep -q running && ' + cli + ' stop fixture && git remote add origin '+remote+' && git push -q origin task-42'];
   await run('message');
+  await runtime.close();
+  delete process.env.PEROTTINO_WORKSPACE_SOCKET;
   assert.ok(sawGuide,'The next native Codex turn receives the project’s AGENTS.md');
   assert.equal(execFileSync('git',['--git-dir',remote,'rev-parse','refs/heads/task-42']).toString(),
     execFileSync('git',['-C',checkout,'rev-parse','HEAD']).toString());

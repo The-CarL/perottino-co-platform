@@ -8,6 +8,8 @@ export const capabilityFields = {
   'agenda.history':{after:'?string'}, 'agenda.entry':{revision:'integer'}, 'journal.inspect':{turnId:'string'},
   'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
   'application.role':{operation:'string',name:'string',service:'string',commit:'?string',branch:'?string',author:'?string',roleId:'?string'},
+  'capabilities.list':{},
+  'cost.usage':{start:'?string',end:'?string',groupBy:'?string',after:'?string'},
   'cost.report':{start:'?string',end:'?string'},
   'task.resume':{taskId:'string',clarification:'?string'},
   'communications.list':{channel:'?string',employeeId:'?string',query:'?string',threadId:'?string',after:'?string'},
@@ -31,14 +33,14 @@ export const capabilityFields = {
   'promotion.list':{after:'?string',proposalId:'?string',offset:'?integer'}, 'governance.get':{employeeId:'?string'}, 'promotion.propose':{employeeId:'string',evidenceTaskIds:'?array',evidenceAgendaRevisions:'?integerArray',
     firstHireCase:'string',projectId:'string',roles:'array',maxDirectReports:'integer'},
   'promotion.approve':{proposalId:'string'}, 'grant.revoke':{employeeId:'string'},
-  'project.create':{name:'string'}, 'project.list':{goalId:'?string'}, 'project.get':{projectId:'string'},
+  'project.create':{name:'string'}, 'project.list':{goalId:'?string',after:'?string'}, 'project.get':{projectId:'string'},
   'project.history':{projectId:'string',after:'?string'}, 'project.attach':{projectId:'string',goalId:'string'},
   'project.review.status':{projectId:'string',taskId:'?string',commitSha:'string'},
-  'project.review':{projectId:'string',taskId:'?string',commitSha:'string',decision:'codeReview',note:'string'},
+  'project.review':{projectId:'string',taskId:'?string',commitSha:'string',decision:'codeReview',note:'string',publicSummary:'?string'},
   'project.merge.confirm':{projectId:'string',taskId:'?string',commitSha:'string'},
   'project.handoff':{projectId:'string',branch:'?string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
 };
-const read = ['communications.list','communications.read','directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','settings.summary','settings.preferences','knowledge.list','knowledge.read','search',
+const read = ['capabilities.list','communications.list','communications.read','directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','settings.summary','settings.preferences','knowledge.list','knowledge.read','search',
   'governance.get','promotion.list','project.list','project.get','project.history','project.review.status'];
 const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.resolve','browser.stop','browser.download','browser.screenshot'];
 const write = ['settings.prefer','payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
@@ -54,15 +56,16 @@ export function capabilitiesFor(ctx) {
   if (ctx.kind === 'blocker') return ['files.list','files.read','task.resume'];
   const ops = [...read,...write,'messages.receipts','project.create','project.handoff','project.review','project.merge.confirm'];
   if (ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess === true) ops.push('files.fromWorkspace','files.toWorkspace','application.role');
-  if (ctx.canReadAwsCosts === true) ops.push('cost.report');
-  if (isChiefExecutive(ctx.agent)) ops.push('promotion.approve','grant.revoke');
+  if (ctx.canReadAwsCosts === true) ops.push('cost.report','cost.usage');
+  if (isChiefExecutive(ctx.agent)) ops.push('promotion.approve');
+  if (isChiefExecutive(ctx.agent) || ctx.agent?.canHire) ops.push('grant.revoke');
   // Historical work records can still be resumed by their original callers.
   if (ctx.goal || ctx.task) ops.push('project.attach','task.resume');
   return ops;
 }
 
 // Defend the journal's bounded footprint independently of any service's response.
-function small(value,budget=10000) {
+function small(value,budget=10000,maxItems=28) {
   let left=budget;
   function visit(v) {
     if (typeof v==='string') {
@@ -77,7 +80,7 @@ function small(value,budget=10000) {
     }
     if (v===null || typeof v!=='object') return v;
     const result=Array.isArray(v)?[]:{};
-    for(const [key,child] of Object.entries(v).slice(0,28)) {
+    for(const [key,child] of Object.entries(v).slice(0,maxItems)) {
       if(left<120) break;
       if(child===undefined)continue;
       if(['contentBase64','dataUrl','token','capability','providerId','claimToken','traceContext','pk','sk'].includes(key)) continue;
@@ -101,6 +104,16 @@ function journalReferences(value = {}) {
 
 export async function useCapability(op,input,{ctx,unit,execute,call,browse,signal}) {
   if (!Object.hasOwn(capabilityFields,op)) throw new Error('Unknown employee capability.');
+  if (op === 'capabilities.list') {
+    if (!capabilitiesFor(ctx).includes(op)) throw new Error('Unavailable for this turn.');
+    const workspace=!!ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess===true;
+    const available=name=>workspace && Boolean(process.env['PEROTTINO_PROJECT_'+name]);
+    return {actions:ctx.allowed ?? capabilitiesFor(ctx),workspace,
+      ...(workspace && {guide:'/app/reference/WORKSPACE.md',residentTools:'/app/reference/RESIDENT-TOOLS.md',
+        projectsWriter:Boolean(process.env.GH_TOKEN),dns:available('ZONE_ID') && available('DNS_ROLE_ARN'),
+        publicHttps:available('HTTPS_PUBLISHER_ARN'),customerSignUp:available('CUSTOMER_AUTH'),
+        note:'Configuration indicates availability only. Verify permissions, release state and the actual customer journey.'})};
+  }
   if (op === 'files.fromWorkspace' || op === 'files.toWorkspace') {
     if (!capabilitiesFor(ctx).includes(op)) throw new Error('This turn has no native employee workspace.');
     return small(await transferWorkspaceFile(op,input,{execute,call,workspace:process.env.PEROTTINO_WORKSPACE,actorId:ctx.agent.id}));
@@ -184,6 +197,12 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     const {task} = await call(op,{taskId:unit.task.id,clarification:input.clarification,ifWorkStep:unit.task.workStep});
     return {taskId:task.id,status:task.status,finished:true};
   }
+  if (op === 'cost.usage') {
+    // A report has up to twelve groups. Preserve all counts and the continuation token.
+    const result=await execute(op,input);
+    if (Buffer.byteLength(JSON.stringify(result))>23_000) return {error:'Use a narrower reporting period.'};
+    return small(result,23_000);
+  }
   if (op === 'cost.report') {
     const {report}=await execute(op,input);
     return small({report:{...report,serviceCount:report.services.length,services:report.services.slice(0,12)}});
@@ -202,7 +221,18 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     const page=await browse('https://en.wikipedia.org/w/index.php?search='+encodeURIComponent(input.query),{signal});
     return {provider:'Wikipedia',url:page.url,title:page.title,text:String(page.text).slice(0,4000)};
   }
-  if (op === 'project.list') return small(await execute(op,{...input,goalId:input.goalId??ctx.goal?.id,limit:12}));
+  if (['project.list','project.history','project.get','project.review.status'].includes(op)) {
+    const paged=op==='project.list' || op==='project.history';
+    const selector=op==='project.list' ? {...input,goalId:input.goalId??ctx.goal?.id} : input;
+    // Keep every PR, SHA, review flag and cursor intact. The broker owns the
+    // cursor, including any skipped rows. Retry oversized pages from the same
+    // starting point. A project can contain up to 64 linked goal IDs.
+    for (const limit of paged ? [12,6,3,1] : [null]) {
+      const result=await execute(op,limit ? {...selector,limit} : selector);
+      if (Buffer.byteLength(JSON.stringify(result))<=23_000) return small(result,Infinity,64);
+    }
+    return {error:'The project record exceeds the employee journal size limit.'};
+  }
   if (op === 'project.create' && ctx.goal?.id && unit?.task?.id)
     return small(await call(op,{...input,goalId:ctx.goal.id,taskId:unit.task.id}));
   if (op === 'project.handoff' && unit?.task?.id) return small(await call(op,{...input,taskId:unit.task.id}));

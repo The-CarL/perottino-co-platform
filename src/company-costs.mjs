@@ -1,6 +1,7 @@
 import { CostExplorerClient, GetCostAndUsageCommand, ListCostAllocationTagsCommand } from '@aws-sdk/client-cost-explorer';
 import { eventRows } from './company-events.mjs';
 import { fileRequest } from './company-files.mjs';
+import { modelUsageReport, recordModelUsage } from './company-usage.mjs';
 
 export const assessmentTag = 'perottino:assessment';
 const dayMs = 86_400_000;
@@ -138,14 +139,19 @@ export function localCostReport({now=Date.now}={}) {
         Estimated:false,Groups:[{Keys:['Example compute service'],Metrics:{UnblendedCost:{Amount:'1.2345',Unit:'USD'}}}]}]}});
 }
 
-export function createCompanyCosts({records,employee,report}) {
+export function createCompanyCosts({records,employee,report,getRun,now=Date.now,rateCard}) {
   const canRead=async actor=>actor==='owner'||(await records.get(grantKey,actor))?.allowed===true;
   async function execute(actor,op,input={}) {
-    const keys={'cost.report':['start','end'],'cost.access':['employeeId'],'cost.access.set':['employeeId','allowed','requestId']}[op];
+    if(op==='cost.record') return recordModelUsage({records,actor,input,run:await getRun(),at:now()});
+    const keys={'cost.usage':['start','end','groupBy','after'],'cost.report':['start','end'],'cost.access':['employeeId'],'cost.access.set':['employeeId','allowed','requestId']}[op];
     if(!keys) fail(404,'Unknown cost operation.');
     if(Object.keys(input).some(key=>!keys.includes(key))) fail(400,'Unsupported cost report input.');
-    if(op==='cost.report') {
+    if(op==='cost.report' || op==='cost.usage') {
       if(!await canRead(actor)) fail(403,'The owner must grant this employee AWS cost report access.');
+      if(op==='cost.usage') {
+        const period=queryPeriod(input,now());
+        return {report:await modelUsageReport({records,run:await getRun(),input,period,rateCard})};
+      }
       if(!report) return {report:unavailable({source:'AWS Cost Explorer',tag:{key:assessmentTag,status:'unknown'}},'not_configured')};
       return {report:await report(input)};
     }

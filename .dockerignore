@@ -11,9 +11,12 @@ src/**
 scripts/**
 !scripts/prove-project.mjs
 !scripts/prove-dns.mjs
+!scripts/publish-site.mjs
+!scripts/workspace.mjs
 !infra/
 infra/**
 !infra/WORKSPACE.md
+!infra/RESIDENT-TOOLS.md
 !infra/examples/
 !infra/examples/public-https.json
 !public/

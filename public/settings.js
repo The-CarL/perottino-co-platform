@@ -2,6 +2,10 @@
 const configFields = {
   mandate: 'Company mandate',
   instructions: 'Operating instructions',
+  companyPrinciples: 'Company operating principles',
+  chatModelId: 'Chat model override',
+  mailModelId: 'Email model override',
+  initiativeModelId: 'Scheduled work model override',
   modelId: 'Bedrock model',
   reasoningEffort: 'Reasoning effort',
   pulseSeconds: 'Inbox polling interval (seconds)',
@@ -74,14 +78,14 @@ async function settingsPage(token) {
       a.desiredState === 'active' &&
       (scope === 'company' || (scope === 'role' ? a.role === target : a.id === target)),
   );
-  const factsList = Object.entries(configFields).map(([key, name]) => {
+  const factsList = Object.entries(configFields).filter(([key])=>scope==='company' || key!=='companyPrinciples').map(([key, name]) => {
     const set = Object.hasOwn(config.settings, key);
     return [
       name,
       set
         ? String(config.settings[key])
         : scope === 'company'
-          ? (key === 'instructions' ? 'No company instructions' : String(effective.settings[key]) + ' · Default')
+          ? (key === 'instructions' ? 'No company instructions' : String(effective.settings[key] ?? 'Use Bedrock model') + ' · Default')
           : 'Inherited',
     ];
   });
@@ -119,14 +123,14 @@ async function settingsPage(token) {
 function editScope(args, config, affected) {
   const v = config.settings,
     inherited = args.scope === 'company' ? 'Use default' : 'Inherit';
-  const controls = Object.entries(configFields).map(([key, title]) => {
+  const controls = Object.entries(configFields).filter(([key])=>args.scope==='company' || key!=='companyPrinciples').map(([key, title]) => {
     let control;
-    if (key === 'modelId' || key === 'reasoningEffort')
+    if (key === 'modelId' || key.endsWith('ModelId') || key === 'reasoningEffort')
       control = optionSelect(
         key,
         [
           ['', inherited],
-          ...(key === 'modelId' ? config.modelIds : ['low', 'medium', 'high']).map((x) => [x, x]),
+          ...(key !== 'reasoningEffort' ? config.modelIds : ['low', 'medium', 'high']).map((x) => [x, x]),
         ],
         v[key] || '',
         false,
@@ -142,7 +146,7 @@ function editScope(args, config, affected) {
         v[key] === undefined ? '' : String(v[key]),
         false,
       );
-    else if (key === 'mandate' || key === 'instructions')
+    else if (key === 'mandate' || key === 'instructions' || key === 'companyPrinciples')
       control = textControl(key, v[key], { multiline: true, required: false, max: 4000 });
     else {
       const [min, max] = { initiativeSeconds: [30, 86400], pulseSeconds: [5, 3600], maxSteps: [1, 6] }[key];
@@ -166,6 +170,7 @@ function editScope(args, config, affected) {
     saveAndClose(async (data) => {
       const settings = {};
       for (const key of Object.keys(configFields)) {
+        if (!data.has(key)) continue;
         const value = data.get(key);
         settings[key] =
           value === ''
@@ -270,7 +275,7 @@ async function effectiveSettingsDialog(employeeId) {
     facts(Object.entries(configFields).filter(([key])=>key!=='instructions').map(([key,title])=>{
       const [scope,target]=(result.origins[key] || 'default').split('#');
       const source = scope==='employee' ? nameOf(target) : scope==='preferences' ? 'Employee preference' : [scope,target].filter(Boolean).join(' · ');
-      return [title,el('div',{},String(result.settings[key]),el('small',{class:'field-note'},' · '+label(source)))];
+      return [title,el('div',{},String(result.settings[key] ?? 'Use Bedrock model'),el('small',{class:'field-note'},' · '+label(source)))];
     })),
     el('h3',{},'Operating instructions'),
     result.instructions?.length ? facts(result.instructions.map(({scope,text})=> {
@@ -290,6 +295,7 @@ async function policyPage(body, token) {
         { class: 'resource-body' },
         facts([
           ['CEO promotion approval', policy.allowCeoPromotions ? 'Allowed' : 'Owner approval required'],
+          ['Delegate hiring when staffing a team', policy.allowHiringDelegation ? 'Allowed within grant' : 'Promotion required'],
           ['Direct report limit', policy.maxDirectReports],
         ]),
         btn('Edit policy', () => editPolicy(policy), { class: 'primary' }),
@@ -306,6 +312,8 @@ async function policyPage(body, token) {
 function editPolicy(p) {
   const ceo = el('input', { type: 'checkbox', name: 'allowCeoPromotions' });
   ceo.checked = p.allowCeoPromotions;
+  const delegation = el('input', { type: 'checkbox', name: 'allowHiringDelegation' });
+  delegation.checked = p.allowHiringDelegation === true;
   form(
     'Company policy',
     [
@@ -314,12 +322,15 @@ function editPolicy(p) {
         textControl('maxDirectReports', p.maxDirectReports, { type: 'number', min: 1, step: '1' }),
       ),
       el('label', {}, ceo, ' Allow the CEO to approve promotions within policy'),
+      el('label', {}, delegation, ' Allow managers to grant limited hiring authority to new reports'),
+      sectionNote('Grants specify the project, roles, direct report limit and how many levels can delegate further.'),
     ],
     'Save policy',
     saveAndClose((data) =>
       change('policy.set', {
         maxDirectReports: Number(data.get('maxDirectReports')),
         allowCeoPromotions: data.has('allowCeoPromotions'),
+        allowHiringDelegation: data.has('allowHiringDelegation'),
       }),
     ),
   );

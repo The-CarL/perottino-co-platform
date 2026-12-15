@@ -221,7 +221,14 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
         if (await records.transact([mutation(jobs,jobId,null,{signature,handoff:h})])) return {project:fieldValues(p),handoff:h};
         continue;
       }
-      insist(!p.pendingMerge && p.latestSha===previousSha,409,'Project changed. Read its current handoff before publishing.');
+      const pullOwner=await records.get('projects:pull-owners',p.repo+'#'+prNumber);
+      insist(!pullOwner || (pullOwner.agentId===actor && pullOwner.projectId===p.id),409,'This pull request belongs to another handoff.');
+      // The catalog's latest handoff is a display shortcut. Independent employee
+      // branches advance their own heads, even when they share one project.
+      const perPull=p.employeeOwned && !task;
+      const previousHead=pullOwner?.headSha ?? (p.latestHandoff?.pr.number===prNumber ? p.latestSha : null);
+      const matches=perPull ? previousHead===previousSha || (!pullOwner && previousSha===p.latestSha) : p.latestSha===previousSha;
+      insist(!p.pendingMerge && matches,409,'Project changed. Read the current handoff for this PR before publishing.');
       const result=await git.inspectPull({projectId:p.id,...binding,prNumber,sha:commitSha});
       const local=git.repo==='local:projects' && result?.pr?.local===true;
       const url=local ? null : 'https://github.com/'+p.repo+'/pull/'+prNumber;
@@ -229,8 +236,6 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
         && result.sha===commitSha && typeof result.baseSha==='string' && shaFormat.test(result.baseSha)
         && result.pr?.number===prNumber && result.pr.url===url,409,'Pull request does not match the project, branch and commit.');
       if (task) await claimed(actor,taskId);
-      const pullOwner=await records.get('projects:pull-owners',p.repo+'#'+prNumber);
-      insist(!pullOwner || (pullOwner.agentId===actor && pullOwner.projectId===p.id),409,'This pull request belongs to another handoff.');
       const workRef=task ? {taskId,goalId:task.goalId} : {};
       const handoff={native:true,status:'current',projectId:p.id,...workRef,agentId:actor,jobId,
         repo:p.repo,path:p.path,branch:result.branch,baseSha:result.baseSha,sha:commitSha,
@@ -238,7 +243,7 @@ export function createProjects({records,store,git,nativeAuthoring=false,ceoId=()
       const summary={...fieldValues(p),latestSha:commitSha,latestTaskId:taskId,latestHandoff:handoff};
       if(await records.transact([
         mutation(projects,p.id,p.version,summary),mutation(snapshots(p.id),commitSha,null,{handoff}),
-        ...(!pullOwner ? [mutation('projects:pull-owners',p.repo+'#'+prNumber,null,{agentId:actor,projectId:p.id})] : []),
+        mutation('projects:pull-owners',p.repo+'#'+prNumber,pullOwner?.version??null,{agentId:actor,projectId:p.id,headSha:commitSha}),
         mutation(jobs,jobId,null,{signature,handoff}),mutation(handoffs(p.id),handoff.createdAt+'#'+jobId,null,handoff),
         ...eventRows('project.handoff_recorded',{actor,projectId:p.id,...workRef,jobId,prNumber,commitSha},jobId),
       ])) return {project:summary,handoff};

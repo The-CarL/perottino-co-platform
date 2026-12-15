@@ -107,6 +107,63 @@ async function verify({records,store,hireNative,fireNative,bind}) {
   assert.ok(auditable.every(event=>!event.kind.startsWith('budget.') && event.amountCents===undefined));
   assert.equal((await command('owner','policy.get')).policy.revision,2);
   assert.doesNotMatch(JSON.stringify(auditable),/Verify weekly weather deployments|recorded test results/);
+  await verifyDelegation({command,hire,service,records,store,bind});
+}
+
+async function verifyDelegation({command,hire,service,records,store,bind}) {
+  const projectId='almanac',policy={maxDirectReports:5,allowCeoPromotions:false};
+  const leader={requestId:'desk',projectId,role:'Bureau head',hiringRoles:['Field lead',' Reporter '],maxDirectReports:2,delegationDepth:1};
+  const activate={...policy,allowHiringDelegation:true,requestId:'delegation-on'};
+  await assert.rejects(hire('ceo',leader),{code:'HIRING_DELEGATION_DENIED'});
+  await assert.rejects(command('ceo','policy.set',activate),{status:403});
+  await assert.rejects(command('owner','policy.set',{...activate,allowHiringDelegation:'yes'}),{status:400});
+  await command('owner','policy.set',activate);
+  const {policy:updated}=await command('owner','policy.set',{requestId:'legacy-policy-form',...policy});
+  assert.equal(updated.allowHiringDelegation,true);
+  for (const invalid of [{projectId:undefined},{projectId:'*'},{hiringRoles:undefined},{maxDirectReports:undefined},{hiringRoles:['*']},{maxDirectReports:6}])
+    await assert.rejects(hire('ceo',{...leader,...invalid}),{code:'HIRING_DELEGATION_LIMIT'});
+  const {employee:head}=await hire('ceo',leader);
+  await bind(head.id);
+  assert.equal((await hire('ceo',leader)).employee.id,head.id);
+  await assert.rejects(hire('ceo',{...leader,delegationDepth:2}),{status:409});
+  const {grant}=await command(head.id,'governance.get');
+  assert.deepEqual(grant.roles,['field lead','reporter']);
+  assert.equal(grant.grantedBy,'ceo');
+  assert.equal(grant.delegationDepth,1);
+  const sub={requestId:'field',role:'Field lead',projectId,hiringRoles:['Reporter'],maxDirectReports:1};
+  for (const invalid of [{hiringRoles:['Writer']},{delegationDepth:1},{maxDirectReports:3}])
+    await assert.rejects(hire(head.id,{...sub,...invalid}),{code:'HIRING_DELEGATION_LIMIT'});
+  await assert.rejects(hire(head.id,{...sub,projectId:'elsewhere'}),{code:'HIRING_GRANT_SCOPE'});
+  const {employee:lead}=await hire(head.id,sub);
+  await bind(lead.id);
+  assert.equal((await command(lead.id,'governance.get')).grant.delegationDepth,0);
+  await assert.rejects(hire(lead.id,{...sub,role:'Reporter'}),{code:'HIRING_DELEGATION_DENIED'});
+  const {employee:reporter}=await hire(lead.id,{requestId:'press',role:'Reporter',projectId});
+  assert.equal(await service.canHire(reporter.id),false);
+  const events=(await records.list('company-events',{limit:100})).items;
+  assert.equal(events.filter(e=>e.kind==='grant.delegated' && e.grantId===grant.grantId && e.employeeId===head.id).length,1);
+  assert.equal(events.find(e=>e.kind==='employee.hire' && e.employeeId===lead.id).grantId,grant.grantId);
+
+  // An owner opt-out between authorization and commit aborts both employee and grant.
+  const before=await store.listEmployees();
+  await assert.rejects(hire(head.id,{...sub,requestId:'second'},()=>command('owner','policy.set',
+    {...policy,allowHiringDelegation:false,requestId:'delegation-off'})),{code:'HIRING_DELEGATION_DENIED'});
+  assert.equal((await store.listEmployees()).length,before.length);
+  assert.equal((await records.list('company-events',{limit:100})).items.filter(e=>e.kind==='grant.delegated').length,2);
+  assert.equal(await service.canHire(head.id),true);
+  await command(head.id,'grant.revoke',{employeeId:lead.id,requestId:'withdraw'});
+  assert.equal(await service.canHire(lead.id),false);
+  assert.equal((await store.employee(lead.id)).desiredState,'active');
+
+  // Later evidence-based promotion cannot silently restore a retired delegation depth.
+  await command('owner','grant.revoke',{employeeId:head.id,requestId:'revoke-head'});
+  await command('owner','policy.set',{...activate,requestId:'delegation-restored'});
+  await records.transact([{pk:'work:tasks',sk:'edited',expect:null,value:{assigneeId:head.id,status:'done',review:{decision:'accept'},evidence:['edition']}}]);
+  const {proposal}=await command(head.id,'promotion.propose',{requestId:'evidence-case',employeeId:head.id,evidenceTaskIds:['edited'],
+    firstHireCase:'Staff the second edition.',projectId,roles:leader.hiringRoles,maxDirectReports:2});
+  const {grant:promoted}=await command('owner','promotion.approve',{requestId:'evidence-approval',proposalId:proposal.id});
+  assert.deepEqual((await command(head.id,'governance.get')).grant,promoted);
+  await assert.rejects(hire(head.id,{...sub,requestId:'retry-delegation'}),{code:'HIRING_DELEGATION_DENIED'});
 }
 
 test('SQLite directory and governance commit promotion, hiring and revocation independently of retired balances',async()=>{

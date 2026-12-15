@@ -1,8 +1,9 @@
+import { publicationSpec } from './project-git-review.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { author, branchFor, commitMessage, fault, insist, inspectSpec, jobSpec, mergeAttribution, mergeSpec, mergeTrailers, pathFor, reviewSpec, shaFormat, sourceFiles, stableId, taskBranch } from './project-source.mjs';
+import { author, branchFor, commitMessage, fault, insist, inspectSpec, jobSpec, mergeAttribution, mergeSpec, mergeTrailers, pathFor, shaFormat, sourceFiles, stableId, taskBranch } from './project-source.mjs';
 
 async function git(repo, args, input = '', env = {}, strictUtf8 = false) {
   const child = spawn('git', ['-c','core.hooksPath=/dev/null','--git-dir='+repo,...args], {
@@ -160,11 +161,11 @@ export function createLocalProjectGit({ directory }) {
     },
     async publishReview(input, assessment) {
       const handoff = localHandoff(input);
-      const {reviewId,reviewerId,decision} = reviewSpec(assessment);
+      const {reviewId,reviewerId,decision,publicSummary} = publicationSpec(assessment);
       await ready();
       const {jobId,sha,pr} = handoff;
       const ref = 'refs/perottino/peer-reviews/' + jobId + '/' + reviewId;
-      const value = JSON.stringify({reviewId,reviewerId,decision,sha,prNumber:pr.number});
+      const value = JSON.stringify({reviewId,reviewerId,decision,publicSummary,sha,prNumber:pr.number});
       const blob = (await git(repo, ['hash-object','-w','--stdin'],value)).trim();
       const receipt = {id:reviewId,url:null,sha,prNumber:pr.number,state:decision === 'approve' ? 'APPROVED' : 'CHANGES_REQUESTED'};
       for (let attempt = 0; attempt < 6; attempt++) {

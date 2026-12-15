@@ -61,7 +61,7 @@ test('AWS exporter sends OTel spans to X-Ray and emits only approved attributes 
   const leaked = { work_id: opaque, agentId: secret, payload: secret, action: secret, reason: secret };
   await assert.rejects(t.withSpan('work.process', leaked, async () => {
     await t.withSpan('model.decision', { model: 'us.openai.gpt-6-sol' }, async () => {
-      t.spanAttributes({ inputTokens: 30, outputTokens: 4, cachedInputTokens: -1 });
+      t.spanAttributes({ inputTokens: 30, outputTokens: 4, cachedInputTokens: -1, cacheWriteInputTokens: 5, modelActivity: 'workspace' });
       throw new Error(secret);
     });
   }));
@@ -69,6 +69,9 @@ test('AWS exporter sends OTel spans to X-Ray and emits only approved attributes 
   assert.ok(!JSON.stringify([calls, logs]).includes(secret));
   assert.equal(logs[0].inputTokens, 30);
   assert.equal(logs[0].cachedInputTokens, undefined);
+  assert.equal(logs[0].cacheWriteInputTokens, 5);
+  assert.equal(logs[0].modelActivity, 'workspace');
+  assert.ok(logs[0]._aws.CloudWatchMetrics[0].Metrics.some(metric=>metric.Name==='cacheWriteInputTokens'));
   assert.equal(logs[0].Failures, 1);
   assert.deepEqual(logs[0]._aws.CloudWatchMetrics[0].Dimensions, [['scope', 'service']]);
   const [model, work] = calls.flat();

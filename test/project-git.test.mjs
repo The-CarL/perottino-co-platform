@@ -11,7 +11,7 @@ const decision = {reviewerId:'qa-1',decision:'approve',reviewId:'r-'+'d'.repeat(
 const github = 'https://github.com/'+repository+'/pull/7';
 const root = '1'.repeat(40), apps = '2'.repeat(40), project = '3'.repeat(40), file = '4'.repeat(40);
 function fixture() {
-  const calls = [], reviews = [];
+  const calls = [], reviews = [], branch = {name:'main',protected:true};
   const pull = {number:7,user:{id:41},state:'open',merged:false,
     head:{sha,ref:taskBranch(binding),repo:{full_name:repository}},
     base:{sha:baseSha,ref:'main',repo:{full_name:repository}}};
@@ -47,6 +47,8 @@ function fixture() {
       return ok(reviews.slice(offset,offset+100));
     }
     assert.equal(token,writer);
+    if (path === '/branches/main') return ok(branch);
+    if (path === '/pulls/7/reviews/1000') return ok(reviews[0]);
     if (path === '/git/commits/'+sha) return ok({sha,tree:{sha:root}});
     if (path === '/git/trees/'+root) return ok({tree:[{type:'tree',mode:'040000',path:'apps',sha:apps}]});
     if (path === '/git/trees/'+apps) return ok({tree:[{type:'tree',mode:'040000',path:binding.projectId,sha:project}]});
@@ -57,7 +59,7 @@ function fixture() {
     if (path === '/git/blobs/'+file) return ok({sha:file,content:'SGk=',encoding:'base64'});
     assert.fail('Unexpected Git call '+path);
   }
-  return {calls,reviews,pull,blobs,settings,failPost:()=>{failPost=true;},advanceDuringPost:()=>{advanceDuringPost=true;},
+  return {calls,reviews,pull,blobs,settings,branch,failPost:()=>{failPost=true;},advanceDuringPost:()=>{advanceDuringPost=true;},
     git:(credential=app)=>createGitHubProjects({getToken:()=>writer,getReviewerToken:()=>credential,fetchImpl})};
 }
 const handoff = {repo:repository,path:pathFor(binding.projectId),projectId:binding.projectId,
@@ -142,11 +144,46 @@ test('the remote boundary strips unrelated fields, drops private review notes, a
   await remote.inspectPull({...binding,token:'private'});
   await remote.publishReview({...handoff,target:'private'},{...decision,note:'private'});
   await remote.confirmMerge(handoff);
-  assert.deepEqual(messages.map(m=>m.operation),['inspectPull','publishReview','confirmMerge']);
+  await remote.reviewReadiness(handoff,{...decision,publication:{id:123},note:'private'});
+  assert.deepEqual(messages[3].actors,{...decision,publication:{id:123}});
+  assert.deepEqual(messages.map(m=>m.operation),['inspectPull','publishReview','confirmMerge','reviewReadiness']);
   assert.deepEqual(messages[0].job,binding);
   assert.deepEqual(messages[1].actors,decision);
   assert.ok(!JSON.stringify(messages).includes('private'));
   for (const operation of ['head','deliver','merge','shell']) {
     assert.deepEqual(await runGitWorker({operation},assert.fail),{ok:false,status:400});
   }
+});
+
+test('GitHub review checks distinguish approval, stale heads, branch protection and pending CI',async()=>{
+  const f=fixture(),git=f.git();
+  const assessment={...decision,publicSummary:'tests-passed,correctness',note:'private discussion'};
+  const publication=await git.publishReview(handoff,assessment);
+  assert.match(f.reviews[0].body,/Review findings: tests passed, correctness\./);
+  assert.ok(!JSON.stringify(f.calls).includes('private discussion'));
+  await assert.rejects(git.publishReview(handoff,{...decision,publicSummary:'private discussion'}),{status:400});
+  const review={...assessment,publication};
+  const inspect=()=>git.reviewReadiness(handoff,review);
+  f.pull.mergeable_state='blocked';
+  assert.deepEqual(await inspect(),{approvalValid:true,protectedBranch:true,mergeableState:'blocked'});
+  f.pull.mergeable_state='clean';
+  f.pull.draft=true;
+  assert.equal((await inspect()).mergeableState,'draft');
+  f.pull.draft=false;
+  f.pull.head.sha=mergeSha;
+  await assert.rejects(inspect(),{status:409});
+  f.pull.head.sha=sha;
+  f.branch.protected=false;
+  assert.equal((await inspect()).protectedBranch,false);
+  f.pull.merged=true;
+  f.pull.state='closed';
+  f.pull.merge_commit_sha=mergeSha;
+  await assert.rejects(git.confirmMerge(handoff,review),{status:409});
+  f.branch.protected=true;
+  f.reviews[0].state='DISMISSED';
+  await assert.rejects(git.confirmMerge(handoff,review),{status:409});
+  f.pull.merged=false;
+  f.pull.state='open';
+  assert.equal((await inspect()).approvalValid,false);
+  assert.equal(f.calls.filter(c=>c.method==='POST').length,1);
 });

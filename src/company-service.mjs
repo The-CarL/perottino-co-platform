@@ -48,7 +48,7 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
   const employee = id => store.employee(id);
   const listEmployees = () => store.listEmployees ? store.listEmployees() : store.directory();
   const ceoId = () => store.ceoId ? store.ceoId() : 'ceo';
-  const costs = createCompanyCosts({ records, employee, report:adapters.costReport });
+  const costs = createCompanyCosts({ records, employee, getRun, report:adapters.costReport });
   const conversations = createConversations({ records, employee, getRun });
   async function canReadSource(actor, source) {
     try { await conversations.execute(actor,'messages.get',source); return true; }

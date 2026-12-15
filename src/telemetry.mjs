@@ -19,7 +19,7 @@ const knownValues = new Set([
   'invalid_request','invalid_source','invalid_public_files','invalid_module','build_failed','missing_tests','test_failed','time_limit','invalid_result',
   'mail_filtered','mail_too_large','attachment_limit','invalid_sender','unknown_recipient','setup_notice','company_inactive','stale_receipt',
   'review_required','reviewer_unconfigured','branch_blocked','sender_unready','sender_unavailable','provider_rejected','stale_attempt',
-  'pulse', 'message', 'goal', 'task', 'review', 'blocker', 'owner', 'employee', 'system', 'ceo', 'factory', 'chat', 'inbox',
+  'pulse', 'timer', 'message', 'goal', 'task', 'review', 'blocker', 'owner', 'employee', 'system', 'ceo', 'factory', 'chat', 'inbox',
   'hire', 'fire', 'pause', 'resume', 'plan', 'create_goal', 'create_task', 'submit', 'progress', 'browse',
   'remember', 'recall', 'reply', 'wait', 'finish', 'work', 'blocked', 'create', 'send', 'assign', 'retry',
   'success', 'error', 'ok', 'accepted', 'denied', 'ready', 'working', 'done', 'failed', 'completed', 'open',
@@ -52,25 +52,31 @@ const commandNames = new Set([
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',
   'deliveries.claim','deliveries.ack','deliveries.stage','deliveries.release','activity.list','admin.activity',
   'worker.pulse','agenda.get','agenda.save','agenda.history','agenda.entry','agenda.summaries',
-  'worker.poll', 'telemetry.links', 'cost.report', 'cost.access', 'cost.access.set', 'memory.list', 'memory.remember', 'memory.update', 'memory.forget', 'worker.heartbeat',
+  'worker.poll', 'telemetry.links', 'cost.report', 'cost.usage', 'cost.record', 'cost.access', 'cost.access.set', 'memory.list', 'memory.remember', 'memory.update', 'memory.forget', 'worker.heartbeat',
 ]);
 const idKeys = new Set(['work_id', 'agent_id', 'agentId', 'goalId', 'taskId', 'conversationId', 'messageId', 'commandId', 'workId']);
 const domainIds = {commitSha:/^[a-f0-9]{40}$/,mergeSha:/^[a-f0-9]{40}$/,threadId:/^[a-f0-9]{64}$/,reviewId:/^r-[a-f0-9]{32}$/,ecsTaskId:/^[a-f0-9]{32}$/,projectId:/^p-[a-f0-9]{32}$/,jobId:/^j-[a-f0-9]{32}$/,buildId:/^b-[a-f0-9]{32}$/,
   resourceId:/^i-[a-f0-9]{32}$/,browserSessionId:/^bs-[a-f0-9]{32}$/,browserProfileId:/^bp-[a-f0-9]{32}$/};
 export const knownActivityAction = action => commandNames.has(action);
 const enumKeys = new Set(['work_kind', 'workKind', 'action', 'reason', 'outcome', 'status']);
-const counts = new Set(['prNumber','testsPassed','shellCommands','failedShellCommands','fileEdits','ignoredCount','attempt', 'generation', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'reasoningOutputTokens']);
+const counts = new Set(['prNumber','testsPassed','shellCommands','failedShellCommands','fileEdits','ignoredCount','attempt', 'generation', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'reasoningOutputTokens']);
 const identifier = /^(?:ceo|owner|[0-9a-f]{24,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[acdegmtw]-[0-9a-f]{16,64})$/;
 const releasePattern = /^[0-9a-f]{40,64}$/;
 const scopePattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[a-z][a-z0-9-]{0,30}$/;
 const services = new Set(['git','mail-in','mail-out','resident', 'worker', 'api', 'factory', 'company', 'mail', 'local']);
 const propagator = new W3CTraceContextPropagator();
 
+const modelActivities = new Set(['workspace','review','project','browser','mail','chat','staffing','files','planning','standby','other']);
+export const knownModelActivity = value => modelActivities.has(value);
+export const knownModel = value => typeof value === 'string' && value.length <= 96 &&
+  /^(?:us|global)\.openai\.gpt-[0-9]+(?:\.[0-9]+)?-(?:sol|astra|luna|terra)$/.test(value);
+
 function safeAttributes(attributes) {
   const safe = {};
   for (const [key, value] of Object.entries(attributes ?? {})) {
     if (idKeys.has(key) && typeof value === 'string' && identifier.test(value)) safe[key] = value;
     else if (Object.hasOwn(domainIds,key) && typeof value==='string' && domainIds[key].test(value)) safe[key]=value;
+    else if (key === 'modelActivity' && knownModelActivity(value)) safe.modelActivity = value;
     else if (key === 'command' && commandNames.has(value)) safe.command = value;
     else if (key === 'awsAction' && isAwsAction(value)) safe.awsAction=value;
     else if (key === 'awsResource' && isResourceRef(value)) safe.awsResource=value;
@@ -78,7 +84,7 @@ function safeAttributes(attributes) {
     else if (enumKeys.has(key) && knownValues.has(value)) safe[key] = value;
     else if (counts.has(key) && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000) safe[key] = value;
     else if (key === 'httpStatus' && Number.isInteger(value) && value >= 100 && value <= 599) safe.httpStatus = value;
-    else if (key === 'model' && typeof value === 'string' && /^(?:us|global)\.openai\.gpt-[0-9]+(?:\.[0-9]+)?-(?:sol|astra|luna|terra)$/.test(value)) safe.model = value;
+    else if (key === 'model' && knownModel(value)) safe.model = value;
   }
   return safe;
 }
@@ -171,7 +177,7 @@ export function createTelemetry({ mode = 'off', service = 'local', scope = '', r
     }
     if (mode === 'aws' && elapsedMs !== undefined) {
       const metrics = [{ Name: 'DurationMs', Unit: 'Milliseconds' }, { Name: 'Operations', Unit: 'Count' }, { Name: 'Failures', Unit: 'Count' }];
-      for (const field of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'reasoningOutputTokens']) {
+      for (const field of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'reasoningOutputTokens']) {
         if (record[field] !== undefined) metrics.push({ Name: field, Unit: 'Count' });
       }
       record._aws = { Timestamp: Date.now(), CloudWatchMetrics: [{ Namespace: 'Perottino/Company',

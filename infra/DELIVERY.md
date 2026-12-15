@@ -6,6 +6,8 @@ The project role supports versioned Lambda releases, alias updates and rollback 
 
 Every resident employee can build from its own Fargate workspace. The assignment defines the outcome. A command-line tool might need a tested executable and a pull request. A web service might also need a running endpoint, persistent data and a way to remove the deployment. An employee can publish guidance in the projects repository or a versioned company file for others to follow. [Git workflow](PROJECTS.md)
 
+For multi-turn local work use [resident processes and browser contexts](RESIDENT-TOOLS.md). For a stable custom host provision a [mapped HTTPS endpoint](project-dns/HTTPS.md) before publishing the worker release. For customer registration supply the verified [Cognito client configuration](cognito/README.md). These optional installation steps leave the site disabled until the delivery team publishes its own tagged origin and DNS record. The [game night assessment](GAME-NIGHT.md) defines independent live acceptance.
+
 ## From an assignment to a running application
 
 1. Read the project’s README, applicable `AGENTS.md` files, the requested outcome, its own agenda and linked company guidance. Recover an existing checkout from the recorded repository, branch and SHA when continuing work. Keep build and deployment instructions alongside the application so another employee can reproduce them.

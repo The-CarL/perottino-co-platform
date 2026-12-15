@@ -421,7 +421,7 @@ async function main() {
   const abort = () => stop.abort();
   process.once('SIGTERM', abort);
   process.once('SIGINT', abort);
-  let client, store;
+  let client, store, workspace;
   let identity = { agent_id:process.env.AGENT_ID };
   let outcome = 'error';
   try {
@@ -437,8 +437,13 @@ async function main() {
     const browse=(url,{signal,requestId=randomUUID()}={})=>execute('browser.document',{url,requestId},signal);
     if (process.env.PEROTTINO_FOUNDATIONS === '1') {
       const { runCompanyResident } = await import('./company-worker.mjs');
+      if (process.env.PEROTTINO_WORKSPACE) {
+        const { startWorkspaceRuntime } = await import('./workspace-runtime.mjs');
+        workspace = await startWorkspaceRuntime({base:process.env.PEROTTINO_WORKSPACE, employeeId:binding.agentId, signal:stop.signal});
+        process.env.PEROTTINO_WORKSPACE_SOCKET = workspace.socket;
+      }
       await runCompanyResident({ actor:{ id:binding.agentId },workerId:binding.taskArn,
-        execute,browse,signal:stop.signal,
+        execute,browse,signal:stop.signal,onWorkspaceAccess:workspace?.setEnabled,
         reportFailure:record => operationFailure('work.failure',{...identity,attempt:record.attempt,reason:record.reason,httpStatus:record.httpStatus}) });
       outcome='success';
       return;
@@ -450,6 +455,7 @@ async function main() {
       reportFailure: record => console.log(JSON.stringify(record)) });
     outcome='success';
   } finally {
+    await workspace?.close();
     operationEvent('resident.stop',{...identity,outcome:stop.signal.aborted?'shutdown':outcome});
     client?.destroy();
     await store?.close?.();

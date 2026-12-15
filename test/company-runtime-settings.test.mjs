@@ -143,3 +143,27 @@ test('an employee can inspect a colleague and set one of its own permitted prefe
   assert.equal((await call('settings.effective',{})).appliedVersion,own.desiredVersion);
   assert.equal((await call('settings.summary',{employeeId:'ceo'})).summary.pulseSeconds,30);
 });
+
+test('the owner can publish principles and route work by source while preserving employee pins',async t=>{
+  const {run,publish,preference}=fixture(t);
+  const {inferenceSettings}=await import('../src/company-worker.mjs');
+  const current=()=>run('engineer','settings.effective',{});
+  assert.match((await current()).settings.companyPrinciples,/Delegate decision rights/);
+  const companyPrinciples='Agree on success, staff the work and publish evidence.';
+  await publish('company-routes',{companyPrinciples,chatModelId:models[1],mailModelId:models[1]});
+  const first=await current();
+  assert.equal(first.settings.companyPrinciples,companyPrinciples);
+  assert.equal(inferenceSettings(first,'message').modelId,models[1]);
+  assert.equal(inferenceSettings(first,'mail').modelId,models[1]);
+  assert.equal(inferenceSettings(first,'pulse').modelId,models[0]);
+  await assert.rejects(publish('cross-scope',{companyPrinciples},'employee','engineer'),{status:400});
+  await assert.rejects(publish('unauthorized-model',{chatModelId:'other'}),{status:400});
+  await assert.rejects(preference('unauthorized-route',0,{mailModelId:models[0]}),{status:403});
+  await publish('employee-pin',{modelId:models[0],initiativeModelId:models[1]},'employee','engineer');
+  const pinned=await current();
+  assert.notEqual(pinned.version,first.version);
+  assert.equal(inferenceSettings(pinned,'mail').modelId,models[0]);
+  assert.equal(inferenceSettings(pinned,'pulse').modelId,models[1]);
+  await publish('clear-overrides',{companyPrinciples:null,mailModelId:null});
+  assert.match((await current()).settings.companyPrinciples,/Delegate decision rights/);
+});

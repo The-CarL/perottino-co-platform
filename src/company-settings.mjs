@@ -1,3 +1,4 @@
+import { defaultCompanyPrinciples } from './company-principles.mjs';
 import { createHash } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
 import { requestId as checkRequest } from './request-id.mjs';
@@ -22,11 +23,12 @@ function sameBinding(previous,person) {
 
 export function createSettings({records,employee,modelIds,now=Date.now}) {
   if(!modelIds?.length) throw new Error('Missing Bedrock model configuration');
-  const defaults={modelId:modelIds[0],reasoningEffort:'medium',pulseSeconds:30,initiativeSeconds:900,maxSteps:6,networkAccess:true,
+  const defaults={companyPrinciples:defaultCompanyPrinciples, modelId:modelIds[0],reasoningEffort:'medium',pulseSeconds:30,initiativeSeconds:900,maxSteps:6,networkAccess:true,
     mandate:'Stand by until you receive a brief or assignment. Then pursue the outcome independently, verify the result and report back.'};
   const valid={networkAccess:v=>typeof v==='boolean',modelId:v=>modelIds.includes(v),reasoningEffort:v=>efforts.includes(v),
     ...Object.fromEntries(Object.entries(ranges).map(([k,[min,max]])=>[k,v=>between(v,min,max)])),
-    mandate:text,instructions:text};
+    mandate:text,instructions:text,companyPrinciples:text,
+    ...Object.fromEntries(['chatModelId','mailModelId','initiativeModelId'].map(key=>[key,v=>modelIds.includes(v)]))};
   function validateLimits(value) {
     return plain(value) && Object.entries(value).every(([k,rule])=>{
       if (!preferenceKeys.includes(k)) return false;
@@ -158,6 +160,8 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
       for(const [k,v] of Object.entries(patch)) {
         if(personal) {
           if (!preferenceKeys.includes(k) || (v!==null && (!valid[k](v) || !permits(limits,k,v)))) fail(403,'Preference is outside the owner’s permitted limits.');
+        } else if(k==='companyPrinciples' && sk!=='company') {
+          fail(400,'Operating principles must be published at company scope.');
         } else if(k==='preferenceLimits') {
           if (sk!=='company' || (v!==null && !validateLimits(v))) fail(400,'Invalid company preference limits.');
         } else if(!Object.hasOwn(valid,k) || (v!==null && !valid[k](v))) fail(400,'Unsupported configuration value.');

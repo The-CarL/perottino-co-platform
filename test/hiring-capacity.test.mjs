@@ -68,6 +68,49 @@ test('a single turn sees updated staff and distinguishes a direct-report rejecti
   assert.equal(store.listEmployees().length,3);
 });
 
+test('a resident leader sees and can use a delegated grant immediately without a promotion or role convention',async t=>{
+  const {run,pulse}=company(t,10);
+  await run('owner','policy.set',{maxDirectReports:5,allowCeoPromotions:false,allowHiringDelegation:true});
+  const projectId='journal';
+  let head,lead;
+  await pulse('ceo',ctx=>{
+    assert.equal(ctx.hiringCapacity.canDelegateHiring,true);
+    assert.equal(ctx.hiringCapacity.canApprovePromotions,false);
+    if (!ctx.steps.length) return {op:'employee.hire',input:{role:'Bureau head',projectId,
+      hiringRoles:['Field lead','Reporter'],maxDirectReports:3,delegationDepth:1}};
+    head=ctx.steps[0].result.employee;
+    assert.equal(ctx.directory.find(p=>p.id===head.id).canHire,true);
+    return {op:'pass',input:{}};
+  });
+  await pulse(head.id,ctx=>{
+    assert.equal(ctx.hiringCapacity.canDelegateHiring,true);
+    assert.equal(ctx.hiringCapacity.delegationDepth,1);
+    assert.equal(ctx.hiringCapacity.projectId,projectId);
+    assert.deepEqual(ctx.hiringCapacity.roles,['field lead','reporter']);
+    assert.ok(ctx.allowed.includes('grant.revoke'));
+    assert.ok(!ctx.allowed.includes('promotion.approve'));
+    const input={role:'Field lead',projectId,hiringRoles:['Reporter'],maxDirectReports:1};
+    if(!ctx.steps.length) return {op:'employee.hire',input:{...input,delegationDepth:1}};
+    assert.equal(ctx.steps[0].result.code,'HIRING_DELEGATION_LIMIT');
+    if(ctx.steps.length===1) return {op:'employee.hire',input};
+    lead=ctx.steps[1].result.employee;
+    assert.equal(ctx.hiringCapacity.remainingHires,2);
+    return {op:'pass',input:{}};
+  });
+  await pulse(lead.id,ctx=>{
+    assert.equal(ctx.hiringCapacity.canDelegateHiring,undefined);
+    assert.equal(ctx.hiringCapacity.delegationDepth,0);
+    const input={role:'Reporter',projectId};
+    if(!ctx.steps.length) return {op:'employee.hire',input:{...input,hiringRoles:['Reporter'],maxDirectReports:1}};
+    assert.equal(ctx.steps[0].result.code,'HIRING_DELEGATION_DENIED');
+    if(ctx.steps.length===1) return {op:'employee.hire',input};
+    const employeeId=ctx.steps[1].result.employee.id;
+    assert.equal(ctx.directory.find(p=>p.id===employeeId).canHire,false);
+    assert.equal(ctx.hiringCapacity.remainingHires,0);
+    return {op:'pass',input:{}};
+  });
+});
+
 test('capacity follows the narrower grant or policy and counts paused staff until dismissed',async t=>{
   const {run,store,records,policy,pulse}=company(t,10);
   const {employee:lead}=await run('ceo','employee.hire',{role:'Coordinator'});

@@ -14,6 +14,11 @@ export async function checkCostReport(page) {
     await run.waitFor();
     await page.getByRole('button',{name:'Grant report access',exact:true}).waitFor();
     assert.equal(queries,0);
+    // Local fixtures make no model calls. Usage reads must stay independent of billing.
+    const usage=page.getByRole('button',{name:'View usage',exact:true});
+    await usage.click();
+    await page.getByText('No employee model calls recorded',{exact:false}).waitFor();
+    assert.equal(queries,0);
     await run.click();
     await page.getByText('Local Cost Explorer fixture',{exact:true}).waitFor();
     await page.getByText('1.2345 USD',{exact:true}).first().waitFor();

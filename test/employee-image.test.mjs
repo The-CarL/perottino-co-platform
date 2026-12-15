@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+const read = file => readFileSync(new URL('../' + file,import.meta.url),'utf8');
+
+test('employee image includes local module dependencies and the documented workspace tools',() => {
+  // The resident deliberately receives only a subset of src/. Validate the
+  // explicit COPY lists including modules imported lazily during a live turn.
+  const copy = read('Dockerfile').split('\n').filter(line => /^COPY (src|scripts|infra)\//.test(line));
+  const sources = new Set(copy.flatMap(line => line.split(/\s+/).slice(1,-1)));
+  const context = read('.dockerignore').split('\n');
+  for (const file of ['src/resident.mjs','src/company-worker.mjs','src/workspace-runtime.mjs',
+    'scripts/workspace.mjs','scripts/publish-site.mjs','infra/WORKSPACE.md','infra/RESIDENT-TOOLS.md']) {
+    assert.ok(sources.has(file),'Missing employee image file ' + file);
+  }
+  for (const file of sources) {
+    const source = read(file);
+    if (!file.startsWith('src/')) assert.ok(context.includes('!' + file),'Missing build context entry ' + file);
+    if (!file.endsWith('.mjs')) continue;
+    for (const [,specifier] of source.matchAll(/(?:import\s*\(?|from)\s*['"](\.[^'"]+\.mjs)['"]/g)) {
+      const dependency = join(dirname(file),specifier);
+      assert.ok(sources.has(dependency),file + ' requires ' + dependency + ' in the employee image');
+    }
+  }
+});
