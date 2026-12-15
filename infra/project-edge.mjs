@@ -32,7 +32,7 @@ export function assertCertificateArn(account, arn) {
   }
 }
 
-function target(config) {
+export function edgeTarget(config) {
   const tags = ownership(config);
   const names = infrastructureNames(config.scope, config);
   if (config.region !== 'us-east-1' || config.domain.length + 2 > 64 ||
@@ -51,7 +51,7 @@ function templateTags(config, provenance, ids, tags) {
 // Keep the shared certificate and its DNS validation independent of application
 // lifetimes. No certificate key material is passed to the employees.
 export function projectCertificateTemplate(config, provenance) {
-  const { tags, names } = target(config);
+  const { tags, names } = edgeTarget(config);
   if (config.sites !== undefined || config.certificateArn !== undefined) throw new Error('Use a dedicated certificate configuration');
   const tagged = templateTags(config, provenance, ['Certificate'], certificateTags(tags));
   const wildcard = '*.' + config.domain;
@@ -94,12 +94,31 @@ export function projectEdgeStatements(options) {
   return statements;
 }
 
+// The operator-fixed edge and the employee-switchable edge share a single
+// origin, HTTPS-only policy and caching behavior.
+export function edgeConfiguration({ name, alias, certificateArn, origin, stage, enabled }) {
+  return {
+    Comment: name, Aliases: [alias], Enabled: enabled, IPV6Enabled: true, PriceClass: 'PriceClass_100',
+    ViewerCertificate: { AcmCertificateArn: certificateArn,
+      MinimumProtocolVersion: 'TLSv1.2_2021', SslSupportMethod: 'sni-only' },
+    Origins: [{ Id: 'app', DomainName: origin, ...(stage && { OriginPath: '/' + stage }),
+      CustomOriginConfig: { OriginProtocolPolicy: 'https-only', OriginSSLProtocols: ['TLSv1.2'] } }],
+    DefaultCacheBehavior: {
+      TargetOriginId: 'app', ViewerProtocolPolicy: 'https-only', Compress: true,
+      AllowedMethods: ['GET', 'HEAD', 'OPTIONS', 'PUT', 'PATCH', 'POST', 'DELETE'],
+      CachePolicyId: CachePolicy.CACHING_DISABLED.cachePolicyId,
+      OriginRequestPolicyId: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER.originRequestPolicyId,
+      ResponseHeadersPolicyId: ResponseHeadersPolicy.SECURITY_HEADERS.responseHeadersPolicyId,
+    },
+  };
+}
+
 // Optional operator stack. Confirm the delegated child zone and each public
 // origin against the project inventory before staging. The employee creates
 // the host CNAME from the distribution output once the origin passes checks.
 export function projectEdgeTemplate(config, provenance) {
   const { domain, sites, certificateArn } = config;
-  const { tags, names } = target(config);
+  const { tags, names } = edgeTarget(config);
   assertCertificateArn(config.account, certificateArn);
   if (!Array.isArray(sites) || !sites.length || sites.length > 199) {
     throw new Error('Supply at least one approved public origin');
@@ -123,20 +142,7 @@ export function projectEdgeTemplate(config, provenance) {
     const name = names.label('application-edge') + '-' + host;
     Resources[id] = { Type: 'AWS::CloudFront::Distribution', Properties: {
       Tags: tagged(id, name),
-      DistributionConfig: {
-        Comment: name, Aliases: [alias], Enabled: true, IPV6Enabled: true, PriceClass: 'PriceClass_100',
-        ViewerCertificate: { AcmCertificateArn: certificateArn,
-          MinimumProtocolVersion: 'TLSv1.2_2021', SslSupportMethod: 'sni-only' },
-        Origins: [{ Id: 'app', DomainName: origin, ...(stage && { OriginPath: '/' + stage }),
-          CustomOriginConfig: { OriginProtocolPolicy: 'https-only', OriginSSLProtocols: ['TLSv1.2'] } }],
-        DefaultCacheBehavior: {
-          TargetOriginId: 'app', ViewerProtocolPolicy: 'https-only', Compress: true,
-          AllowedMethods: ['GET', 'HEAD', 'OPTIONS', 'PUT', 'PATCH', 'POST', 'DELETE'],
-          CachePolicyId: CachePolicy.CACHING_DISABLED.cachePolicyId,
-          OriginRequestPolicyId: OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER.originRequestPolicyId,
-          ResponseHeadersPolicyId: ResponseHeadersPolicy.SECURITY_HEADERS.responseHeadersPolicyId,
-        },
-      },
+      DistributionConfig: edgeConfiguration({ name, alias, certificateArn, origin, stage, enabled: true }),
     } };
     Outputs[id + 'Target'] = { Description: 'CNAME target for ' + alias, Value: { 'Fn::GetAtt': [id, 'DomainName'] } };
   }

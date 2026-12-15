@@ -50,6 +50,8 @@ Choose the authoritative parent. If the company mail domain is itself delegated,
 
 ## What employees can change
 
+For a custom HTTPS name backed by a team-owned public Lambda URL, see [Optional mapped application HTTPS](HTTPS.md). The DNS operator can install this after verifying the zone and wildcard certificate.
+
 The stack exposes `ZoneId`, `Domain` and `ServiceRoleArn`. The employee IAM policy constrains the role to CloudFormation and controls the DNS stack namespace, resource types and role ARN. Keep `iam:PassRole` for this role out of other workloads. [CloudFormation retains a passed role on its stack](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-iam-servicerole.html). Restrict updates, deletion and change sets on those stacks as carefully as creation.
 
 The role trusts only the CloudFormation service. The trust also checks the AWS account and DNS stack ARN when AWS supplies those fields. Ordinary stack calls do not guarantee the same source context as StackSets. The independent DNS-only permissions ceiling permits status checks, child-zone reads and changes to A, AAAA, CNAME, TXT and CAA records below the child apex. The apex, NS, SOA, DS, escaped wildcard records and names beginning with an underscore such as certificate validation records are excluded. Employees share this scope, so check project ownership before editing existing child records.

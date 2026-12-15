@@ -74,6 +74,15 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
       PEROTTINO_PROJECT_CERTIFICATE_ARN:certificateArn}=vars;
     const projectDns=domain===undefined && zoneId===undefined && certificateArn===undefined
       ? undefined : {domain,zoneId,certificateArn};
+    const {PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN:publisher, PEROTTINO_PROJECT_HTTPS_SITES:sites}=vars;
+    if (sites !== undefined || publisher !== undefined) {
+      requireValue(projectDns && typeof sites === 'string','Missing application HTTPS bindings.');
+      const {siteBindings}=await import('../infra/project-dns/sites.mjs');
+      projectDns.sites=JSON.parse(sites);
+      const binding=siteBindings({account,region,scope,...projectDns});
+      requireValue(publisher===binding.arn && sites===JSON.stringify(binding.mappings),
+        'Application HTTPS publisher or site bindings do not match the installation.');
+    }
     if (certificateArn !== undefined) {
       const {assertCertificateArn}=await import('../infra/project-edge.mjs');
       assertCertificateArn(account,certificateArn);

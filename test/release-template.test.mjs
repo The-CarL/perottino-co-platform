@@ -236,3 +236,23 @@ test('the worker receives the configured application certificate and staging che
     assert.ok(!providerMock.calls.includes('create-policy') && !providerMock.calls.includes('put-object'));
   }
 });
+
+test('staging reconstructs a mapped HTTPS grant and rejects a different publisher ARN before writing',async t=>{
+  const bootstrap=await readExample('example-provenance.json');
+  const scope=bootstrap.tags['factory:project-id']+'-dev';
+  const sites=[{host:'game',functionName:'factory-'+scope+'-r-work-game'}];
+  const certificateArn='arn:aws:acm:us-east-1:111111111111:certificate/abcd1234-0000-0000-0000-123456789abc';
+  const projectDns={domain:'apps.co.example.org',zoneId:'ZEXAMPLE',certificateArn,sites};
+  const o=await assembly(t,{factoryScopedNames:true,existingDeployment:true,mailDomain:'co.example.org',projectDns});
+  const template=JSON.parse(o.content);
+  const vars=template.Resources.WorkerTask.Properties.ContainerDefinitions[0].Environment;
+  const publisher=vars.find(v=>v.Name==='PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN');
+  assert.equal(publisher.Value,'arn:aws:lambda:us-east-1:'+o.account+':function:factory-'+scope+'-r-app-https');
+  assert.deepEqual(JSON.parse(vars.find(v=>v.Name==='PEROTTINO_PROJECT_HTTPS_SITES').Value),sites);
+  await stageHostedTemplate(o,provider(o).request);
+  publisher.Value+='-other';
+  await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
+  const mock=provider(o);
+  await assert.rejects(stageHostedTemplate(o,mock.request),/HTTPS publisher/);
+  assert.ok(!mock.calls.includes('create-policy') && !mock.calls.includes('put-object'));
+});
