@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash,randomBytes} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {gunzipSync,gzipSync} from 'node:zlib';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
@@ -121,7 +121,10 @@ test('oversized snapshots never replace the previous durable version',async t=>{
   await client.restore();
   await writeFile(file('plan'),'verified');
   await client.save();
-  await writeFile(file('plan'),randomBytes(3*1024*1024+64_000).toString('base64'));
+  // Random base64 occasionally resembles a credential and gets skipped
+  // before compression. Fixed high-entropy hex exercises the packed limit.
+  const text=createHash('shake256',{outputLength:3*1024*1024+64_000}).update('packed-limit').digest('hex');
+  await writeFile(file('plan'),text);
   await assert.rejects(client.save(),{status:413});
   await writeFile(file('plan'),'a'.repeat(8*1024*1024+1));
   await assert.rejects(client.save(),{status:413});

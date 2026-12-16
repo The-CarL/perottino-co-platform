@@ -34,54 +34,81 @@ function costReportContent(report) {
 }
 
 const usageDimensions = {employee:'Employee',model:'Model',inferenceActivity:'Inference activity',reasoningEffort:'Reasoning effort',activity:'Activity',trigger:'Trigger',project:'Project'};
-const usageCount = n => n === null ? 'Unknown' : n.toLocaleString();
-const usageDollars = n => n === null ? 'Unavailable' : n > 0 && n < 0.0001 ? '<$0.0001'
+const usageCount = n => n == null ? 'Unknown' : n.toLocaleString();
+const usageDollars = n => n == null ? 'Unavailable' : n > 0 && n < 0.0001 ? '<$0.0001'
   : n.toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:4});
+
+function usageSplit(row) {
+  const unknownHelpers=row.partialCalls || row.legacyCalls;
+  const metric=(label,tokens,usd,absent)=>({
+    label,tokens:absent?'None':usageCount(tokens),
+    estimate:absent?null:el('small',{},usd==null?'Estimate unavailable':'Est. '+usageDollars(usd)),
+  });
+  return [
+    metric('Direct tokens',row.directTokens,row.directEstimatedUsd,!row.calls),
+    metric('Subagent tokens',row.subagentTokens,row.subagentEstimatedUsd,!row.subagentTurns && !unknownHelpers),
+    metric('Total tokens',row.totalTokens,row.estimatedUsd,false),
+  ];
+}
+
+function usageCoverage(row,compact=false) {
+  const counts=[];
+  const describe=(priced,total,label)=>{
+    if (!total) return;
+    const count=usageCount(total)+' '+label+(total===1?'':'s');
+    if (compact && priced===total) counts.push(count);
+    else counts.push(usageCount(priced)+' of '+count+(compact?' priced':''));
+  };
+  describe(row.pricedCalls,row.calls,'decision');
+  describe(row.pricedSubagentTurns,row.subagentTurns,'subagent turn');
+  if (compact) return counts.join(' · ');
+  return 'Estimated cost covers '+counts.join(' and ')+'.';
+}
 
 function modelUsageContent(report) {
   const {start,end,groupBy,totals,rateCard,rows} = report;
   const result=el('div',{class:'usage-report'},
     el('p',{class:'section-note'},'From '+start+' until '+end+' (exclusive, UTC)'));
-  if (!totals.calls) {
+  if (!totals.calls && !totals.subagentTurns) {
     result.append(el('p',{},'No employee model calls recorded for this period in the current run.'));
     return result;
   }
-  const metrics=[
-    ['Estimated USD',usageDollars(totals.estimatedUsd)],
-    ['SDK calls',usageCount(totals.calls)],
-    ['Input tokens',usageCount(totals.inputTokens)],
-    ['Cached input',usageCount(totals.cachedInputTokens)],
-    ['Output tokens',usageCount(totals.outputTokens)],
-  ];
-  result.append(el('dl',{class:'usage-totals'},metrics.map(([title,value])=>
-    el('div',{},el('dt',{},title),el('dd',{},value)))));
+  const metrics=usageSplit(totals);
+  result.append(el('dl',{class:'usage-totals'},metrics.map(({label,tokens,estimate})=>
+    el('div',{},el('dt',{},label),el('dd',{},tokens,estimate)))));
   const warnings=[];
-  const unpriced=totals.calls-totals.pricedCalls-totals.missingUsageCalls;
-  if (totals.missingUsageCalls) warnings.push(usageCount(totals.missingUsageCalls)+(totals.missingUsageCalls===1?' call lacked':' calls lacked')+' token counts.');
-  if (unpriced) warnings.push(usageCount(unpriced)+(unpriced===1?' call had':' calls had')+' no matching rate.');
+  const missing=totals.missingUsageCalls+totals.missingSubagentTurns;
+  const unpriced=totals.calls+totals.subagentTurns-totals.pricedCalls-totals.pricedSubagentTurns-missing;
+  if (totals.partialCalls) warnings.push('Some traces were incomplete. Totals include only recorded usage.');
+  if (totals.legacyCalls) warnings.push('Older records may omit subagent usage or count employee tokens more than once.');
+  if (missing) warnings.push(usageCount(missing)+(missing===1?' turn lacked':' turns lacked')+' token counts.');
+  if (unpriced) warnings.push(usageCount(unpriced)+(unpriced===1?' turn had':' turns had')+' no matching rate.');
   if (totals.missingCacheCalls) warnings.push('Missing cache counts use the full input price.');
-  const coverage='The estimate covers '+usageCount(totals.pricedCalls)+' of '+usageCount(totals.calls)+' SDK '+(totals.calls===1?'call.':'calls.');
-  result.append(el('p',{class:warnings.length?'error':'section-note'},[coverage,...warnings].join(' ')));
+  result.append(el('p',{class:warnings.length?'error':'section-note'},[usageCoverage(totals),...warnings].join(' ')));
 
-  const columns=[['calls','Calls'],['failedCalls','Failed'],['inputTokens','Input'],['cachedInputTokens','Cached'],
-    ['outputTokens','Output'],['estimatedUsd','Est. USD']];
+  const columns=[['inputTokens','Input'],['cachedInputTokens','Cached'],['outputTokens','Output']];
   const table=el('table',{class:'usage-table','aria-label':'Model usage by '+groupBy},
     el('thead',{},el('tr',{},el('th',{scope:'col'},usageDimensions[groupBy]),
+      metrics.map(({label})=>el('th',{scope:'col'},label)),
       columns.map(([,title])=>el('th',{scope:'col'},title)))));
   const tbody=el('tbody',{});
   for (const row of rows) {
     const title = groupBy==='employee' ? summaryName(row.key) : row.key==='unallocated' ? 'Unallocated'
       : ['activity','trigger','inferenceActivity','reasoningEffort'].includes(groupBy) ? label(row.key) : row.key;
-    tbody.append(el('tr',{},el('th',{scope:'row'},title),columns.map(([key,name])=>
-      el('td',{'data-label':name},key==='estimatedUsd'
-        ? [usageDollars(row[key]),row.pricedCalls<row.calls ? el('small',{},row.pricedCalls+' of '+row.calls+' priced') : null]
-        : usageCount(row[key])))));
+    const notes=[usageCoverage(row,true)];
+    if (row.failedCalls) notes.push(usageCount(row.failedCalls)+' failed');
+    if (row.partialCalls) notes.push('Incomplete traces');
+    if (row.legacyCalls) notes.push('Older records');
+    tbody.append(el('tr',{},el('th',{scope:'row'},title,el('small',{},notes.join(' · '))),
+      usageSplit(row).map(({label,tokens,estimate})=>el('td',{'data-label':label},tokens,estimate)),
+      columns.map(([key,name])=>el('td',{'data-label':name},usageCount(row[key])))));
   }
   table.append(tbody);
   const assumptions=el('details',{},el('summary',{},'Coverage and provisional rates'),
-    el('p',{},'Each call is one employee SDK decision attempt. A decision can use several tools or provider requests. '+
-      'Cached input is included in input tokens. Reasoning is included in output tokens.'),
-    facts([['Failed decisions',usageCount(totals.failedCalls)],['No known project',usageCount(totals.unallocatedCalls)],
+    el('p',{},'A decision is one employee SDK attempt. Each subagent turn counts separately under the employee who started it. '+
+      'Input and output cover both. Input includes cached tokens. Output includes reasoning tokens.'),
+    facts([['Input tokens',usageCount(totals.inputTokens)],['Cached input',usageCount(totals.cachedInputTokens)],
+      ['Output tokens',usageCount(totals.outputTokens)],['Failed decisions',usageCount(totals.failedCalls)],['No known project',usageCount(totals.unallocatedCalls)],
       ['Reported cache writes',usageCount(totals.cacheWriteInputTokens)],
       ['Reported reasoning tokens',usageCount(totals.reasoningOutputTokens)],['Pricing basis',rateCard.version+' · '+rateCard.unit],
       ...Object.entries(rateCard.profiles).map(([id,p])=>[id,usageDollars(p.input)+' input · '+
@@ -123,7 +150,7 @@ function modelUsagePanel(token) {
   }
   for (const control of [start,end,group]) control.onchange=()=>output.replaceChildren();
   return panel('Employee model usage',el('div',{class:'panel-pad usage-controls'},
-    el('p',{class:'section-note'},'These estimates use employee SDK reports and can omit subagent usage. Leave dates blank for this month in UTC.'),
+    el('p',{class:'section-note'},'Compare each employee’s own usage with their subagents’ usage. Leave dates blank for this month in UTC.'),
     el('div',{class:'resource-toolbar'},field('Group by',group),field('From (UTC)',start),field('Until (exclusive, UTC)',end),runButton),
     output));
 }

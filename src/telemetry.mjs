@@ -12,7 +12,7 @@ import { inferenceActivities, reasoningEfforts } from './inference-settings.mjs'
 const operations = new Set([
   'git.head','git.handoff','git.inspect','git.snapshot','git.review','git.merge','git.confirm_merge','git.reject','mail.ingress','mail.dispatch','mail.receipt',
   'company.command', 'company.admin_read', 'worker.work', 'worker.decision', 'work.process', 'work.failure',
-  'model.decision', 'browser.read', 'tool.execute', 'factory.hire', 'factory.reconcile',
+  'model.decision', 'model.subagent', 'browser.read', 'tool.execute', 'factory.hire', 'factory.reconcile',
   'resident.start', 'resident.heartbeat', 'resident.stop', 'deployment.probe', 'aws.denied',
   'resident.restore','resident.inactive','resident.yield','resident.checkpoint','resident.inbox',
 ]);
@@ -59,11 +59,14 @@ const commandNames = new Set([
   'worker.poll', 'telemetry.links', 'cost.report', 'cost.usage', 'cost.record', 'cost.access', 'cost.access.set', 'memory.list', 'memory.remember', 'memory.update', 'memory.forget', 'worker.heartbeat',
 ]);
 const idKeys = new Set(['work_id', 'agent_id', 'agentId', 'goalId', 'taskId', 'conversationId', 'messageId', 'commandId', 'workId']);
-const domainIds = {commitSha:/^[a-f0-9]{40}$/,mergeSha:/^[a-f0-9]{40}$/,threadId:/^[a-f0-9]{64}$/,reviewId:/^r-[a-f0-9]{32}$/,ecsTaskId:/^[a-f0-9]{32}$/,projectId:/^p-[a-f0-9]{32}$/,jobId:/^j-[a-f0-9]{32}$/,buildId:/^b-[a-f0-9]{32}$/,
+const usageId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const domainIds = {callId:usageId,parentCallId:usageId,commitSha:/^[a-f0-9]{40}$/,mergeSha:/^[a-f0-9]{40}$/,threadId:/^[a-f0-9]{64}$/,reviewId:/^r-[a-f0-9]{32}$/,ecsTaskId:/^[a-f0-9]{32}$/,projectId:/^p-[a-f0-9]{32}$/,jobId:/^j-[a-f0-9]{32}$/,buildId:/^b-[a-f0-9]{32}$/,
   resourceId:/^i-[a-f0-9]{32}$/,browserSessionId:/^bs-[a-f0-9]{32}$/,browserProfileId:/^bp-[a-f0-9]{32}$/};
 export const knownActivityAction = action => commandNames.has(action);
 const enumKeys = new Set(['work_kind', 'workKind', 'action', 'reason', 'outcome', 'status']);
-const counts = new Set(['restored','skipped','files','prNumber','testsPassed','shellCommands','failedShellCommands','fileEdits','ignoredCount','attempt', 'generation', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'reasoningOutputTokens']);
+const usageMetrics=['inputTokens','outputTokens','cachedInputTokens','cacheWriteInputTokens','reasoningOutputTokens',
+  'directTokens','subagentTokens','totalTokens','subagentTurns','partialCalls'];
+const counts = new Set(['restored','skipped','files','prNumber','testsPassed','shellCommands','failedShellCommands','fileEdits','ignoredCount','attempt', 'generation', ...usageMetrics]);
 const identifier = /^(?:ceo|owner|[0-9a-f]{24,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[acdegmtw]-[0-9a-f]{16,64})$/;
 const releasePattern = /^[0-9a-f]{40,64}$/;
 const scopePattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[a-z][a-z0-9-]{0,30}$/;
@@ -183,7 +186,7 @@ export function createTelemetry({ mode = 'off', service = 'local', scope = '', r
     }
     if (mode === 'aws' && elapsedMs !== undefined) {
       const metrics = [{ Name: 'DurationMs', Unit: 'Milliseconds' }, { Name: 'Operations', Unit: 'Count' }, { Name: 'Failures', Unit: 'Count' }];
-      for (const field of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'reasoningOutputTokens']) {
+      for (const field of usageMetrics) {
         if (record[field] !== undefined) metrics.push({ Name: field, Unit: 'Count' });
       }
       record._aws = { Timestamp: Date.now(), CloudWatchMetrics: [{ Namespace: 'Perottino/Company',

@@ -55,6 +55,8 @@ test('broker gates usage separately from worker-only recording and excludes inva
   await assert.rejects(run('owner','cost.record',input),{status:403});
   for (const bad of [{actor:'dev'},{employeeId:'dev'},{model:'private'},{trigger:'user text'},{activity:'command string'},
     {reasoningEffort:'raw context'},{inferenceActivity:'raw context'},
+    {usageKind:'other'},{usageKind:'direct',parentCallId:randomUUID()},{usageKind:'direct',partial:'false'},
+    {usageKind:'subagent'},{usageKind:'subagent',parentCallId:'private'},
     {cachedInputTokens:1_000_001},{cacheWriteInputTokens:-1},{reasoningOutputTokens:100_001},
     {inputTokens:1.2},{outputTokens:-3},{projectId:'private'},{callId:'fake'},{comment:'private'}])
     await assert.rejects(run('dev','cost.record',{...input,...bad}),{status:400});
@@ -121,15 +123,20 @@ test('usage reports partition by CEO, page by group and honor the exclusive UTC 
   let chief='one',stamp=Date.parse('2026-01-31T23:59:59Z');
   const costs=createCompanyCosts({records,now:()=>stamp,getRun:async()=>({id:chief})});
   const read=async args=>(await costs.execute('owner','cost.usage',args)).report;
-  const first=call();
+  const first=call({usageKind:'direct'});
+  const helper=call({usageKind:'subagent',parentCallId:first.callId});
   await costs.execute('user0','cost.record',first);
+  await costs.execute('user0','cost.record',helper);
   stamp+=2000;
   await costs.execute('user0','cost.record',first);
+  await costs.execute('user0','cost.record',helper);
   for (let i=0;i<15;i++) await costs.execute('user'+i,'cost.record',call());
   const january=await read({start:'2026-01-31',end:'2026-02-01'});
   assert.equal(january.totals.calls,1);
+  assert.equal(january.totals.subagentTurns,1);
   const report=await read();
   assert.equal(report.totals.calls,15);
+  assert.equal(report.totals.subagentTurns,0);
   assert.equal(report.groupCount,15);
   assert.equal(report.rows.length,12);
   const next=await read({after:report.nextAfter});
@@ -140,6 +147,99 @@ test('usage reports partition by CEO, page by group and honor the exclusive UTC 
   chief='two';
   await assert.rejects(read({after:report.nextAfter}),{status:400});
   assert.equal((await read()).totals.calls,0);
+});
+
+test('two employee decisions and two parallel helper turns record 440 tokens once under the employee',async t=>{
+  const {run,records}=fixture(t);
+  const record=input=>run('dev','cost.record',input);
+  const parent=call({usageKind:'direct',inputTokens:60,outputTokens:15,cachedInputTokens:10,cacheWriteInputTokens:5,reasoningOutputTokens:3});
+  const child=call({usageKind:'subagent',parentCallId:parent.callId,inputTokens:100,outputTokens:20,
+    cachedInputTokens:30,cacheWriteInputTokens:10,reasoningOutputTokens:5});
+  const sibling={...child,callId:randomUUID(),inputTokens:200,outputTokens:30,cachedInputTokens:40,cacheWriteInputTokens:15,reasoningOutputTokens:7};
+  const next=call({usageKind:'direct',inputTokens:10,outputTokens:5,cachedInputTokens:0,cacheWriteInputTokens:0,reasoningOutputTokens:0});
+  await Promise.all([record(child),record(sibling),record(child)]);
+  await record(parent);
+  await record(next);
+  await record(parent);
+  await assert.rejects(record({...child,parentCallId:next.callId}),{status:409});
+  await assert.rejects(record({...next,partial:true}),{status:409});
+  assert.equal((await records.get('billing:usage-receipts#ceo#dev',child.callId)).parentCallId,parent.callId);
+  const {report}=await run('owner','cost.usage');
+  assert.deepEqual(report.rows,[{key:'dev',...report.totals}]);
+  assert.doesNotMatch(JSON.stringify(report),/callId|parentCallId/);
+  const expected={calls:2,pricedCalls:2,subagentTurns:2,pricedSubagentTurns:2,missingSubagentTurns:0,
+    legacyCalls:0,partialCalls:0,directTokens:90,subagentTokens:350,totalTokens:440,
+    inputTokens:370,outputTokens:70,cachedInputTokens:80,cacheWriteInputTokens:30,reasoningOutputTokens:15,
+    directEstimatedUsd:0.0003531,subagentEstimatedUsd:0.0010637,estimatedUsd:0.0014168};
+  for (const [field,value] of Object.entries(expected)) assert.equal(report.totals[field],value,field);
+});
+
+test('helper-only model groups distinguish missing counts, zero usage and unpriced tokens',async t=>{
+  const {run}=fixture(t);
+  const record=input=>run('dev','cost.record',input);
+  const parentCallId=randomUUID(),unpriced='us.openai.gpt-6-astra';
+  const helper={usageKind:'subagent',parentCallId,model,status:'failed',activity:'workspace',trigger:'message'};
+  const read=async()=> (await run('owner','cost.usage',{groupBy:'model'})).report;
+  await record({...helper,callId:randomUUID()});
+  const missing=(await read()).totals;
+  assert.equal(missing.missingSubagentTurns,1);
+  assert.equal(missing.missingUsageCalls,0);
+  assert.equal(missing.failedCalls,0);
+  assert.equal(missing.totalTokens,null);
+  assert.equal(missing.subagentTokens,null);
+  assert.equal(missing.estimatedUsd,null);
+  await record({...helper,callId:randomUUID(),inputTokens:0,outputTokens:0});
+  await record(call({...helper,model:unpriced}));
+  const {rows,totals}=await read();
+  const zero=rows.find(row=>row.key===model),other=rows.find(row=>row.key===unpriced);
+  assert.equal(zero.subagentEstimatedUsd,0);
+  assert.equal(zero.estimatedUsd,0);
+  assert.equal(zero.totalTokens,0);
+  assert.equal(zero.missingCacheCalls,1);
+  assert.equal(zero.cachedInputTokens,null);
+  assert.equal(other.estimatedUsd,null);
+  assert.equal(other.subagentTokens,1_100_000);
+  assert.equal(other.inputTokens,1_000_000);
+  assert.equal(other.cachedInputTokens,500_000);
+  assert.equal(totals.calls,0);
+  assert.equal(totals.subagentTurns,3);
+  assert.equal(totals.pricedSubagentTurns,1);
+  assert.equal(totals.directEstimatedUsd,null);
+  assert.equal(totals.directTokens,null);
+  assert.equal(totals.totalTokens,1_100_000);
+  await record(call({usageKind:'direct',partial:true,callId:parentCallId,model:unpriced}));
+  await record(call({...helper,status:'succeeded'}));
+  const mixed=(await read()).totals;
+  assert.equal(mixed.partialCalls,1);
+  assert.equal(mixed.directEstimatedUsd,null);
+  assert.equal(mixed.subagentEstimatedUsd,2.255);
+  assert.equal(mixed.estimatedUsd,2.255);
+  assert.equal(mixed.totalTokens,3_300_000);
+});
+
+test('pre-upgrade receipts replay unchanged and legacy counters retain unknown helper coverage',async t=>{
+  const {records}=fixture(t);
+  const costs=createCompanyCosts({records,now:()=>Date.parse('2026-01-15T12:00Z'),getRun:async()=>({id:'ceo'})});
+  const old=call();
+  // Receipt and counters in the format written before subagent tracking.
+  await records.transact([
+    {pk:'billing:usage-receipts#ceo#dev',sk:old.callId,expect:null,
+      value:{signature:'a6b39338bd0f3b901929d814fcbe535cfa26286b32b6b95b29aca8cab56bf939'}},
+    {pk:'billing:usage#ceo',sk:'2026-01-15#f7083bbc1b2cb1c716638c8d1a50099ac3a4a11bc51115cdacbae5ce53009d8f',expect:null,
+      value:{employee:'dev',model,activity:'workspace',trigger:'message',project:'unallocated',
+        totals:{calls:1,failedCalls:0,missingUsageCalls:0,missingCacheCalls:0,missingWriteCalls:0,missingReasoningCalls:0,
+          inputTokens:1_000_000,cachedInputTokens:500_000,cacheWriteInputTokens:150_000,
+          outputTokens:100_000,reasoningOutputTokens:20_000,unallocatedCalls:1}}}
+  ]);
+  await costs.execute('dev','cost.record',old);
+  await costs.execute('dev','cost.record',call({usageKind:'direct'}));
+  const {report:{totals}}=await costs.execute('owner','cost.usage');
+  assert.equal(totals.calls,2);
+  assert.equal(totals.legacyCalls,1);
+  assert.equal(totals.partialCalls,0);
+  assert.equal(totals.directTokens,2_200_000);
+  assert.equal(totals.directEstimatedUsd,4.51);
+  assert.equal(totals.subagentTurns,0);
 });
 
 test('provider and format failures preserve original errors and any token counts even with a failed reporting callback',async()=>{
@@ -156,6 +256,25 @@ test('provider and format failures preserve original errors and any token counts
   assert.equal(results[0].inputTokens,undefined);
   assert.equal(results[1].inputTokens,14);
   assert.doesNotMatch(JSON.stringify(results),/private/i);
+});
+
+test('one failed helper callback leaves the sibling and parent counted with partial coverage',async t=>{
+  const {run}=fixture(t);
+  const turn=input=>({callId:randomUUID(),model,reasoningEffort:'high',usage:{input_tokens:input,output_tokens:5}});
+  const parent=turn(10),lost=turn(100),saved=turn(20);
+  await publishModelUsage(async row=>{
+    if (row.callId===lost.callId) throw new Error('Temporary recording failure');
+    await run('dev','cost.record',row);
+  },{model,reasoningEffort:'high',context:{kind:'pulse'},decision:{op:'pass'},
+    measured:{parent,children:[lost,saved],partial:false}});
+  const {report:{totals}}=await run('owner','cost.usage');
+  assert.equal(totals.calls,1);
+  assert.equal(totals.failedCalls,0);
+  assert.equal(totals.partialCalls,1);
+  assert.equal(totals.subagentTurns,1);
+  assert.equal(totals.directTokens,15);
+  assert.equal(totals.subagentTokens,25);
+  assert.equal(totals.totalTokens,40);
 });
 
 test('workspace attribution uses explicit, unambiguous project references only',async()=>{

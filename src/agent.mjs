@@ -1,6 +1,7 @@
 import { reasoningEfforts } from './inference-settings.mjs';
 import http from 'node:http';
 import { observeNativeTurn } from './native-activity.mjs';
+import { openTurnMeter } from './turn-meter.mjs';
 import { publishModelUsage } from './model-usage.mjs';
 import { spanAttributes, withSpan } from './telemetry.mjs';
 import { listenPrivateSocket, listenServer } from './private-socket.mjs';
@@ -228,7 +229,7 @@ export async function sdkDecision(context, signal, CodexImplementation, protocol
 // mail, another employee's work, or a new configuration. The resident closes
 // the session at the pulse boundary, including cancellation and failures.
 const threads = new WeakMap();
-async function openThread(base, region, model, protocol, CodexImplementation) {
+async function openThread(base, region, model, protocol, CodexImplementation, meter) {
   const Codex = CodexImplementation ?? (await import('@openai/codex-sdk')).Codex;
   const employeeWork = protocol.employeeWorkspace;
   const workspace = employeeWork?.path ?? path.join(base, 'work');
@@ -277,6 +278,7 @@ async function openThread(base, region, model, protocol, CodexImplementation) {
   const client = new Codex({
     env, config: {
       model_provider: 'amazon-bedrock-runtime', model, model_catalog_json: catalog,
+      ...(meter?.config && {otel:meter.config}),
       ...(protocol.operatingInstructions && {developer_instructions:protocol.operatingInstructions}),
       // Native workspaces use Codex's standard project instruction discovery.
       // Conversation-only turns have no project or local instructions to load.
@@ -313,15 +315,17 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
     state = undefined;
   }
   const base = state?.base ?? await mkdtemp(path.join(tmpdir(), 'perottino-codex-'));
-  let attempted = false, result, decision;
+  let attempted = false, result, decision, thread, meter;
   try {
-    const thread = state?.thread ?? await openThread(base,region,model,protocol,CodexImplementation);
+    meter=state?.meter ?? (employeeWork ? await openTurnMeter() : undefined);
+    thread=state?.thread ?? await openThread(base,region,model,protocol,CodexImplementation,meter);
     if (session) {
       if (!state) {
-        state = {thread,base,identity,steps:0};
+        state = {thread,base,identity,meter,steps:0};
         threads.set(session,state);
         session.close = async () => {
           if (threads.get(session) === state) threads.delete(session);
+          await meter.close();
           await rm(base,{recursive:true,force:true});
         };
       }
@@ -334,9 +338,10 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
       ...(Number.isFinite(remaining) && {remainingMs:Math.max(0,remaining)}),
     });
     const turnOptions = {outputSchema:protocol.schema,signal};
+    meter?.begin();
     attempted = true;
-    result = employeeWork && protocol.onNativeActivity
-      ? await observeNativeTurn(thread,prompt,turnOptions,protocol.onNativeActivity)
+    result = employeeWork && typeof thread.runStreamed==='function'
+      ? await observeNativeTurn(thread,prompt,turnOptions,protocol.onNativeActivity??(()=>{}),meter)
       : await thread.run(prompt,turnOptions);
     if (employeeWork) {
       const commands = result.items?.filter(item => item.type === 'command_execution') ?? [];
@@ -345,10 +350,6 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
         failedShellCommands: commands.filter(item => item.status === 'failed' || (item.exit_code ?? 0) !== 0).length,
         fileEdits: result.items?.filter(item => item.type === 'file_change' && item.status === 'completed').length ?? 0 });
     }
-    const usage = result.usage;
-    spanAttributes({ inputTokens: usage?.input_tokens, outputTokens: usage?.output_tokens,
-      cachedInputTokens: usage?.cached_input_tokens, cacheWriteInputTokens: usage?.cache_write_input_tokens,
-      reasoningOutputTokens: usage?.reasoning_output_tokens });
     let parsed;
     try { parsed = JSON.parse(result.finalResponse); }
     catch (error) {
@@ -360,10 +361,17 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
   } finally {
     // Provider failures can lack counts. Invalid decisions can still consume tokens.
     try {
-      if (attempted && protocol.onModelUsage)
-        await publishModelUsage(protocol.onModelUsage, { model, reasoningEffort, inferenceActivity, context, result, decision });
+      // A CLI can flush its last batch after turn.completed. Read it only
+      // once the stream has drained, including on decision validation errors.
+      if (attempted) {
+        const measured=await meter?.finish(thread.id,result?.usage);
+        await publishModelUsage(protocol.onModelUsage, {model,reasoningEffort,inferenceActivity,context,result,decision,measured});
+      }
     } finally {
-      if (!state) await rm(base, { recursive:true, force:true });
+      if (!state) {
+        await meter?.close();
+        await rm(base, {recursive:true,force:true});
+      }
       else if (!decision || signal?.aborted) await session.close();
     }
   }

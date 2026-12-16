@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { knownModel, knownModelActivity, operationFailure, spanAttributes } from './telemetry.mjs';
+import { knownModel, knownModelActivity, operationEvent, operationFailure, spanAttributes } from './telemetry.mjs';
 import { inferenceActivities, reasoningEfforts } from './inference-settings.mjs';
 
 const triggers = new Set(['message','mail','pulse','timer','review','blocker','task','goal','other']);
 const tokenFields = ['inputTokens','outputTokens','cachedInputTokens','cacheWriteInputTokens','reasoningOutputTokens'];
-const fields = new Set(['callId','model','status','activity','trigger','projectId','reasoningEffort','inferenceActivity',...tokenFields]);
+const receiptId = id => typeof id==='string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id);
+const fields = new Set(['callId','parentCallId','usageKind','partial','model','status','activity','trigger','projectId','reasoningEffort','inferenceActivity',...tokenFields]);
 const count = n => Number.isSafeInteger(n) && n >= 0 && n <= 1_000_000_000;
 const project = id => typeof id === 'string' && /^p-[0-9a-f]{32}$/.test(id);
 
@@ -34,7 +35,10 @@ function projectOf(context, decision) {
 
 export function validModelUsage(input) {
   return Object.keys(input).every(key=>fields.has(key)) &&
-    typeof input.callId === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(input.callId) &&
+    receiptId(input.callId) &&
+    (input.usageKind==='subagent' ? receiptId(input.parentCallId) && input.parentCallId!==input.callId :
+      (input.usageKind===undefined || input.usageKind==='direct') && input.parentCallId===undefined) &&
+    (input.partial===undefined || (input.usageKind==='direct' && typeof input.partial==='boolean')) &&
     (input.model === 'unknown' || knownModel(input.model)) &&
     (input.reasoningEffort === undefined || reasoningEfforts.includes(input.reasoningEffort)) &&
     (input.inferenceActivity === undefined || inferenceActivities.includes(input.inferenceActivity)) &&
@@ -47,27 +51,64 @@ export function validModelUsage(input) {
     (input.reasoningOutputTokens === undefined || input.reasoningOutputTokens <= input.outputTokens);
 }
 
-export async function publishModelUsage(publish, {model,reasoningEffort,inferenceActivity,context,result,decision}) {
+function counters(u) {
+  if (!count(u?.input_tokens) || !count(u?.output_tokens)) return {};
+  const data={inputTokens:u.input_tokens,outputTokens:u.output_tokens};
+  if (count(u.cached_input_tokens) && u.cached_input_tokens<=data.inputTokens) data.cachedInputTokens=u.cached_input_tokens;
+  if (count(u.cache_write_input_tokens) && u.cache_write_input_tokens<=data.inputTokens) data.cacheWriteInputTokens=u.cache_write_input_tokens;
+  if (count(u.reasoning_output_tokens) && u.reasoning_output_tokens<=data.outputTokens) data.reasoningOutputTokens=u.reasoning_output_tokens;
+  return data;
+}
+
+function reportFailure() {
+  operationFailure('tool.execute',{command:'cost.record',reason:'service_unavailable'});
+}
+
+export async function publishModelUsage(publish, {model,reasoningEffort,inferenceActivity,context,result,decision,measured}) {
   try {
     const trigger = context.kind === 'pulse' && context.timer ? 'timer' : triggers.has(context.kind) ? context.kind : 'other';
     const projectId = projectOf(context,decision);
-    const input = {callId:randomUUID(), model:knownModel(model) ? model : 'unknown',
-      ...(reasoningEfforts.includes(reasoningEffort) && {reasoningEffort}),
-      ...(inferenceActivities.includes(inferenceActivity) && {inferenceActivity}),
-      status:decision ? 'succeeded' : 'failed', trigger, activity:activity(result?.items,decision?.op,trigger),
-      ...(projectId && {projectId})};
-    spanAttributes({work_kind:trigger,modelActivity:input.activity,projectId,command:decision?.op,reasoningEffort,inferenceActivity});
-    const u = result?.usage;
-    if (count(u?.input_tokens) && count(u?.output_tokens)) {
-      input.inputTokens = u.input_tokens;
-      input.outputTokens = u.output_tokens;
-      if (count(u.cached_input_tokens) && u.cached_input_tokens <= input.inputTokens) input.cachedInputTokens = u.cached_input_tokens;
-      if (count(u.cache_write_input_tokens) && u.cache_write_input_tokens <= input.inputTokens) input.cacheWriteInputTokens = u.cache_write_input_tokens;
-      if (count(u.reasoning_output_tokens) && u.reasoning_output_tokens <= input.outputTokens) input.reasoningOutputTokens = u.reasoning_output_tokens;
+    const common={trigger,activity:activity(result?.items,decision?.op,trigger),
+      ...(inferenceActivities.includes(inferenceActivity) && {inferenceActivity}),...(projectId && {projectId})};
+    const parent=measured?.parent;
+    const direct={...common,usageKind:'direct',callId:parent?.callId??randomUUID(),
+      model:parent?.model??(knownModel(model)?model:'unknown'),status:decision?'succeeded':'failed',
+      ...(reasoningEfforts.includes(reasoningEffort) && {reasoningEffort}),...counters(parent ? parent.usage : result?.usage)};
+    const children=measured?.children??[];
+    let partial=measured?.partial??false;
+    const totals={};
+    const add=row=>{
+      for (const key of tokenFields) if (row[key]!==undefined) totals[key]=(totals[key]??0)+row[key];
+    };
+    add(direct);
+    let subagentTokens=0, failures=0;
+    // Each broker call already has a two-second timeout. Bound the total
+    // delay too, leaving the decision receipt its own attempt.
+    const deadline=performance.now()+8000;
+    // Serialize writes to each employee's daily counters. A child report that
+    // fails must neither drop its siblings nor conceal partial coverage.
+    for (const child of children) {
+      const row={...common,usageKind:'subagent',parentCallId:direct.callId,callId:child.callId,
+        model:child.model,reasoningEffort:child.reasoningEffort,status:child.failed?'failed':'succeeded',...counters(child.usage)};
+      add(row);
+      subagentTokens+=row.inputTokens+row.outputTokens;
+      operationEvent('model.subagent',{agent_id:context.agent?.id,work_id:context.turnId,
+        callId:row.callId,parentCallId:direct.callId,model:row.model,reasoningEffort:row.reasoningEffort,
+        subagentTokens:row.inputTokens+row.outputTokens});
+      if (failures>=2 || performance.now()>=deadline) { partial=true; continue; }
+      try { await publish?.(row); failures=0; }
+      catch { failures++;partial=true;reportFailure(); }
     }
-    await publish(input);
+    if (partial) direct.partial=true;
+    // Only the enclosing decision emits token metrics, once per observation.
+    spanAttributes({work_kind:trigger,modelActivity:common.activity,projectId,command:decision?.op,reasoningEffort,inferenceActivity,
+      callId:direct.callId,subagentTurns:children.length,partialCalls:Number(partial),...totals,
+      ...(direct.inputTokens!==undefined && {directTokens:direct.inputTokens+direct.outputTokens}),
+      ...((children.length || !partial) && {subagentTokens}),
+      ...(totals.inputTokens!==undefined && {totalTokens:totals.inputTokens+totals.outputTokens})});
+    await publish?.(direct);
   } catch {
     // Observation is best effort. Never replace a decision or its original error.
-    operationFailure('tool.execute',{command:'cost.record',reason:'service_unavailable'});
+    reportFailure();
   }
 }

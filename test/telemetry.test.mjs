@@ -237,3 +237,26 @@ test('resident restoration and checkpoints report counts without file names or b
   assert.equal(logs[2].reason,'checkpoint_unavailable');
   assert.ok(!JSON.stringify(logs).includes(secret));
 });
+
+test('CloudWatch meters the combined decision once and links redacted helper events without extra metrics',async()=>{
+  const exporter=new InMemorySpanExporter(),logs=[];
+  const t=createTelemetry({mode:'aws',service:'resident',scope,exporter,write:line=>logs.push(JSON.parse(line))});
+  const callId='12aa4567-0000-0000-0000-000000000001';
+  await t.withSpan('model.decision',{agent_id:'ceo',callId},async()=>{
+    t.operationEvent('model.subagent',{parentCallId:callId,subagentTokens:120,thread_id:secret,prompt:secret});
+    t.spanAttributes({directTokens:75,subagentTokens:120,totalTokens:195,partialCalls:0,subagentTurns:1,answers:secret});
+  });
+  await t.flushTelemetry();
+  const [helper,direct]=logs;
+  assert.equal(helper.operation,'model.subagent');
+  assert.equal(helper.parentCallId,direct.callId);
+  assert.equal(helper.traceId,direct.traceId);
+  assert.equal(helper._aws,undefined);
+  assert.equal(direct.totalTokens,195);
+  const names=direct._aws.CloudWatchMetrics[0].Metrics.map(metric=>metric.Name);
+  for (const key of ['directTokens','subagentTokens','totalTokens','subagentTurns','partialCalls']) assert.ok(names.includes(key));
+  const [span]=exporter.getFinishedSpans();
+  assert.equal(span.attributes.totalTokens,195);
+  assert.ok(!JSON.stringify([logs,span.attributes]).includes(secret));
+  await t.shutdown();
+});

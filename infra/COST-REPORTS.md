@@ -2,7 +2,7 @@
 
 In **Settings → AWS costs**, choose **Run report**. Blank dates request month-to-date in UTC. Enter a start and an exclusive end for another interval of up to 31 days within the last year. Opening the portal, reading access settings and idle employee pulses do not query AWS Billing. Cost Explorer charges per API request, including additional result pages. [AWS Cost Explorer pricing](https://aws.amazon.com/aws-cost-management/aws-cost-explorer/pricing/)
 
-The **Employee model usage** panel reads worker-reported SDK calls, tokens and provisional estimates from company storage. It uses the same access grant and runs independently of Cost Explorer. See [model usage and estimate coverage](TELEMETRY.md#employee-model-usage).
+The **Employee model usage** panel shows employee decisions and subagent turns separately. It reads direct, helper and combined token counts and provisional USD estimates from company storage. It uses the same access grant and runs independently of Cost Explorer. See [model usage and estimate coverage](TELEMETRY.md#employee-model-usage).
 
 Use **Report access** to select a specific active employee, such as the CFO, and grant or revoke access. A role title or permission to hire does not grant access. An authorized employee can use `cost.report` and `cost.usage` within work that permits company tools. The broker checks the employee’s immutable identity and grant on each request. Owner commands are `cost.report({start?,end?})`, `cost.access({employeeId})` and `cost.access.set({employeeId,allowed,requestId})`.
 

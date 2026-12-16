@@ -33,11 +33,24 @@ In **Settings → AWS costs → Employee model usage**, choose **View usage**. T
 
 A call counts one resident SDK decision attempt. One attempt can include several commands, provider requests or internal retries. The worker reports available token counts even when a decision fails validation. An attempt that failed without counts contributes to failed calls and missing usage. The broker binds each report to the employee and active company, then commits the receipt and daily counters together. Retrying a receipt cannot double count that call. Local fixture decisions produce no SDK usage.
 
+**Direct**, **Subagent** and **Total** show tokens and estimated USD. A subagent turn belongs to its parent employee. It increments `subagentTurns` while `calls` counts employee decisions. A helper can take several turns. Each turn uses its observed model for pricing. Totals include each measured turn once, even when the SDK resumes a thread. Historical data keeps its original counts and appears with a coverage warning.
+
+The employee worker opens a temporary loopback HTTP receiver inside its Fargate task. It takes only the pinned CLI’s `session_task.turn` counters, model and effort. The worker matches thread IDs to the parent and its observed collaboration targets in memory, then hashes each thread and turn pair into a receipt ID. Helper receipts reference the parent decision receipt. A receipt and its daily counters commit atomically. Raw Codex traces can contain private text. Keep them inside the process and keep prompt logging disabled. The standard application exporter receives sanitized attributes only.
+
+In CloudWatch, aggregate `directTokens`, `subagentTokens`, `totalTokens`, `subagentTurns` and `partialCalls` on `model.decision`. Individual `model.subagent` log events link by `parentCallId` to the decision’s `callId` and describe usage, independent of work quality. Only the decision emits token metrics. To trace a decision and its helpers in the worker log group, use this Logs Insights query and narrow the time range to the employee’s activity.
+
+```text
+fields @timestamp, agent_id, work_id, traceId, operation, callId, parentCallId, model, directTokens, subagentTokens, totalTokens, partialCalls
+| filter operation in ["model.decision", "model.subagent"]
+| sort @timestamp desc
+| limit 100
+```
+
 An activity records the decision’s main observable action. Workspace activity takes precedence when a decision runs a command or edits files. The trigger describes what woke the employee. A project needs one unambiguous project ID from the decision or its current context and a matching project in this run. Other usage appears as **Unallocated**. The report never searches private content to infer a project. No prompt, response, file path, shell text or credentials enter these counters.
 
 The provisional `pilot-v1` rate card in [company-usage.mjs](../src/company-usage.mjs) assumes $2.20 per million regular input tokens, $0.11 per million cached input tokens and $11 per million output tokens for `us.openai.gpt-6.2-sol`. Verify rates against [AWS pricing](https://aws.amazon.com/bedrock/pricing/) before relying on them. The current rate card applies at report time. Cached reads are included in input and receive the discount once. Missing cache counts receive no discount. Cache writes are reported separately and the estimate assumes standard input pricing for them. Reasoning tokens are already part of output. Missing token counts and profiles without a matching rate reduce estimate coverage. An empty or entirely unpriced period has no estimate.
 
-The reporting path has no spending controls. If a callback fails, the worker emits a content-free `cost.record` failure and keeps the decision. The parent SDK usage record may exclude model requests made by Codex subagents. Missing callbacks and SDK-internal retries can also make the report incomplete. These estimates can overlap AWS charges. Compare them with billing records separately.
+The reporting path has no spending controls. If a callback fails, the worker emits a content-free `cost.record` failure and keeps the decision. Missing or malformed traces, unmatched helpers and interrupted reporting mark the parent decision partial when it can be recorded. If the parent span is missing, the worker uses only the difference between adjacent cumulative SDK summaries. Across a gap or counter reset, unavailable totals stay unknown. A process killed before reporting can leave no receipt. The worker limits time spent on helper writes and gives the parent a separate attempt. These estimates can overlap AWS charges. Compare them with billing records separately.
 
 ## Employee activity timeline
 

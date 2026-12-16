@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { hashPassword } from '../src/auth.mjs';
@@ -41,7 +42,7 @@ test('owner can trace work, inspect unread counts without claiming messages, and
   const handle=createCloudHandler({company,publicOrigin:origin,readOwner:async()=>({username:'owner',passwordHash})});
   const browser=await chromium.launch({executablePath:process.env.PEROTTINO_CHROMIUM_PATH || undefined});
   t.after(()=>browser.close());
-  const page=await browser.newPage({viewport:{width:1250,height:840},
+  const page=await browser.newPage({locale:'en-US',viewport:{width:1250,height:840},
     extraHTTPHeaders:{authorization:'Basic '+Buffer.from('owner:'+password).toString('base64')}});
   page.setDefaultTimeout(7500);
   const errors=[];
@@ -113,6 +114,46 @@ test('owner can trace work, inspect unread counts without claiming messages, and
   const {settings} = await owner('settings.effective',{employeeId:'dev'});
   assert.equal(settings.pulseSeconds,15);
   assert.equal(settings.emailPollSeconds,12);
+  await fits();
+
+  // A subagent can report its turn before the employee's decision is complete.
+  const callId=randomUUID();
+  const usage=(id,input)=>company.execute(id,'cost.record',{callId:randomUUID(),model:'us.openai.gpt-6.2-sol',
+    trigger:'pulse',activity:'workspace',status:'succeeded',...input});
+  await usage('dev',{usageKind:'subagent',parentCallId:callId,inputTokens:0,outputTokens:500_000,cachedInputTokens:0});
+  await page.goto(origin+'/chat#settings?tab=costs');
+  await button('View usage').click();
+  const report=page.locator('.usage-report');
+  const metrics=report.locator('.usage-totals dd');
+  await report.locator('p').filter({hasText:'Estimated cost covers 1 of 1 subagent turn.'}).waitFor();
+  assert.deepEqual(await metrics.allTextContents(),['None','500,000Est. $5.50','500,000Est. $5.50']);
+  await fits();
+  assert.ok(await report.evaluate(node=>node.scrollWidth<=node.clientWidth));
+
+  await usage('dev',{usageKind:'direct',callId,inputTokens:1_000_000,outputTokens:0,cachedInputTokens:0});
+  await page.setViewportSize({width:1250,height:840});
+  await button('View usage').click();
+  await report.getByText('Estimated cost covers 1 of 1 decision and 1 of 1 subagent turn.',{exact:true}).waitFor();
+  const amounts=['1,000,000Est. $2.20','500,000Est. $5.50','1,500,000Est. $7.70'];
+  assert.deepEqual(await metrics.allTextContents(),amounts);
+  const rows=report.getByRole('table',{name:'Model usage by employee'}).locator('tbody tr');
+  const cam=rows.filter({hasText:'Cam Voss'});
+  assert.deepEqual((await cam.locator('td').allTextContents()).slice(0,3),amounts);
+  await fits();
+
+  await usage('ceo',{usageKind:'direct',partial:true,status:'failed'});
+  await usage('ceo',{model:'us.openai.gpt-6-astra',inputTokens:123,outputTokens:12});
+  await button('View usage').click();
+  const warning=report.locator('.error');
+  await warning.waitFor();
+  assert.match(await warning.innerText(),/traces were incomplete.*Older records.*1 turn lacked token counts.*1 turn had no matching rate/);
+  const older=rows.filter({hasText:'Lee Howard'});
+  assert.match(await older.locator('td').first().innerText(),/135.*Estimate unavailable/s);
+  assert.match(await older.locator('td').nth(1).innerText(),/Unknown/);
+  await page.setViewportSize({width:360,height:740});
+  await report.getByText('Coverage and provisional rates').click();
+  await report.getByText('Input tokens',{exact:true}).waitFor();
+  assert.ok(await report.evaluate(node=>node.scrollWidth<=node.clientWidth));
   await fits();
   assert.deepEqual(errors,[]);
 });

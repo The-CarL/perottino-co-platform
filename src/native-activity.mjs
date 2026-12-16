@@ -23,9 +23,9 @@ function shellAction(raw) {
 }
 
 // Consume the SDK event stream once. Keep raw shell commands, output and paths local.
-export async function observeNativeTurn(thread,prompt,options,publish) {
+export async function observeNativeTurn(thread,prompt,options,publish,meter) {
   const attempt=randomUUID(), open=new Map(), items=[];
-  let finalResponse='', usage=null;
+  let finalResponse='', usage=null, failed=false;
   async function emit(event) {
     try { await publish(event); }
     catch { operationFailure('tool.execute',{command:'activity.record',reason:'service_unavailable'}); }
@@ -33,10 +33,12 @@ export async function observeNativeTurn(thread,prompt,options,publish) {
   try {
     const {events}=await thread.runStreamed(prompt,options);
     for await (const event of events) {
-      if (event.type==='turn.failed') throw new Error('Native model turn failed.');
+      // Closing this iterator early kills the CLI before its final trace flush.
+      if (event.type==='turn.failed') {failed=true;continue;}
       if (event.type==='turn.completed') usage=event.usage;
       if (!['item.started','item.completed'].includes(event.type)) continue;
       const item=event.item;
+      if (event.type==='item.completed') meter?.observe(item);
       if (event.type==='item.completed' && item.type==='agent_message') finalResponse=item.text;
       // A collaboration item can contain prompts, child thread IDs and entire
       // responses. Record only the SDK operation and its own lifecycle.
@@ -64,8 +66,11 @@ export async function observeNativeTurn(thread,prompt,options,publish) {
           ...(kind==='native.file' && Array.isArray(item.changes) && {fileCount:item.changes.length})});
       }
     }
+  } catch (error) {
+    if (!failed) throw error;
   } finally {
     for (const activity of open.values()) await emit({...activity,status:'unknown'});
   }
+  if (failed) throw new Error('Native model turn failed.');
   return {items,finalResponse,usage};
 }

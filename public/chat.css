@@ -1170,7 +1170,7 @@ dialog::backdrop {
 }
 .usage-totals {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin: 0 0 14px;
   padding: 14px;
@@ -1186,7 +1186,26 @@ dialog::backdrop {
   font-size: 20px;
   font-weight: 600;
 }
-.usage-totals div:first-child dd {
+.usage-totals small,
+.usage-table small {
+  font-size: 13px;
+  font-weight: 400;
+}
+@container model-usage (max-width: 470px) {
+  .usage-totals {
+    grid-template-columns: 1fr;
+  }
+  .usage-totals div {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .usage-totals dd {
+    text-align: right;
+  }
+}
+.usage-totals div:last-child dd {
   color: var(--blue);
 }
 .usage-table {
@@ -1201,6 +1220,7 @@ dialog::backdrop {
 }
 .usage-table th:first-child {
   text-align: left;
+  max-width: 210px;
 }
 .usage-table thead,
 .usage-table small {
@@ -1228,12 +1248,13 @@ dialog::backdrop {
     height: 1px;
     overflow: hidden;
   }
-  .usage-table tr th {
+  .usage-table tr th:first-child {
+    max-width: none;
     background: var(--paper);
   }
   .usage-table td {
     display: grid;
-    grid-template-columns: 35% minmax(0, 1fr);
+    grid-template-columns: 42% minmax(0, 1fr);
     gap: 0 6px;
     padding: 6px;
   }

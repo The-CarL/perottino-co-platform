@@ -7,10 +7,14 @@ import path from 'node:path';
 import test from 'node:test';
 import {Codex} from '@openai/codex-sdk';
 import {companySdkDecision} from '../src/company-decisions.mjs';
+import {createCompanyCosts} from '../src/company-costs.mjs';
+import {makeSqliteRecords} from '../src/foundation-records.mjs';
 
-function respond(res,model,number,item) {
+function respond(res,model,number,child,item) {
+  const [input,output]=child===0 ? [100,20] : child===1 ? [200,30] : [10,5];
   const response={id:'resp_'+number,object:'response',model,status:'completed',output:[item],
-    usage:{input_tokens:1,output_tokens:1,total_tokens:2}};
+    usage:{input_tokens:input,output_tokens:output,total_tokens:input+output,
+      input_tokens_details:{cached_tokens:input/2},output_tokens_details:{reasoning_tokens:1}}};
   const events=[
     {type:'response.created',response:{...response,output:[],status:'in_progress'}},
     {type:'response.output_item.added',output_index:0,item:{...item,status:'in_progress'}},
@@ -21,7 +25,7 @@ function respond(res,model,number,item) {
     'event: '+event.type+'\ndata: '+JSON.stringify({...event,sequence_number})+'\n\n').join(''));
 }
 
-test('the native employee SDK runs two helpers concurrently and collects both results through a local Bedrock fixture', {timeout:60_000},async t=>{
+test('the native SDK meters two concurrent helpers and a resumed decision once each against local Bedrock', {timeout:60_000},async t=>{
   const workspace=await mkdtemp(path.join(tmpdir(),'employee-parallel-'));
   t.after(()=>rm(workspace,{recursive:true,force:true}));
   for (const [key,value] of Object.entries({PEROTTINO_WORKSPACE:workspace,AGENT_ID:'ada'})) {
@@ -37,7 +41,8 @@ test('the native employee SDK runs two helpers concurrently and collects both re
   const findings=['Alpha confirmed 4871','Beta confirmed 5678'];
   const decision={op:'pass',input:{}};
   const running=new Set(),both=Promise.withResolvers();
-  let requests=0,joined=false,failure;
+  const threads=new Set();
+  let requests=0,joined=false,resumed=false,failure;
   const endpoint=createServer(async(req,res)=>{
     try {
       const number=++requests;
@@ -52,15 +57,22 @@ test('the native employee SDK runs two helpers concurrently and collects both re
       assert.ok(body.input.some(m=>m.role==='developer' && JSON.stringify(m.content).includes(companyPrinciples)));
       const tools=body.tools.flatMap(tool=>tool.type==='namespace' ? tool.tools.map(t=>({...t,namespace:tool.name})) : [tool]);
       assert.ok(tools.some(tool=>tool.name==='exec_command'));
+      const child=prompts.findIndex(prompt=>body.input.some(m=>m.role==='user' && JSON.stringify(m.content).includes(prompt)));
+      const thread=req.headers['thread-id'];
+      assert.ok(thread);
+      threads.add(thread);
       const call=(name,args)=>{
         const tool=tools.find(t=>t.name===name);
         assert.ok(tool,'Missing native tool '+name);
-        respond(res,modelId,number,{type:'function_call',name,namespace:tool.namespace,status:'completed',
+        respond(res,modelId,number,child,{type:'function_call',name,namespace:tool.namespace,status:'completed',
           arguments:JSON.stringify(args),call_id:'call_'+number,id:'fc_'+number});
       };
-      const reply=text=>respond(res,modelId,number,{type:'message',id:'msg_'+number,role:'assistant',status:'completed',
+      const reply=text=>respond(res,modelId,number,child,{type:'message',id:'msg_'+number,role:'assistant',status:'completed',
         content:[{type:'output_text',text,annotations:[]}]});
-      const child=prompts.findIndex(prompt=>body.input.some(m=>m.role==='user' && JSON.stringify(m.content).includes(prompt)));
+      if (resumed) {
+        assert.equal(child,-1);
+        return reply(JSON.stringify({decision}));
+      }
       if (child>=0) {
         assert.ok(!tools.some(tool=>tool.name==='spawn_agent'),'A helper cannot recursively fan out.');
         assert.ok(!running.has(child));
@@ -100,16 +112,53 @@ test('the native employee SDK runs two helpers concurrently and collects both re
       super(options);
     }
   }
-  const activity=[];
-  try {
-    assert.deepEqual(await companySdkDecision(context,AbortSignal.timeout(45_000),{
-      CodexImplementation:OfflineBedrock,onNativeActivity:event=>activity.push(event),
-    }),decision);
-  } catch (error) { throw failure??error; }
+  const activity=[],usage=[],session={};
+  t.after(()=>session.close?.());
+  const decide=async()=>{
+    try {
+      assert.deepEqual(await companySdkDecision(context,AbortSignal.timeout(25_000),{
+        session,CodexImplementation:OfflineBedrock,onNativeActivity:event=>activity.push(event),
+        onModelUsage:row=>usage.push(row),
+      }),decision);
+    } catch (error) { throw failure??error; }
+  };
+  await decide();
   assert.equal(running.size,2);
   assert.ok(joined);
+  const firstDirectRequests=requests-2; // The CLI can join both children in one or two waits.
+  resumed=true;
+  await decide();
+  assert.equal(threads.size,3,'The second decision must reuse the parent thread.');
+  assert.equal(requests,firstDirectRequests+3);
   const completed=activity.filter(e=>e.kind==='native.subagent' && e.status==='succeeded');
   assert.equal(completed.filter(e=>e.action==='spawn_agent').length,2);
   assert.ok(completed.some(e=>e.action==='wait'));
-  for (const sensitive of [...prompts,...findings]) assert.ok(!JSON.stringify(activity).includes(sensitive));
+  const exported=JSON.stringify({activity,usage});
+  for (const sensitive of [...prompts,...findings,...threads,companyPrinciples,'offline-fixture'])
+    assert.ok(!exported.includes(sensitive),'Only sanitized usage and activity should leave the worker.');
+
+  const direct=usage.filter(r=>r.usageKind==='direct');
+  const helpers=usage.filter(r=>r.usageKind==='subagent').sort((a,b)=>a.inputTokens-b.inputTokens);
+  const counts=r=>[r.inputTokens,r.outputTokens,r.cachedInputTokens,r.reasoningOutputTokens];
+  assert.deepEqual(direct.map(counts),[
+    [10*firstDirectRequests,5*firstDirectRequests,5*firstDirectRequests,firstDirectRequests],
+    [10,5,5,1], // The SDK parent summary includes all previous requests on resume.
+  ]);
+  assert.deepEqual(helpers.map(counts),[[100,20,50,1],[200,30,100,1]]);
+  assert.ok(helpers.every(r=>r.parentCallId===direct[0].callId));
+  assert.equal(usage.length,4);
+  assert.equal(new Set(usage.map(r=>r.callId)).size,4);
+  assert.ok(usage.every(r=>r.model===modelId && !r.partial && r.status==='succeeded'));
+
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const costs=createCompanyCosts({records,now:()=>Date.UTC(2026,1,1),getRun:async()=>({id:'ceo'})});
+  for (const row of [...usage,...usage]) await costs.execute('ada','cost.record',row);
+  const {report}=await costs.execute('owner','cost.usage',{groupBy:'employee'});
+  assert.deepEqual(report.rows.map(row=>row.key),['ada']);
+  const {calls,subagentTurns,directTokens,subagentTokens,totalTokens}=report.totals;
+  assert.deepEqual([calls,subagentTurns],[2,2]);
+  assert.equal(directTokens,(firstDirectRequests+1)*15);
+  assert.equal(subagentTokens,350);
+  assert.equal(totalTokens,directTokens+subagentTokens);
 });

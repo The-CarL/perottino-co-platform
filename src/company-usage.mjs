@@ -24,12 +24,17 @@ export async function recordModelUsage({records,actor,run,input,at}) {
   if (!validModelUsage(input)) fail(400,'Invalid model usage metadata.');
   if (!run) fail(409,'No active company.');
   const {callId,model,activity,trigger,projectId,status,inputTokens,outputTokens,cachedInputTokens,cacheWriteInputTokens,reasoningOutputTokens} = input;
-  // Keep the original receipt signature for retries from older residents.
+  // Including usage kind only when present preserves old receipt signatures
+  // and separates historical counters whose helper coverage is unknown.
   const routing = {...(input.reasoningEffort && {reasoningEffort:input.reasoningEffort}),
-    ...(input.inferenceActivity && {inferenceActivity:input.inferenceActivity})};
+    ...(input.inferenceActivity && {inferenceActivity:input.inferenceActivity}),
+    ...(input.usageKind && {usageKind:input.usageKind}),...(input.partial && {partial:true})};
+  // A helper can finish before its parent. Bind it to that decision on the
+  // receipt without creating a separate daily counter for every parent.
+  const link = input.parentCallId ? {parentCallId:input.parentCallId} : {};
   const signature = digest([model,activity,trigger,projectId,status,inputTokens,outputTokens,cachedInputTokens,cacheWriteInputTokens,
-    reasoningOutputTokens,...Object.entries(routing)]);
-  const receipt = {pk:'billing:usage-receipts#'+run.id+'#'+actor,sk:callId,expect:null,value:{signature}};
+    reasoningOutputTokens,...Object.entries(routing),...Object.entries(link)]);
+  const receipt = {pk:'billing:usage-receipts#'+run.id+'#'+actor,sk:callId,expect:null,value:{signature,...link}};
   const ref = projectId && await records.get('projects:catalog',projectId);
   const project = ref && inCompanyRun(run,ref.createdAt,ref.runId) ? projectId : 'unallocated';
   const dimensions = {employee:actor,model,activity,trigger,project,...routing};
@@ -58,24 +63,40 @@ export async function recordModelUsage({records,actor,run,input,at}) {
   fail(503,'Model usage write conflicted.');
 }
 
-function accumulator() {
-  return {counts:empty(),pricedCalls:0,estimatedCentsPerMillion:0};
-}
+const bucket = () => ({counts:empty(),priced:0,estimatedCentsPerMillion:0});
+const accumulator = () => ({direct:bucket(),subagent:bucket(),partialCalls:0,legacyCalls:0});
 function include(group,row,price) {
   const counts = row.totals;
-  add(group.counts,counts);
+  const helper = row.usageKind === 'subagent';
+  const usage = helper ? group.subagent : group.direct;
+  add(usage.counts,counts);
+  if (!row.usageKind) group.legacyCalls += counts.calls;
+  if (!helper && row.partial) group.partialCalls += counts.calls;
   if (!price) return;
-  group.pricedCalls += counts.calls-counts.missingUsageCalls;
+  usage.priced += counts.calls-counts.missingUsageCalls;
   // Cached tokens are a subset of input. Reasoning tokens are already in output.
   // An absent cache count earns no discount.
-  group.estimatedCentsPerMillion +=
+  usage.estimatedCentsPerMillion +=
     (counts.inputTokens-counts.cachedInputTokens)*Math.round(price.input*100) +
     counts.cachedInputTokens*Math.round(price.cachedInput*100) +
     counts.outputTokens*Math.round(price.output*100);
 }
-function summary({counts,pricedCalls,estimatedCentsPerMillion}) {
+const tokens = counts => counts.calls>counts.missingUsageCalls ? counts.inputTokens+counts.outputTokens : null;
+const dollars = ({priced,estimatedCentsPerMillion}) => priced ? estimatedCentsPerMillion/100_000_000 : null;
+function summary({direct,subagent,partialCalls,legacyCalls}) {
+  const counts = {...direct.counts};
+  add(counts,subagent.counts);
   const measured = counts.calls-counts.missingUsageCalls;
-  return {...counts,pricedCalls, estimatedUsd:pricedCalls ? estimatedCentsPerMillion/100_000_000 : null,
+  // Preserve decision counts for existing readers. Token and cache coverage
+  // use both streams, even for a model used exclusively by helpers.
+  const {calls,failedCalls,missingUsageCalls,unallocatedCalls} = direct.counts;
+  return {...counts,calls,failedCalls,missingUsageCalls,unallocatedCalls,partialCalls,legacyCalls,
+    subagentTurns:subagent.counts.calls,missingSubagentTurns:subagent.counts.missingUsageCalls,
+    pricedCalls:direct.priced,pricedSubagentTurns:subagent.priced,
+    directTokens:tokens(direct.counts),subagentTokens:tokens(subagent.counts),totalTokens:tokens(counts),
+    directEstimatedUsd:dollars(direct),subagentEstimatedUsd:dollars(subagent),
+    estimatedUsd:dollars({priced:direct.priced+subagent.priced,
+      estimatedCentsPerMillion:direct.estimatedCentsPerMillion+subagent.estimatedCentsPerMillion}),
     ...(!measured && {inputTokens:null,outputTokens:null}),
     ...(measured === counts.missingCacheCalls && {cachedInputTokens:null}),
     ...(measured === counts.missingWriteCalls && {cacheWriteInputTokens:null}),
