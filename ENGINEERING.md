@@ -9,7 +9,7 @@ Carlo owns the AWS account, company mandate, spending authority and release deci
 
 Track open platform features and their next steps here. Keep the item numbers stable so we can refer to a feature by number.
 
-**Current focus** includes #1 GitHub review and merge, #2 production outbound email, and #5 CFO-approved prepaid Visa purchases. Mobile publishing (#3) and cross-service agent identity (#4) are deferred.
+**Planning now** — Simplify the employee runtime (#8) before another assessment. Existing priorities include #1 GitHub review and merge, #2 production outbound email, and #5 CFO-approved prepaid Visa purchases. Mobile publishing (#3) and cross-service agent identity (#4) are deferred.
 
 1. [ ] **Independent GitHub review and merge.** The review tooling is built. Carlo’s next step is to install the reviewer App on the projects repository and enroll its credentials in Secrets Manager. On the next requested hosted run, a peer should test the submitted commit, approve it through the App, and merge the approved commit under branch protection. The CEO should report the merge SHA on that run’s founder thread. [Reviewer App setup](infra/PROJECTS.md#enroll-the-github-reviewer)
 2. [ ] **Production outbound email.** SES production access was confirmed in the assessment region. Evaluate a provider that permits lawful, automated first-contact business email. Plan for 50–100 external messages per day across the company. Each agent should send from its own address, and replies should follow the existing inbound SES route to the same dashboard thread. Verify that the outbox records delivery failures and complaints and honors opt-outs across agents. [Current email setup](infra/INBOUND-EMAIL.md)
@@ -22,6 +22,10 @@ Track open platform features and their next steps here. Keep the item numbers st
 7. [ ] **Restructure teams and change reporting lines.** Let the owner and CEO move an employee or an entire team anywhere in the company. Let managers reorganize within their own teams. Support title changes independently of reporting lines and hiring authority. Preserve employee identities, SOULs, inboxes, memory, workspaces, running tasks and ongoing work. Record who made each change and show the updated hierarchy in the directory and org chart.
 
    Verify that the CEO can move an engineering lead under a newly hired CTO in one operation. The engineers still report to the lead, the lead’s requests for direction go to the CTO, and [team retirement](#retiring-a-team) follows the updated hierarchy. Reject reporting cycles and unauthorized moves without changing the roster.
+
+8. [ ] **Let each employee work directly in a persistent Codex workspace.** Keep one dedicated Fargate task per employee. Replace repeated platform decisions with native multi-tool turns, resume related conversations and allow indefinite quiet when there is no work. [Design and implementation plan](infra/EMPLOYEE-RUNTIME.md)
+
+   Begin locally with one employee. Prove a single streamed turn can read a request, edit and test a file, share it and reply. Then verify zero idle inference, interruption and recovery before comparing a solo Codex session, one resident and an autonomous team. This proposal has no deployed changes.
 
 ## Current delivery decisions
 
