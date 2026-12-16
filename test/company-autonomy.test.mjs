@@ -40,6 +40,53 @@ test('a chief has no automatic request for direction, even with an active standi
   assert.equal(conversations.length,0);
 });
 
+test('a report can keep working after a preview, expose its dependency to its manager and resume on evidence',async t=>{
+  const {chief,report,execute,pulse}=company(t);
+  let time=Date.now();
+  const criteria=['A visitor signs up with verified email.','Recovery restores access.'];
+  const checkpoint={focus:'Account delivery',goals:['Release the product'],tasks:['Verify sign-up'],
+    decision:'Published a preview.',reason:'The account journey still needs testing.'};
+  const plan=fields=>({op:'agenda.save',input:{...checkpoint,...fields}});
+  const run=decide=>pulse(report,{now:()=>time,decide});
+  const read=async()=>(await execute('owner','agenda.get',{employeeId:report.id})).agenda;
+  const working=plan({state:'working',nextAction:'Check a new registration.',acceptanceCriteria:criteria,
+    nextActivity:'engineering',nextWakeAt:time+86_400_000});
+  assert.equal(await run(()=>working),'worked');
+  const first=await read();
+  assert.equal(first.nextWakeAt,time+1000);
+  time=first.nextWakeAt;
+  const waiting=plan({state:'waiting',nextAction:'Confirm delivery.',waitReason:'Verification service is processing.',
+    waitOwner:'Verification service',waitEvidence:'receipt:accepted',nextActivity:'review',nextWakeAt:time+3600_000});
+  assert.equal(await run(ctx=>{
+    assert.deepEqual(ctx.agenda.acceptanceCriteria,criteria);
+    assert.equal(ctx.agenda.nextActivity,'engineering');
+    return waiting;
+  }),'worked');
+  const second=await read();
+  assert.equal(second.state,'waiting');
+  assert.equal(second.nextWakeAt,time+120_000);
+  assert.equal(await run(()=>assert.fail('The dependency check is not due.')),'idle');
+  await pulse(chief,{now:()=>time,decide:ctx=>{
+    if (!ctx.steps.length) return {op:'agenda.summaries',input:{employeeIds:[report.id]}};
+    const [summary]=ctx.steps[0].result.agendas;
+    assert.equal(summary.waitOwner,'Verification service');
+    assert.equal(summary.waitEvidence,'receipt:accepted');
+    assert.deepEqual(summary.acceptanceCriteria,criteria);
+    return {op:'pass',input:{}};
+  }});
+  time=second.nextWakeAt;
+  assert.equal(await run(ctx=>{
+    assert.equal(ctx.agenda.nextActivity,'review');
+    return plan({state:'working',nextAction:'Verify recovery.',evidence:['receipt:delivered']});
+  }),'worked');
+  const resumed=await read();
+  assert.equal(resumed.nextWakeAt,time+1000);
+  assert.deepEqual(resumed.acceptanceCriteria,criteria);
+  assert.equal(resumed.waitOwner,undefined);
+  for (const change of [{state:'paused'},{waitOwner:null},{state:'working'},{nextWakeAt:null}])
+    assert.throws(()=>checkCompanyDecision(plan({...waiting.input,...change})));
+});
+
 function captureDecisions() {
   const calls = new Map();
   class Capture {
@@ -51,7 +98,8 @@ function captureDecisions() {
         const operations = choices.map(op=>op.properties.op.enum[0]);
         const hire = choices.find(op=>op.properties.op.enum[0]==='employee.hire')?.properties.input;
         const context = JSON.parse(data);
-        calls.set(context.agent.id,{guidance,operations,hire,owner:this.config.developer_instructions,
+        const agenda=choices.find(op=>op.properties.op.enum[0]==='agenda.save')?.properties.input;
+        calls.set(context.agent.id,{guidance,operations,hire,agenda,owner:this.config.developer_instructions,
           shell:this.config.features.shell_tool,context});
         return {finalResponse:JSON.stringify({decision:{op:'pass',input:{}}})};
       }};
@@ -75,6 +123,16 @@ test('SDK guidance follows the current office, retains owner instructions and le
     for (const op of ['ask.manager','dm.send','mail.send','mail.reply']) assert.ok(operations.includes(op),op);
   }
   assert.match(calls.get(chief.id).guidance,/original email thread/);
+  assert.ok(calls.get(chief.id).operations.includes('agenda.summaries'));
+  assert.ok(!calls.get(report.id).operations.includes('agenda.summaries'));
+  const agenda=calls.get(report.id).agenda;
+  assert.deepEqual(agenda.properties.state.enum,['working','waiting','standby']);
+  assert.ok(agenda.properties.nextActivity.enum.includes('review'));
+  for (const key of ['nextAction','waitOwner','waitReason','waitEvidence','acceptanceCriteria'])
+    assert.ok(agenda.required.includes(key));
+  assert.match(calls.get(report.id).guidance,/Never schedule simulated human workdays/);
+  assert.match(calls.get(report.id).guidance,/acceptanceCriteria/);
+  assert.match(calls.get(chief.id).guidance,/original brief/);
   assert.match(calls.get(chief.id).guidance,/Handle narrow requests directly/);
   assert.match(calls.get(chief.id).guidance,/promotion\.approve/);
   assert.match(calls.get(chief.id).guidance,/files\.write at operations\/playbook\.md/);
@@ -140,6 +198,9 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
     assert.match(guidance,/independent quality checks/);
     assert.match(guidance,/Leave detailed design.*code reviews.*deployment to the team/);
     assert.match(guidance,/public HTTPS|Public HTTPS/);
+    assert.match(guidance,/employee-inbox summary/);
+    assert.match(guidance,/employee-inbox read <messageId>/);
+    assert.match(guidance,/checkpoint\/.*S3.*3 MiB compressed/);
     assert.doesNotMatch(guidance,/fetch the PR|PEROTTINO_PROJECT_RUNTIME_ROLE_ARN|chromium.launch|publish-site|cost\.usage/);
     assert.match(guidance,/promotion\.list.*proposalId.*promotion\.approve.*canApprovePromotions.*DM the candidate/);
     assert.match(guidance,/employee\.hire.*dm\.send.*employee\.id/);
@@ -168,7 +229,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
   assert.match(peer.guidance,/chromium-headless-shell/);
   assert.match(peer.guidance,/fetch the PR/);
   assert.match(peer.guidance,/RESIDENT-TOOLS\.md.*workspace\.mjs help/);
-  assert.match(peer.guidance,/cost\.usage.*groupBy employee, model, activity, trigger or project.*nextAfter/);
+  assert.match(peer.guidance,/cost\.usage.*groupBy employee, model, reasoningEffort, inferenceActivity, activity, trigger or project.*nextAfter/);
   assert.match(peer.guidance,/publish-site\.mjs status\|publish\|disable <label>/);
   assert.match(peer.guidance,/PEROTTINO_PROJECT_CUSTOMER_AUTH.*Cognito.*PKCE.*self-sign-up/);
   assert.match(peer.guidance,/previousSha.*same PR only/);

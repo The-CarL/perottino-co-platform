@@ -261,7 +261,8 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     const changes = [update(conv, { ...strip(conv), lastSeq: seq, lastAt: at }),
       insert(pk, sequence(seq), msg), insert(pk, messageIndex(id), { seq }),
       ...Array.from(recipients, ([pk, pendingFor]) => insert(pk, queued(msg), {
-        conversationId: conv.id, messageId: id, pendingFor, ...(traceparent && { traceparent }),
+        conversationId: conv.id, messageId: id, pendingFor, channel:conv.type, senderId:actor, at:msg.createdAt,
+        ...(conv.runId && {runId:conv.runId}), ...(traceparent && { traceparent }),
       })), ...eventRows('message.posted', { actor, conversationId: conv.id, messageId: id }, 'post-' + id)];
     // Owner inbox refresh can order by new activity, independently of DM ID.
     if (conv.members.includes(owner)) {
@@ -317,6 +318,52 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       status, attempts: row.attempts, ...extra,
     })];
   }
+  // A group post is pending only for its named responders. The delivery index
+  // already enforces this, even for coworkers sharing a queue shard. Filtering
+  // after the personal read leaves the cursor before the first unhandled item.
+  async function notice(actor,schedule) {
+    const {conversationId,messageId}=schedule;
+    let {channel,senderId,at}=schedule;
+    if (!channel) { // Previously enqueued items have no summary on the index.
+      const {conv,msg}=await deliverable(actor,schedule);
+      channel=conv.type;
+      senderId=msg.senderId;
+      at=msg.createdAt;
+    }
+    return {channel,conversationId,threadId:conversationId,messageId,senderId,at,urgent:senderId===owner};
+  }
+  async function nextSchedule(actor,channels,budget) {
+    const selected=channels?.filter(channel=>channel!=='mail');
+    const one=selected?.length===1;
+    const {items}=await records.list(queue(actor),{prefix:'P#',recipient:actor,limit:one?400:1,budget});
+    if (!one) return items[0];
+    for (const item of items) {
+      if ((item.channel ?? (await notice(actor,item)).channel)===selected[0]) return item;
+    }
+  }
+  async function peek(actor,channels,limit) {
+    const page=await records.list(queue(actor),{prefix:'P#',recipient:actor,limit:400,budget:deliveryBudget()});
+    const run=page.items.length && getRun ? await getRun() : null;
+    const candidates=[], seen={dm:0,group:0};
+    let more=Boolean(page.next);
+    // A long coworker backlog must not bury an owner interruption in the
+    // bounded preview. Actual claims keep their original delivery order.
+    page.items.sort((a,b)=>Number(b.senderId===owner)-Number(a.senderId===owner));
+    for (const row of page.items) {
+      if (!row.pendingFor.includes(actor) || (row.channel && !channels.includes(row.channel))) continue;
+      if (row.channel && getRun && !inCompanyRun(run,row.at,row.runId)) continue;
+      const item=await notice(actor,row);
+      if (!channels.includes(item.channel)) continue;
+      if (++seen[item.channel]>limit+1) { more=true; continue; }
+      candidates.push(item);
+    }
+    const available=await Promise.all(candidates.map(async item=>{
+      const delivery=await records.get(inbox(actor),deliveryKey(item.messageId));
+      if (delivery && delivery.status!=='queued' && !(delivery.status==='working' && delivery.expiresAt<=now())) return null;
+      return item;
+    }));
+    return {messages:available.filter(Boolean),more};
+  }
   async function claim(actor, input, {durable = false, source, reserve} = {}) {
     if (actor === owner) throw error(403, 'Employee delivery requires a bound employee.');
     const workerId = string(input.workerId, 512, 'worker ID');
@@ -327,7 +374,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       if (!source && !budget.available()) return {delivery:null};
       const schedule = source
         ? await records.get(queue(actor),queued((await deliverable(actor,source)).msg)) :
-          (await records.list(queue(actor), {prefix:'P#', recipient:actor, limit:1, budget})).items[0];
+          await nextSchedule(actor,durable ? input.channels : undefined,budget);
       if (!schedule?.pendingFor.includes(actor)) return { delivery: null };
       const pk = inbox(actor), key = deliveryKey(schedule.messageId);
       const row = await records.get(pk, key);
@@ -459,7 +506,13 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     if (posted.senderId!==actor || posted.text!==expected.trim()) return;
     return {index,conversationId,messageId,...(asking && {managerId:peer,askedAt:Date.parse(posted.createdAt)})};
   }
-  return {execute,inspectMessage,stagedPost,
+  return {execute,inspectMessage,stagedPost,peek,
+    async renewal(actor,source,token,expiresAt) {
+      const row=await records.get(inbox(actor),deliveryKey(source.messageId));
+      activeLease(row,token);
+      if (row.recipientId!==actor || row.conversationId!==source.conversationId) throw error(409,'Delivery changed.');
+      return update(row,{...strip(row),expiresAt});
+    },
     claimForPulse:(actor,input,source,reserve) => claim(actor,input,{durable:true,source,reserve}),
     releaseForPulse:(actor,input,changes) => finish(actor,input,'release',changes),
     async checkLease(actor,source,token) {

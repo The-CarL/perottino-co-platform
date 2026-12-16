@@ -43,6 +43,272 @@ function fixture(t,adapters = {}) {
 }
 const choice = (op,input={}) => ({op,input});
 
+function syntheticClock(t) {
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.UTC(2026,0,1)});
+  function maintenanceWait(ms,signal) {
+    return new Promise(resolve=>{
+      const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve();};
+      const timer=setTimeout(done,ms);
+      signal.addEventListener('abort',done,{once:true});
+    });
+  }
+  async function advance(ms) {
+    t.mock.timers.tick(ms);
+    await new Promise(setImmediate);
+  }
+  return {advance,maintenanceWait};
+}
+
+test('idle polling honors independent DM, group, mail and configuration clocks without model work',async()=>{
+  const stop=new AbortController(), polls=[];
+  let time=0;
+  await runCompanyResident({actor:{id:'ceo'},workerId:'worker',signal:stop.signal,now:()=>time,
+    wait:async ms=>{time+=ms;if (time>45000) stop.abort();},
+    reportFailure:()=>assert.fail('Only idle polling is expected.'),
+    execute:async(op,input)=>{
+      if (op==='worker.heartbeat') return {active:true};
+      assert.equal(op,'worker.pulse');
+      polls.push([time/1000,...input.channels]);
+      return {agenda:{revision:1,nextWakeAt:60000},runtimeSettings:{settings:{
+        pulseSeconds:15,groupPollSeconds:30,emailPollSeconds:45,configPollSeconds:10,
+      }}};
+    }});
+  assert.deepEqual(polls,[[0,'dm','group','mail'],[10],[15,'dm'],[25],[30,'dm','group'],[40],[45,'dm','mail']]);
+});
+
+test('a 100-decision session reuses SDK state and keeps absolute receipts outside the three-step context',async t=>{
+  const {pulse,exec}=fixture(t);
+  await exec('owner','settings.update',{requestId:'narrow',settings:{recentSteps:3}});
+  let calls=0, turnId, session, closed=0;
+  assert.equal(await pulse('ceo',(ctx,signal,options)=>{
+    if (!session) {
+      turnId=ctx.turnId;
+      session=options.session;
+      session.close=()=>{closed++;};
+    }
+    assert.equal(options.session,session);
+    assert.equal(ctx.remainingDecisions,100-calls);
+    assert.equal((ctx.stepOffset ?? 0)+ctx.steps.length,calls);
+    assert.equal(ctx.steps.length,Math.min(calls,3));
+    calls++;
+    return calls===100 ? choice('pass') : choice('conversations.list');
+  }),'worked');
+  assert.equal(calls,100);
+  assert.equal(closed,1);
+  const {entry}=await exec('ceo','journal.get',{id:turnId,recentSteps:3});
+  assert.equal(entry.count,100);
+  assert.equal(entry.offset,97);
+  assert.equal(entry.steps.at(-1).result.finished,true);
+  const {entry:earlier}=await exec('ceo','journal.get',{id:turnId,recentSteps:2,offset:12});
+  assert.equal(earlier.steps[0].decision.op,'conversations.list');
+});
+
+test('a late interrupted action keeps an absolute receipt and can defer with bounded evidence',async t=>{
+  const {advance}=syntheticClock(t);
+  const {pulse,exec}=fixture(t);
+  const ids=new Set();
+  let decisions=0,turnId;
+  const run=()=>pulse('ceo',ctx=>{
+    turnId=ctx.turnId;
+    if (++decisions<31) return choice('conversations.list');
+    return choice('dm.send',{peerId:'owner',text:'Send this once.'});
+  },{execute:async(op,input)=>{
+    const result=await exec('ceo',op,input);
+    if (op==='messages.post') {
+      ids.add(input.requestId);
+      throw new Error('Dropped receipt.');
+    }
+    return result;
+  }});
+  for (let i=0;i<2;i++) {
+    await assert.rejects(run(),/Dropped receipt/);
+    await advance(60000);
+  }
+  assert.equal(await run(),'deferred');
+  assert.equal(decisions,31);
+  assert.equal(ids.size,1);
+  const {entries}=await exec('ceo','agenda.history',{limit:1});
+  assert.equal(entries[0].evidence.length,16);
+  assert.equal(entries[0].evidence[0],'turnId='+turnId);
+  assert.match(entries[0].evidence.at(-1),/31 dm.send: unconfirmed/);
+});
+
+test('a six-minute direct message renews its claim and checks other mail while one decision is still running',async t=>{
+  const {advance,maintenanceWait}=syntheticClock(t);
+  const {pulse,send,exec}=fixture(t);
+  await exec('owner','settings.update',{requestId:'long',settings:{inactivitySeconds:600}});
+  await send('Check the publication.');
+  const snapshots=[],saved=[],calls=[];
+  let closed=0;
+  await pulse('ceo',async(ctx,signal,options)=>{
+    if (ctx.steps.length) {
+      assert.equal(ctx.inbox.unread.dm,1);
+      assert.equal(ctx.inbox.urgent,true);
+      assert.equal(ctx.message.text,'Check the publication.');
+      return choice('reply',{text:'Publication checked.'});
+    }
+    assert.equal(options.remainingMs(),1800000);
+    options.session.close=()=>{closed++;};
+    await send('Separate confidential follow-up.');
+    for (let i=0;i<24;i++) {
+      await advance(15000);
+      signal.throwIfAborted();
+      assert.equal(options.currentInbox().unread.dm,1);
+      assert.doesNotMatch(JSON.stringify(options.currentInbox()),/confidential/);
+    }
+    assert.equal(options.remainingMs(),1440000);
+    return choice('conversations.list');
+  },{nativeWorkspace:true,maintenanceWait,onInbox:snapshot=>snapshots.push(snapshot),
+    onCheckpoint:({reason})=>saved.push(reason),
+    execute:(op,input)=>{calls.push(op);return exec('ceo',op,input);}});
+  assert.equal(calls.filter(op=>op==='worker.renew').length,6);
+  assert.equal(calls.filter(op=>op==='worker.peek').length,24);
+  assert.equal(calls.filter(op=>op==='worker.pulse').length,1);
+  assert.deepEqual(saved,[...Array(6).fill('periodic'),'completed']);
+  assert.deepEqual(snapshots[0],{active:true},'The native inbox tool opens before the first auto check.');
+  assert.equal(snapshots.at(-1),null);
+  assert.equal(closed,1);
+  await pulse('ceo',ctx=>{
+    assert.equal(ctx.message.text,'Separate confidential follow-up.');
+    return choice('pass');
+  });
+});
+
+test('a new founder DM waits for a safe timer boundary then preempts the next model decision',async t=>{
+  const {advance,maintenanceWait}=syntheticClock(t);
+  const {pulse,send,exec}=fixture(t);
+  let decisions=0, wake;
+  await pulse('ceo',async(ctx,signal,options)=>{
+    assert.equal(++decisions,1);
+    await send('New direction.');
+    await advance(15000);
+    assert.equal(options.currentInbox().urgent,true);
+    signal.throwIfAborted();
+    return choice('conversations.list');
+  },{maintenanceWait,onWakeAt:at=>{wake=at;}});
+  assert.equal(wake,Date.now()+1000);
+  const {entries}=await exec('ceo','agenda.history',{limit:1});
+  assert.match(entries[0].reason,/correspondence/);
+  assert.match(entries[0].evidence[1],/conversations.list/);
+  await advance(1000);
+  await pulse('ceo',ctx=>{assert.equal(ctx.message.text,'New direction.');return choice('pass');});
+});
+
+test('a lost renewal aborts the decision and leaves the original message available for recovery',async t=>{
+  const {advance,maintenanceWait}=syntheticClock(t);
+  const {pulse,send,exec}=fixture(t);
+  await send('Please reply once.');
+  let closed=0;
+  await assert.rejects(pulse('ceo',async(ctx,signal,options)=>{
+    options.session.close=()=>{closed++;};
+    await advance(60000);
+    signal.throwIfAborted();
+    return choice('reply',{text:'Should not send.'});
+  },{maintenanceWait,execute:(op,input)=>{
+    if (op==='worker.renew') throw Object.assign(new Error('Lost delivery.'),{status:409});
+    return exec('ceo',op,input);
+  }}),/Lost delivery/);
+  assert.equal(closed,1);
+  await advance(60000);
+  await pulse('ceo',ctx=>{
+    assert.equal(ctx.message.text,'Please reply once.');
+    assert.ok(!ctx.history.some(message=>message.text==='Should not send.'));
+    return choice('reply',{text:'Recovered.'});
+  });
+});
+
+test('waiting and standby use separate clocks while runnable work resumes immediately',async t=>{
+  const {advance}=syntheticClock(t);
+  const {pulse,exec}=fixture(t);
+  await exec('owner','settings.update',{requestId:'cadence',settings:{initiativeSeconds:60,dependencySeconds:90,standbySeconds:200}});
+  const plan={goals:[],tasks:[],focus:'Delivery',decision:'Assess release status.',reason:'Check the actual deployment.'};
+  let wake;
+  async function turn(input,seconds) {
+    await pulse('ceo',()=>input ? choice('agenda.save',{...plan,...input}) : choice('pass'),{onWakeAt:at=>{wake=at;}});
+    assert.equal(wake,Date.now()+seconds*1000);
+    await advance(seconds*1000);
+  }
+  await turn({state:'working',nextAction:'Check deployment.',nextWakeAt:Date.now()+900000},1);
+  await turn({state:'waiting',nextAction:'Check outcome.',waitReason:'Pending validation.',waitOwner:'rom',
+    waitEvidence:'build-17',nextWakeAt:Date.now()+900000},90);
+  await turn({state:'standby'},60);
+  await turn(null,120);
+  await turn(null,200);
+  await turn(null,200);
+});
+
+test('a session boundary releases an unacknowledged message and re-enters with the same receipt',async t=>{
+  const {advance,maintenanceWait}=syntheticClock(t);
+  const {pulse,exec,send}=fixture(t);
+  await exec('owner','settings.update',{requestId:'slice',settings:{sessionSeconds:60}});
+  await send('Ask for confirmation.');
+  let turnId;
+  const saved=[];
+  assert.equal(await pulse('ceo',async(ctx,signal,options)=>{
+    assert.equal(ctx.steps.length,0);
+    turnId=ctx.turnId;
+    await advance(50000);
+    assert.equal(options.remainingMs(),10000);
+    return choice('dm.send',{peerId:'owner',text:'Checking publication.'});
+  },{maintenanceWait,nativeWorkspace:true,onCheckpoint:({reason})=>saved.push(reason)}),'idle');
+  assert.deepEqual(saved,['interrupted']);
+  await advance(1000);
+  assert.equal(await pulse('ceo',(ctx,signal,options)=>{
+    assert.equal(ctx.turnId,turnId);
+    assert.equal(ctx.resuming,true);
+    assert.equal(ctx.message.text,'Ask for confirmation.');
+    assert.equal(ctx.steps[0].op,'dm.send');
+    assert.ok(ctx.steps[0].result.messageId);
+    assert.equal(options.remainingMs(),60000);
+    return choice('reply',{text:'Confirmed.'});
+  }),'worked');
+});
+
+test('a quiet stalled model is recovered without treating polling as model progress',async t=>{
+  const {advance,maintenanceWait}=syntheticClock(t);
+  const {pulse,exec}=fixture(t);
+  await exec('owner','settings.update',{requestId:'recover',settings:{inactivitySeconds:30}});
+  await assert.rejects(pulse('ceo',async(ctx,signal)=>{
+    await advance(15000);
+    signal.throwIfAborted();
+    await advance(15000);
+    signal.throwIfAborted();
+    return choice('pass');
+  },{maintenanceWait}),{name:'TimeoutError'});
+  await advance(60000);
+  await pulse('ceo',ctx=>{assert.equal(ctx.resuming,true);return choice('pass');});
+});
+
+test('a single due pulse covers coincident personal and manager deadlines',async t=>{
+  const {advance}=syntheticClock(t);
+  const {pulse}=fixture(t);
+  await pulse('ceo',()=>choice('ask.manager',{question:'What is the first deliverable?'}));
+  await advance(120000);
+  await pulse('ceo',()=>choice('pass'));
+  await advance(1000);
+  assert.equal(await pulse('ceo',()=>assert.fail('The manager check was already due on the personal timer.')),'idle');
+});
+
+test('unchanged effort backs off until the employee selects a new action or identifies a new dependency',async t=>{
+  const {advance}=syntheticClock(t);
+  const {pulse}=fixture(t);
+  const plan={goals:[],tasks:[],focus:'Delivery',decision:'Assess release status.',reason:'Check deployment.',
+    state:'working',nextAction:'Check deployment.'};
+  async function turn(seconds) {
+    let wake;
+    await pulse('ceo',()=>choice('agenda.save',{...plan,nextWakeAt:Date.now()+5000}),{onWakeAt:at=>{wake=at;}});
+    assert.equal(wake,Date.now()+seconds*1000);
+    await advance(seconds*1000);
+  }
+  for (const delay of [1,1,1,120]) await turn(delay);
+  plan.nextAction='Publish release notes.';
+  await turn(1);
+  Object.assign(plan,{state:'waiting',waitReason:'Pending validation.',waitOwner:'rom',waitEvidence:'build-17'});
+  for (const delay of [5,5,5,120]) await turn(delay);
+  plan.waitEvidence='build-18';
+  await turn(5);
+});
+
 test('the chief and every other employee have read-only SOUL access regardless of title',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'company-soul-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -234,7 +500,7 @@ test('a hosted pulse uses the configured model and journals a decision for a new
   await pulse('ceo', (context, signal, options) => {
     assert.equal(context.message.text, 'Please confirm receipt.');
     signal.throwIfAborted();
-    assert.deepEqual(options.settings,{modelId:'us.openai.gpt-6.2-sol',reasoningEffort:'medium'});
+    assert.deepEqual(options.settings,{modelId:'us.openai.gpt-6.2-sol',reasoningEffort:'high',inferenceActivity:'communication'});
     decisions++;
     return choice('reply', {text:'Received.'});
   }, {mode:'bedrock', execute:(op,input) => {
@@ -308,7 +574,7 @@ test('an employee acts on its mandate from an empty inbox and resumes its own ag
     assert.deepEqual(ctx.recentDecisions[0].evidence,['projects/release/checklist.md@1']);
     return choice('pass');
   },{...options,workerId:'replacement'});
-  assert.equal(wakeAt,time+600_000);
+  assert.equal(wakeAt,time+1000,'The remaining action resumes without waiting for the normal initiative timer.');
   assert.ok(!seen.some(op=>op==='worker.poll'||op.startsWith('task.')||op.startsWith('goal.')));
 });
 

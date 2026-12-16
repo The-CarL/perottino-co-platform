@@ -54,6 +54,7 @@ test('broker gates usage separately from worker-only recording and excludes inva
   const input=call();
   await assert.rejects(run('owner','cost.record',input),{status:403});
   for (const bad of [{actor:'dev'},{employeeId:'dev'},{model:'private'},{trigger:'user text'},{activity:'command string'},
+    {reasoningEffort:'raw context'},{inferenceActivity:'raw context'},
     {cachedInputTokens:1_000_001},{cacheWriteInputTokens:-1},{reasoningOutputTokens:100_001},
     {inputTokens:1.2},{outputTokens:-3},{projectId:'private'},{callId:'fake'},{comment:'private'}])
     await assert.rejects(run('dev','cost.record',{...input,...bad}),{status:400});
@@ -166,4 +167,30 @@ test('workspace attribution uses explicit, unambiguous project references only',
   assert.deepEqual(results.map(row=>row.projectId),[undefined,projectId,undefined]);
   assert.ok(results.every(row=>row.activity==='workspace'));
   assert.doesNotMatch(JSON.stringify(results),/sensitive/);
+});
+
+test('model, requested reasoning effort, planned activity and observed activity are separate usage dimensions',async t=>{
+  const {run}=fixture(t);
+  const rows=[];
+  await publishModelUsage(input=>rows.push(input),{model,reasoningEffort:'xhigh',inferenceActivity:'review',
+    context:{kind:'pulse',steps:[]},result:{items:[{type:'command_execution'}],usage:{input_tokens:250,output_tokens:30}},
+    decision:{op:'agenda.save'}});
+  const [row]=rows;
+  assert.equal(row.reasoningEffort,'xhigh');
+  assert.equal(row.inferenceActivity,'review');
+  assert.equal(row.activity,'workspace');
+  const record=event=>run('dev','cost.record',event);
+  await record(row);
+  await record(row);
+  await assert.rejects(record({...row,reasoningEffort:'medium'}),{status:409});
+  await assert.rejects(record({...row,inferenceActivity:'strategy'}),{status:409});
+  await record(call()); // prior format, no inference route or effort reported
+  await record(call({reasoningEffort:'high',inferenceActivity:'strategy'}));
+  const report=async groupBy=>(await run('owner','cost.usage',{groupBy})).report;
+  const grouped=await report('reasoningEffort');
+  assert.deepEqual(grouped.rows.map(r=>r.key),['high','unknown','xhigh']);
+  assert.equal(grouped.rows[2].inputTokens,250);
+  assert.deepEqual((await report('inferenceActivity')).rows.map(r=>r.key),['review','strategy','unknown']);
+  assert.equal((await report('activity')).rows[0].calls,3);
+  assert.equal((await report('model')).rows[0].calls,3);
 });

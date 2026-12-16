@@ -58,9 +58,10 @@ test('AWS exporter sends OTel spans to X-Ray and emits only approved attributes 
   const client = { send: async cmd => { calls.push(cmd.input.TraceSegmentDocuments.map(JSON.parse)); return {}; } };
   const t = createTelemetry({ mode: 'aws', service: 'resident', scope, release: 'c'.repeat(40),
     exporter: createXRayExporter(client), write: raw => logs.push(JSON.parse(raw)) });
-  const leaked = { work_id: opaque, agentId: secret, payload: secret, action: secret, reason: secret };
+  const leaked = { work_id: opaque, agentId: secret, payload: secret, action: secret, reason: secret,
+    reasoningEffort:secret, inferenceActivity:secret };
   await assert.rejects(t.withSpan('work.process', leaked, async () => {
-    await t.withSpan('model.decision', { model: 'us.openai.gpt-6-sol' }, async () => {
+    await t.withSpan('model.decision', { model: 'us.openai.gpt-6-sol',reasoningEffort:'xhigh',inferenceActivity:'strategy' }, async () => {
       t.spanAttributes({ inputTokens: 30, outputTokens: 4, cachedInputTokens: -1, cacheWriteInputTokens: 5, modelActivity: 'workspace' });
       throw new Error(secret);
     });
@@ -71,6 +72,8 @@ test('AWS exporter sends OTel spans to X-Ray and emits only approved attributes 
   assert.equal(logs[0].cachedInputTokens, undefined);
   assert.equal(logs[0].cacheWriteInputTokens, 5);
   assert.equal(logs[0].modelActivity, 'workspace');
+  assert.equal(logs[0].reasoningEffort,'xhigh');
+  assert.equal(logs[0].inferenceActivity,'strategy');
   assert.ok(logs[0]._aws.CloudWatchMetrics[0].Metrics.some(metric=>metric.Name==='cacheWriteInputTokens'));
   assert.equal(logs[0].Failures, 1);
   assert.deepEqual(logs[0]._aws.CloudWatchMetrics[0].Dimensions, [['scope', 'service']]);
@@ -184,10 +187,11 @@ test('a resident emits bounded lifecycle records and correlates nested model and
   const logs=[], exporter=new InMemorySpanExporter();
   const telemetry=createTelemetry({mode:'aws',service:'resident',scope,exporter,write:line=>logs.push(JSON.parse(line))});
   const identity={agent_id:'ceo',ecsTaskId:'f'.repeat(32)};
-  for(const operation of ['resident.start','resident.heartbeat','resident.stop']) {
+  const lifecycle=['resident.start','resident.heartbeat','resident.inactive','resident.yield','resident.checkpoint','resident.inbox','resident.stop'];
+  for(const operation of lifecycle) {
     telemetry.operationEvent(operation,{...identity,status:'idle',secret});
   }
-  assert.deepEqual(logs.map(log=>log.operation),['resident.start','resident.heartbeat','resident.stop']);
+  assert.deepEqual(logs.map(log=>log.operation),lifecycle);
   assert.ok(logs.every(log=>log._aws===undefined && log.agent_id==='ceo' && log.secret===undefined));
   await assert.rejects(telemetry.withSpan('work.process',{...identity,taskId:opaque},()=>
     telemetry.withSpan('tool.execute',{command:'project.merge'},async()=>{
@@ -207,7 +211,8 @@ test('a resident emits bounded lifecycle records and correlates nested model and
 test('personal agenda spans identify the pulse and operation without disclosing the employee’s plans',async()=>{
   const exporter=new InMemorySpanExporter(),logs=[];
   const telemetry=createTelemetry({mode:'test',exporter,write:line=>logs.push(line)});
-  const commands=['worker.pulse','agenda.save','agenda.get','agenda.history','agenda.entry','agenda.summaries'];
+  const commands=['worker.pulse','worker.peek','worker.renew','worker.checkpoint.save','worker.checkpoint.load',
+    'admin.unread','agenda.save','agenda.get','agenda.history','agenda.entry','agenda.summaries'];
   for (const command of commands) {
     await telemetry.withSpan('company.command',{command,agent_id:'ceo',work_kind:'pulse',
       focus:secret,goals:[secret],tasks:[secret],decision:secret,reason:secret,evidence:[secret]},async()=>{});
@@ -216,4 +221,19 @@ test('personal agenda spans identify the pulse and operation without disclosing 
   assert.deepEqual(exporter.getFinishedSpans().map(span=>span.attributes),commands.map(command=>({command,agent_id:'ceo',work_kind:'pulse'})));
   assert.ok(!JSON.stringify(logs).includes(secret));
   await telemetry.shutdown();
+});
+
+test('resident restoration and checkpoints report counts without file names or bodies', async () => {
+  const logs=[];
+  const t=createTelemetry({ mode:'aws', service:'resident', scope, exporter:new InMemorySpanExporter(),
+    write:raw=>logs.push(JSON.parse(raw)) });
+  t.operationEvent('resident.restore',{restored:2,skipped:1,path:secret});
+  t.operationEvent('resident.checkpoint',{reason:'periodic',files:3,content:secret});
+  t.operationFailure('resident.restore',{reason:'checkpoint_unavailable',files:[secret]});
+  assert.equal(logs[0].restored,2);
+  assert.equal(logs[0].skipped,1);
+  assert.equal(logs[1].reason,'periodic');
+  assert.equal(logs[1].files,3);
+  assert.equal(logs[2].reason,'checkpoint_unavailable');
+  assert.ok(!JSON.stringify(logs).includes(secret));
 });

@@ -26,7 +26,7 @@ function fixture(t) {
     const {message} = await run(sender,'messages.post',{conversationId:conversation.id,requestId:'question',text:'What will you do next?'});
     return message;
   };
-  return {run,save,pulse,post,reconnect:connect,records,reads};
+  return {run,save,pulse,post,reconnect:connect,records,reads,staff};
 }
 function turn(requestId,expectedRevision=0) {
   return {requestId,expectedRevision,focus:'Verify the preview',goals:['Release a working page'],tasks:['Check the page URL'],
@@ -41,7 +41,8 @@ function chatDelivery(pulse,reply) {
 test('a hired employee can start, choose a future wake-up and recover its own agenda without company work records', async t => {
   const {run,save,pulse,reads,reconnect,records} = fixture(t);
   const empty = await pulse('engineer');
-  assert.deepEqual(empty.agenda,{employeeId:'engineer',revision:0,focus:'',goals:[],tasks:[],nextWakeAt:null,updatedAt:null});
+  assert.deepEqual(empty.agenda,{employeeId:'engineer',revision:0,focus:'',goals:[],tasks:[],nextWakeAt:null,updatedAt:null,
+    state:'standby',acceptanceCriteria:[],standbyCount:0,signals:[]});
   assert.ok(empty.runtimeSettings.settings.pulseSeconds > 0);
   assert.ok(!reads.some(pk => pk.startsWith('work:')));
   const input = {...turn('first'),nextWakeAt:Date.now()+300000};
@@ -190,4 +191,99 @@ test('an employee with a full personal plan can record recovery evidence and res
   const resumed={...first,expectedRevision:1,requestId:'resume-full',decision:'An external effect needs verification.',
     nextWakeAt:Date.now()+60000,evidence:['receipt:'.padEnd(500,'x'),'another reference'.padEnd(500,'y')]};
   assert.deepEqual((await save('engineer',resumed)).agenda.tasks,agenda.tasks);
+});
+
+test('an employee preserves the original brief across a wait, a replacement, a reply and resumed work',async t=>{
+  const {post,save,pulse,run,reconnect,staff}=fixture(t);
+  staff.get('engineer').managerId='ceo';
+  const acceptanceCriteria=['A visitor can register.','A member can recover access.'];
+  const input={...turn('first-check'),state:'waiting',nextActivity:'review',acceptanceCriteria,
+    nextAction:'Verify the account in a separate session.',waitOwner:'Mail service',waitReason:'Verification mail pending.',
+    waitEvidence:'receipt:sent',nextWakeAt:Date.now()+60_000};
+  const {agenda:first}=await save('engineer',input);
+  assert.deepEqual(await save('engineer',input),{agenda:first});
+  await assert.rejects(save('engineer',{...input,nextAction:'Skip verification.'}),status(409));
+  const snapshot=(await reconnect()('engineer','worker.pulse',{workerId:'replacement'})).agenda;
+  assert.equal(snapshot.state,'waiting');
+  assert.deepEqual(snapshot.acceptanceCriteria,acceptanceCriteria);
+  assert.equal(snapshot.waitOwner,'Mail service');
+  const report=async()=>(await run('ceo','agenda.summaries',{employeeIds:['engineer']})).agendas[0];
+  const summary=await report();
+  assert.equal(summary.nextAction,first.nextAction);
+  assert.equal(summary.waitEvidence,'receipt:sent');
+  assert.ok(!('goals' in summary || 'tasks' in summary || 'progress' in summary));
+  await assert.rejects(run('ceo','agenda.get',{employeeId:'engineer'}),status(403));
+  await assert.rejects(run('ceo','agenda.history',{employeeId:'engineer'}),status(403));
+  await assert.rejects(run('engineer','agenda.summaries',{employeeIds:['ceo']}),status(403));
+  await post('ceo','engineer');
+  const delivery=chatDelivery(await pulse('engineer'),'I am waiting on a receipt.');
+  const {agenda:reply}=await save('engineer',{...turn('reply',1),delivery,nextWakeAt:first.nextWakeAt});
+  assert.equal(reply.nextActivity,'review');
+  assert.equal(reply.state,'waiting');
+  assert.deepEqual(reply.acceptanceCriteria,acceptanceCriteria);
+  const {agenda:resumed}=await save('engineer',{...turn('resumed',2),state:'working',
+    nextAction:'Test the verification link.',nextActivity:'engineering',nextWakeAt:Date.now()});
+  assert.equal(resumed.waitOwner,undefined);
+  assert.equal(resumed.nextActivity,'engineering');
+  assert.deepEqual(resumed.acceptanceCriteria,acceptanceCriteria);
+  staff.get('engineer').desiredState='paused';
+  assert.equal((await report()).state,'paused');
+  assert.equal((await run('owner','agenda.get',{employeeId:'engineer'})).agenda.state,'paused');
+  staff.get('engineer').desiredState='active';
+  assert.equal((await report()).state,'working');
+  staff.get('engineer').managerId='other';
+  await assert.rejects(report(),status(403));
+});
+
+test('work signals reflect repeated personal checkpoints and clear when new evidence arrives',async t=>{
+  const {save,run}=fixture(t);
+  let revision=0;
+  const step=async update=>(await save('engineer',{...turn('step-'+revision,revision++),...update})).agenda;
+  const work={state:'working',acceptanceCriteria:['The release has passed independent tests.'],
+    nextAction:'Run the release tests.',nextWakeAt:Date.now()};
+  await step(work);
+  assert.deepEqual((await step(work)).signals,[]);
+  assert.deepEqual((await step(work)).signals,['unchanged_work']);
+  assert.deepEqual((await step({...work,evidence:['run:successful']})).signals,[]);
+  const waiting={...work,state:'waiting',waitOwner:'Build service',waitReason:'Build in progress.',
+    waitEvidence:'build:45',nextWakeAt:Date.now()-65_000};
+  await step(waiting);
+  await step(waiting);
+  assert.deepEqual((await step(waiting)).signals,['repeated_wait']);
+  const summary=await run('owner','agenda.summaries',{employeeIds:['engineer']});
+  assert.deepEqual(summary.agendas[0].signals,['repeated_wait','overdue_check']);
+  const standby={state:'standby',acceptanceCriteria:[],tasks:[],goals:[],evidence:[]};
+  assert.deepEqual((await step(standby)).signals,['missing_evidence']);
+  const receipt=await step({...standby,evidence:['build:45:passed']});
+  assert.deepEqual(receipt.signals,[]);
+  assert.equal(receipt.standbyCount,2);
+  assert.equal((await step(work)).standbyCount,0);
+  for (let i=0;i<3;i++) {
+    const agenda=await step({...work,deferral:{reasonCode:'retry_limit',turnId:String(i).repeat(64)}});
+    assert.equal(agenda.signals.includes('repeated_failure'),i===2);
+  }
+  assert.deepEqual((await step({...work,evidence:['corrected build']})).signals,[]);
+});
+
+test('the broker rejects invented states and incomplete dependency waits before committing',async t=>{
+  const {save,run}=fixture(t);
+  const waiting={...turn('invalid'),state:'waiting',waitOwner:'Vendor',waitReason:'Pending',
+    waitEvidence:'case:1',nextAction:'Check status',nextWakeAt:Date.now()+1000};
+  for (const change of [{state:'paused'},{state:'working'},{state:'standby'},{waitOwner:''},{waitReason:null},
+    {waitEvidence:null},{nextAction:''},{nextWakeAt:null},{acceptanceCriteria:['']},{nextActivity:'invalid'}]) {
+    await assert.rejects(save('engineer',{...waiting,...change}),status(400));
+  }
+  assert.equal((await run('engineer','agenda.get')).agenda.revision,0);
+});
+
+test('pre-upgrade plans expose a state without rewriting stored agenda revisions',async t=>{
+  const {records,run}=fixture(t);
+  const value={employeeId:'engineer',focus:'Test',goals:['Release'],tasks:['Recheck the URL'],
+    revision:2,nextWakeAt:1234,updatedAt:new Date(0).toISOString()};
+  await records.transact([{pk:'agenda#engineer',sk:'current',expect:null,value}]);
+  const {agenda}=await run('engineer','agenda.get');
+  assert.equal(agenda.state,'working');
+  assert.equal(agenda.nextAction,'Recheck the URL');
+  assert.equal(agenda.revision,2);
+  assert.equal((await records.get('agenda#engineer','current')).state,undefined);
 });

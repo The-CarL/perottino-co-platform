@@ -86,7 +86,7 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
   await button(page, 'Publish configuration').click();
   await page.getByText('Maintain testable public-data reports.', { exact: true }).waitFor();
   await button(page,'Edit employee preference limits').click();
-  const pollLimits=dialog(page).getByRole('group',{name:'Inbox polling interval (seconds)',exact:true});
+  const pollLimits=dialog(page).getByRole('group',{name:'DM polling interval (seconds)',exact:true});
   await pollLimits.getByLabel('Minimum').fill('10');
   await pollLimits.getByLabel('Maximum').fill('120');
   await button(page,'Publish limits').click();

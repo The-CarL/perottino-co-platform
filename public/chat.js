@@ -182,6 +182,7 @@ function form(title, fields, submitLabel, handle) {
     } catch (error) {
       failure.hidden = false;
       failure.textContent = error.message;
+      failure.scrollIntoView({block:'center'});
     } finally {
       submit.disabled = false;
     }
@@ -384,8 +385,8 @@ function eventList(events, audited = false, compact = false, links) {
         const subject = event.taskId ? 'View related task' : event.goalId && 'View related goal';
         return el('li', { class: 'row event' },
           el('div', {},
-            el('strong', {}, title),
-            denial ? el('code',{class:'event-action'},event.action) : null,
+            el('strong', {}, event.turnId ? el('a',{href:routeTo('activity',{turnId:event.turnId})},title) : title),
+            event.action ? el('code',{class:'event-action'},event.action) : null,
             subject && btn(subject, () => event.taskId ? showWork('tasks', event.taskId) : showWork('goals', event.goalId), {
               class: 'link event-subject',
             }),

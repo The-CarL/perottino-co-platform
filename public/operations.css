@@ -1,0 +1,113 @@
+/* Company operations */
+.agenda-filters {
+  display: grid;
+  grid-template-columns: repeat(6,minmax(0,1fr));
+  gap: 8px;
+  margin-bottom: 18px;
+}
+.agenda-filters button {
+  text-align: left;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  padding: 14px;
+  color: var(--soft);
+  font-size: .86rem;
+  font-weight: 500;
+}
+.agenda-filters strong {
+  font-size: 1.65rem;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.agenda-filters [aria-pressed='true'], .turn-row[aria-pressed='true'] {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: var(--wash);
+}
+.agenda-filters [aria-pressed='true'] strong { color: inherit; }
+.badge.working { color: #22459d; background: var(--wash); border-color: #d3ddff; }
+.badge.standby, .badge.unreported { color: var(--soft); background: var(--paper); border-color: var(--line); }
+.agenda-summary .item-line .badge { margin-left: auto; }
+.agenda-detail > .badge { margin-bottom: 10px; }
+.work-summary { font-size: .875rem; overflow-wrap: anywhere; }
+.work-summary .details { margin: 8px 0 12px; gap: 4px 10px; }
+.work-summary ul { margin: 0; padding-left: 1.15rem; }
+.signal-list { display:flex; flex-wrap:wrap; gap:6px; margin-block: 6px; }
+.signal-list .badge { margin:0; }
+.unread-table { border-collapse:collapse; font-size:.88rem; width:100%; overflow-wrap:anywhere; }
+.unread-table :is(th,td) { text-align:right; padding:.55rem .35rem; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+.unread-table th:first-child { text-align:left; }
+.unread-table thead th { color:var(--soft); }
+.turn-grid { display:grid; grid-template-columns: minmax(0,1.7fr) minmax(245px,1fr); gap:22px; align-items:start; }
+.turn-scale,.turn-title { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px; align-items:baseline; }
+.turn-scale { color:var(--soft); margin-bottom:10px; font-size:.8rem; }
+.turn-rows { max-height:56vh; overflow:auto; padding:4px; display:grid; gap:5px; }
+.turn-row {
+  display:grid;
+  grid-template-columns: minmax(90px,1.6fr) minmax(60px,3fr) minmax(65px,1fr);
+  align-items:center;
+  gap:12px;
+  width:100%;
+  text-align:left;
+  font-size:.9rem;
+  font-weight:500;
+  overflow-wrap:anywhere;
+  padding:10px;
+}
+.turn-row small { display:block; font-size:.8rem; font-variant-numeric:tabular-nums; }
+.turn-row > small { text-align:right; }
+.turn-row svg { color:var(--blue); background:linear-gradient(transparent 46%,var(--line) 46%,var(--line) 54%,transparent 54%); }
+.turn-row line { stroke:currentColor; stroke-width:2; }
+.turn-row circle { fill:currentColor; }
+.turn-row.flagged svg, .turn-row.flagged > small { color:#945221; }
+.turn-detail { overflow-wrap:anywhere; font-size:.875rem; }
+.turn-detail .details { gap:4px 10px; }
+.turn-detail .event { padding:8px 0; }
+.turn-detail small { display:block; font-size:.8rem; }
+.turn-title h3 { margin:0; }
+
+/* Group related settings so the same sections work at company, role and employee scope. */
+.config-overview { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(395px,100%),1fr)); }
+.config-values, .config-group { overflow-wrap:anywhere; }
+.config-values .details { margin-bottom:0; grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); gap:9px 16px; }
+.config-values .details dd { font-size:.9rem; }
+.config-values summary { cursor:pointer; color:var(--blue); }
+.config-values .section-note, .config-group .section-note { font-size:.875rem; margin-block:10px; }
+.config-group { margin-block:1.2rem; border-top:1px solid var(--line); padding-top:1.2rem; }
+.config-group h3 { margin:0 0 .6rem; }
+.config-controls { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; }
+.config-controls :is(label.field,.checks) { margin:0; min-width:0; }
+.config-controls .field { grid-template-rows:1fr auto; align-items:end; font-size:.91rem; }
+.config-controls .field input, .config-controls .field select, .config-wide { min-width:0; }
+.config-controls .field-note { font-weight:400; }
+.config-wide { grid-column:1 / -1; }
+.config-wide label { overflow-wrap:anywhere; }
+form:has(.config-group) .form-actions {
+  position:sticky;
+  bottom:-22px;
+  background:var(--surface);
+  padding-block:14px;
+  border-top:1px solid var(--line);
+}
+.config-group :is(textarea,input,select) { scroll-margin-block-end:92px; }
+@media (max-width: 1120px) {
+  .agenda-filters { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .agenda-filters button { display:flex; gap:10px; align-items:center; padding:10px; }
+  .turn-grid { grid-template-columns:minmax(0,1fr); }
+  .turn-rows { max-height:38vh; }
+}
+@media (max-width: 600px) {
+  .agenda-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .agenda-filters strong { font-size:1.25rem; }
+  .agenda-filters button { justify-content:start; }
+  .turn-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap:4px 8px; }
+  .turn-row svg { grid-area:2/1/3/3; }
+  .config-controls, .config-values .details { grid-template-columns:minmax(0,1fr); }
+  .config-values .details { row-gap:1px; }
+  .config-values dt { font-weight:600; }
+  form:has(.config-group) .form-actions { bottom:-14px; }
+  .unread-table :is(th,td) { padding:.5rem .15rem; font-size:.8rem; }
+}

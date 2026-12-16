@@ -10,7 +10,7 @@ import { createWorkspaceBrowser } from './workspace-browser.mjs';
 
 // This lives in the resident, outside the lifetime of a single SDK invocation.
 // It never receives the broker capability or forwards the resident environment.
-export async function startWorkspaceRuntime({ base, employeeId, signal }) {
+export async function startWorkspaceRuntime({ base, employeeId, signal, inbox }) {
   if (!path.isAbsolute(base) || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(employeeId))
     throw new Error('Invalid workspace binding.');
   mkdirSync(base, { mode:0o700, recursive:true });
@@ -76,6 +76,11 @@ export async function startWorkspaceRuntime({ base, employeeId, signal }) {
       return {name,startedAt:job.startedAt,state:job.exit ? 'exited' : 'running', ...job.exit};
     }
     async function run([op,name,...args],cwd) {
+      if (op === 'inbox') {
+        if (!inbox) throw new Error('Inbox unavailable.');
+        try { return await inbox(name,args); }
+        catch { throw new Error('Could not read delivery. Check employee-inbox list during an active turn.'); }
+      }
       if (op === 'list') return {processes:Array.from(jobs,describe), browsers:browser.list()};
       if (op === 'browser') {
         return browser.run(name,args,(file,png) => {

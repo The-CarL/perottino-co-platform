@@ -13,6 +13,7 @@ scripts/**
 !scripts/prove-dns.mjs
 !scripts/publish-site.mjs
 !scripts/workspace.mjs
+!scripts/employee-inbox.mjs
 !infra/
 infra/**
 !infra/WORKSPACE.md

@@ -607,7 +607,8 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
         return lifecycle(actor,command.slice(9),{role,agentId,requestId,expectedEmployeeIds},{...common,governancePermit:permit},company);
       } });
     const run = () => withEmployeeTurn(actor,event.turnId,()=>service.execute(actor,op,input));
-    const quiet = ['worker.pulse','worker.poll','worker.heartbeat','directory','directory.self','company.overview','journal.get','journal.guidance'].includes(op) ||
+    const quiet = ['worker.pulse','worker.poll','worker.heartbeat','worker.peek','worker.renew',
+      'worker.checkpoint.save','worker.checkpoint.load','directory','directory.self','company.overview','journal.get','journal.guidance'].includes(op) ||
       (!op.startsWith('admin.') && /\.(?:list|get|status|history)$/.test(op));
     const result = quiet ? await run() : await withSpan(op.startsWith('admin.') ? 'company.admin_read' : 'company.command',
       {command:op,agentId:actor,taskId:input.taskId,goalId:input.goalId,projectId:input.projectId,

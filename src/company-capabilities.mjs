@@ -1,11 +1,13 @@
 import {interactiveResource} from './browser.mjs';
 import {isChiefExecutive} from './executive.mjs';
 import {transferWorkspaceFile} from './mail-workspace.mjs';
+import {settingRanges} from './company-settings.mjs';
 // The runtime supplies the actor, lease and idempotency keys. Decisions
 // describe business inputs only; no decision can call a generic broker command.
 export const capabilityFields = {
   'directory.team':{employeeId:'?string',after:'?string'},
-  'agenda.history':{after:'?string'}, 'agenda.entry':{revision:'integer'}, 'journal.inspect':{turnId:'string'},
+  'agenda.summaries':{employeeIds:'array'},
+  'agenda.history':{after:'?string'}, 'agenda.entry':{revision:'integer'}, 'journal.inspect':{turnId:'string',offset:'?integer'},
   'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
   'application.role':{operation:'string',name:'string',service:'string',commit:'?string',branch:'?string',author:'?string',roleId:'?string'},
   'capabilities.list':{},
@@ -55,6 +57,7 @@ export function capabilitiesFor(ctx) {
   if (isExternalMail(ctx)) return [];
   if (ctx.kind === 'blocker') return ['files.list','files.read','task.resume'];
   const ops = [...read,...write,'messages.receipts','project.create','project.handoff','project.review','project.merge.confirm'];
+  if (ctx.directory?.some(person=>person.managerId===ctx.agent.id)) ops.push('agenda.summaries');
   if (ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess === true) ops.push('files.fromWorkspace','files.toWorkspace','application.role');
   if (ctx.canReadAwsCosts === true) ops.push('cost.report','cost.usage');
   if (isChiefExecutive(ctx.agent)) ops.push('promotion.approve');
@@ -124,16 +127,32 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     return small({...(holds && {holds}),...rest});
   }
   if (op === 'journal.inspect') {
-    const {entry}=await execute('journal.get',{id:input.turnId});
-    return small({turnId:input.turnId,steps:entry.steps.map(({decision,result},index)=>{
-      const step={index,op:decision.op,input:journalReferences(decision.input),status:!result || result.outcome==='unknown' ? 'unknown' : result.superseded ? 'superseded' : result.outcome==='rejected' ? 'rejected' : 'confirmed'};
+    const {entry}=await execute('journal.get',{id:input.turnId,offset:input.offset ?? 0});
+    const steps=[];
+    let next=entry.offset ?? 0, bytes=0;
+    for (const {decision,result} of entry.steps) {
+      const status=!result || result.outcome==='unknown' ? 'unknown' : result.superseded ? 'superseded' : result.outcome==='rejected' ? 'rejected' : 'confirmed';
+      const step={index:next,op:decision.op,status,input:journalReferences(decision.input)};
       if (result) {
         step.result={...journalReferences(result),...(result.error && {returnedError:true})};
         for (const kind of ['employee','project','handoff','review','merge','file','payment','proposal','session','thread','message'])
           if (result[kind]) step.result[kind]=journalReferences(result[kind]);
       }
-      return step;
-    })});
+      const reference=small(step);
+      bytes+=Buffer.byteLength(JSON.stringify(reference))+1;
+      if (steps.length && bytes>20_000) break;
+      steps.push(reference);
+      next++;
+    }
+    return {turnId:input.turnId,steps,...(next<entry.count && {next})};
+  }
+  if (op === 'agenda.summaries') {
+    if (!capabilitiesFor(ctx).includes(op)) throw new Error('No direct reports for this turn.');
+    if (input.employeeIds.length>12) return {error:'Request up to twelve direct reports at once.'};
+    const result=await execute(op,input);
+    if (Buffer.byteLength(JSON.stringify(result))>23_000)
+      return {error:'These summaries exceed the tool limit. Request one direct report at a time.'};
+    return result;
   }
   if (op === 'agenda.history') {
     const {entries,next}=await execute(op,{...input,limit:10});
@@ -173,7 +192,7 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   }
   if (op === 'settings.prefer') {
     const {field,expectedVersion}=input;
-    const numeric=['pulseSeconds','initiativeSeconds','maxSteps'].includes(field);
+    const numeric=Object.hasOwn(settingRanges,field);
     const value=input.value==null ? null : numeric && /^\d+$/.test(input.value) ? Number(input.value) : input.value;
     return small(await call(op,{expectedVersion,preferences:{[field]:value}}));
   }

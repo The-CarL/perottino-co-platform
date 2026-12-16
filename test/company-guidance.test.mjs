@@ -190,7 +190,7 @@ test('a stale second decision retains the first receipt across replacement witho
     if (op==='messages.post') ++writes;
     return execute(op,input);
   };
-  const verify=beforeStage(records,row=>Boolean(row.value?.entry.steps[1]),()=>writeSoul('Stop the release.'));
+  const verify=beforeStage(records,row=>row.value?.entry.count===2 && row.value.entry.steps.length===1,()=>writeSoul('Stop the release.'));
   assert.equal(await pulse(ctx=>{turnId=ctx.turnId;return send;},{execute:command}),'idle');
   verify();
   const {entry}=await execute('journal.get',{id:turnId});

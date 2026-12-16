@@ -3,16 +3,64 @@ const configFields = {
   mandate: 'Company mandate',
   instructions: 'Operating instructions',
   companyPrinciples: 'Company operating principles',
+  modelId: 'Bedrock model',
+  reasoningEffort: 'Reasoning effort',
+  xhighModelIds: 'Profiles approved for extra high effort',
   chatModelId: 'Chat model override',
   mailModelId: 'Email model override',
   initiativeModelId: 'Scheduled work model override',
-  modelId: 'Bedrock model',
-  reasoningEffort: 'Reasoning effort',
-  pulseSeconds: 'Inbox polling interval (seconds)',
-  initiativeSeconds: 'Default initiative interval (seconds)',
+  pulseSeconds: 'DM polling interval (seconds)',
+  emailPollSeconds: 'Email polling interval (seconds)',
+  groupPollSeconds: 'Group polling interval (seconds)',
+  configPollSeconds: 'Configuration refresh (seconds)',
+  inboxAwareness: 'Check inboxes during work',
   maxSteps: 'Maximum steps per pulse',
+  sessionSeconds: 'Work session (seconds)',
+  checkpointSeconds: 'Checkpoint interval (seconds)',
+  recentSteps: 'Recent steps in context',
+  autoContinue: 'Continue active work automatically',
+  initiativeSeconds: 'Default initiative interval (seconds)',
+  dependencySeconds: 'Dependency check (seconds)',
+  standbySeconds: 'Maximum standby interval (seconds)',
+  inactivitySeconds: 'Inactivity interval (seconds)',
+  inactivityRecovery: 'Recover after inactivity',
   networkAccess: 'Web access',
 };
+const configSwitches = ['networkAccess', 'autoContinue', 'inboxAwareness', 'inactivityRecovery'];
+const configDocuments = ['mandate', 'instructions', 'companyPrinciples'];
+const profileHelp = 'Enable extra high effort (xhigh) only after verifying profile support in Bedrock. Other profiles use high when xhigh is requested.';
+const routingHelp = 'An employee override takes precedence over a role, then the company. At the same level, the activity takes priority over the source, then the base model.';
+
+function settingTitle(key) {
+  if (configFields[key]) return configFields[key];
+  return label(key.replace(/ModelId$/, ' model').replace(/ReasoningEffort$/, ' effort'));
+}
+
+function configurationGroups(scope, activities) {
+  return [
+    ['Model and access', ['modelId','reasoningEffort','networkAccess', ...(scope==='company' ? ['xhighModelIds'] : [])],
+      scope==='company' ? profileHelp : 'Extra high effort is available only for profiles approved in Company defaults.'],
+    ['Messages and configuration', ['pulseSeconds','emailPollSeconds','groupPollSeconds','configPollSeconds','inboxAwareness'],
+      'Employees check their own messages on separate timers. During work they can notice new messages between steps.'],
+    ['Work sessions', ['maxSteps','sessionSeconds','checkpointSeconds','recentSteps','autoContinue'],
+      'A pulse is one work cycle. Employees save progress and can continue active work on the next cycle without waiting for a message.'],
+    ['Initiative and recovery', ['initiativeSeconds','dependencySeconds','standbySeconds','inactivitySeconds','inactivityRecovery'],
+      'Initiative sets the first scheduled check without a message. Standby gradually lengthens that interval. Waiting employees recheck their dependencies.'],
+    ['Model by activity', activities.flatMap(key => [key+'ModelId',key+'ReasoningEffort']), routingHelp],
+    ['Model by source', ['chatModelId','mailModelId','initiativeModelId']],
+    ['Guidance', configDocuments.filter(key => scope==='company' || key!=='companyPrinciples')],
+  ];
+}
+
+function settingValue(key, value) {
+  if (value == null) return key==='instructions' ? 'No additional instructions' : 'No override';
+  if (Array.isArray(value)) return value.join(', ') || 'None';
+  if (typeof value === 'boolean') return value ? 'Enabled' : 'Disabled';
+  if (key==='companyPrinciples' && value.length>350)
+    return el('details', {}, el('summary', {}, 'Read principles'), el('p', {class:'preserve-lines'},value));
+  return String(value);
+}
+
 const currency = (cents) =>
   new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(cents / 100);
 async function settingsPage(token) {
@@ -78,112 +126,97 @@ async function settingsPage(token) {
       a.desiredState === 'active' &&
       (scope === 'company' || (scope === 'role' ? a.role === target : a.id === target)),
   );
-  const factsList = Object.entries(configFields).filter(([key])=>scope==='company' || key!=='companyPrinciples').map(([key, name]) => {
-    const set = Object.hasOwn(config.settings, key);
-    return [
-      name,
-      set
-        ? String(config.settings[key])
-        : scope === 'company'
-          ? (key === 'instructions' ? 'No company instructions' : String(effective.settings[key] ?? 'Use Bedrock model') + ' · Default')
-          : 'Inherited',
-    ];
+  const groups = configurationGroups(scope, config.activities);
+  const scopeDetails = groups.map(([title, keys, help]) => {
+    const values = keys.map(key => {
+      const explicit = Object.hasOwn(config.settings, key);
+      const value = explicit ? config.settings[key] : scope==='company' ? effective.settings[key] : undefined;
+      const display = !explicit && scope!=='company' ? 'Inherited' : settingValue(key, value);
+      return [settingTitle(key), display];
+    });
+    return panel(title, el('div', {class:'resource-body config-values'}, help && sectionNote(help), facts(values)));
   });
   body.append(
-    panel(
-      scope === 'company' ? 'Company defaults' : 'Scoped configuration',
-      el(
-        'div',
-        { class: 'resource-body' },
-        facts(factsList),
-        scope === 'employee' ? appliedSettings(effective) : null,
-        scope === 'company' ? el('div', {}, el('h3', {}, 'Employee preference limits'),
-          preferenceList(config.settings.preferenceLimits, 'Employees use the configured values.')) : null,
-        sectionNote(
-          'Revision ' +
-            config.version +
-            ' · ' +
-            affected.length +
-            ' active ' +
-            (affected.length === 1 ? 'employee' : 'employees') +
-            ' in this scope.',
-        ),
-        el(
-          'div',
-          { class: 'actions' },
-          btn('Edit configuration', () => editScope(args, config, affected), { class: 'primary' }),
+    panel(scope === 'company' ? 'Company defaults' : 'Scoped configuration',
+      el('div', { class: 'resource-body' },
+        sectionNote('Revision ' + config.version + ' · ' + affected.length + ' active ' +
+          (affected.length === 1 ? 'employee' : 'employees') + ' in this scope.'),
+        el('div', { class: 'actions' },
+          btn('Edit configuration', () => editScope(args, config, affected, groups), { class: 'primary' }),
           scope === 'company' ? btn('Edit employee preference limits', () => editPreferenceLimits(config)) : null,
           btn('Revision history', () => settingsHistory(args, config.version)),
-          scope === 'employee' ? btn('Effective settings', () => effectiveSettingsDialog(target)) : null,
-        ),
-      ),
-    ),
+          scope === 'employee' ? btn('Effective settings', () => effectiveSettingsDialog(target)) : null),
+        scope === 'employee' ? appliedSettings(effective) : null)),
+    el('div', {class:'config-overview'}, ...scopeDetails,
+      scope === 'company' ? panel('Employee preference limits', el('div', {class:'resource-body config-values'},
+        preferenceList(config.settings.preferenceLimits, 'Employees use the configured values.'))) : null),
   );
 }
-function editScope(args, config, affected) {
-  const v = config.settings,
-    inherited = args.scope === 'company' ? 'Use default' : 'Inherit';
-  const controls = Object.entries(configFields).filter(([key])=>args.scope==='company' || key!=='companyPrinciples').map(([key, title]) => {
+
+function editScope(args, config, affected, groups) {
+  const values = config.settings;
+  const inherited = args.scope==='company' ? 'Use default' : 'Inherit';
+  function editor(key) {
+    const v = values[key];
+    const title = settingTitle(key);
+    const value = v===undefined ? '' : String(v);
     let control;
-    if (key === 'modelId' || key.endsWith('ModelId') || key === 'reasoningEffort')
-      control = optionSelect(
-        key,
-        [
-          ['', inherited],
-          ...(key !== 'reasoningEffort' ? config.modelIds : ['low', 'medium', 'high']).map((x) => [x, x]),
-        ],
-        v[key] || '',
-        false,
-      );
-    else if (key === 'networkAccess')
-      control = optionSelect(
-        key,
-        [
-          ['', inherited],
-          ['true', 'Allowed'],
-          ['false', 'Disabled'],
-        ],
-        v[key] === undefined ? '' : String(v[key]),
-        false,
-      );
-    else if (key === 'mandate' || key === 'instructions' || key === 'companyPrinciples')
-      control = textControl(key, v[key], { multiline: true, required: false, max: 4000 });
-    else {
-      const [min, max] = { initiativeSeconds: [30, 86400], pulseSeconds: [5, 3600], maxSteps: [1, 6] }[key];
-      control = textControl(key, v[key], { type: 'number', min, step: '1', required: false });
+    if (key==='xhighModelIds') {
+      const list = checks(title,key,config.modelIds.map(id=>[id,id]));
+      for (const box of list.querySelectorAll('input')) box.checked = config.xhighModelIds.includes(box.value);
+      list.classList.add('config-wide');
+      return list;
+    }
+    if (configDocuments.includes(key))
+      control = textControl(key, v, { multiline:true, required:false, max:4000 });
+    else if (Object.hasOwn(config.ranges,key)) {
+      const [min,max] = config.ranges[key];
+      control = textControl(key, v, { type:'number', min, step:'1', required:false });
       control.max = max;
+      control.placeholder = args.scope==='company' ? 'Default · ' + config.defaults[key] : inherited;
+      const wrapper = field(title, control);
+      const helpId = control.getAttribute('aria-labelledby') + '-range';
+      wrapper.append(el('small', {id:helpId, class:'field-note'}, min + ' – ' + max));
+      control.setAttribute('aria-describedby',helpId);
+      return wrapper;
+    } else {
+      const options = configSwitches.includes(key) ? [['true','Enabled'],['false','Disabled']]
+        : (key==='modelId' || key.endsWith('ModelId') ? config.modelIds : config.reasoningEfforts)
+          .map(x=>[x, x==='xhigh' ? 'Extra high (xhigh)' : x]);
+      if (value && !options.some(([id])=>id===value)) options.push([value, value+' (unavailable)']);
+      const fallback = args.scope==='company' && Object.hasOwn(config.defaults,key)
+        ? 'Default · '+settingValue(key,config.defaults[key]) : inherited;
+      control = optionSelect(key, [['',fallback], ...options], value, false);
     }
     return field(title, control);
-  });
-  form(
-    'Publish agent configuration',
-    [
-      sectionNote('Changes apply on the next pulse. Empty fields use the inherited value.'),
-      sectionNote(
-        affected.length
-          ? 'Applies within the scope of ' + affected.map((a) => a.name).join(', ') + '.'
-          : 'No active employees in this scope.',
-      ),
-      ...controls,
-    ],
-    'Publish configuration',
-    saveAndClose(async (data) => {
-      const settings = {};
-      for (const key of Object.keys(configFields)) {
-        if (!data.has(key)) continue;
+  }
+  const sections = groups.map(([title,keys,help]) =>
+    el('section', {class:'config-group'}, el('h3',{},title), help && sectionNote(help),
+      el('div',{class:title==='Guidance' ? 'config-documents' : 'config-controls'}, keys.map(editor))));
+  form('Publish agent configuration', [
+    sectionNote('Clear a field to restore inheritance. Employees adopt changes at the next configuration check.'),
+    sectionNote(affected.length>6 ? 'Applies to '+affected.length+' active employees.' :
+      affected.length ? 'Applies to ' + affected.map(a=>a.name).join(', ') + '.' : 'No active employees in this scope.'),
+    ...sections,
+  ], 'Publish configuration', saveAndClose(async data => {
+    const settings = {};
+    for (const [,keys] of groups) {
+      for (const key of keys) {
+        if (key==='xhighModelIds') {
+          const selected = data.getAll(key);
+          if (selected.length!==config.xhighModelIds.length || selected.some(id=>!config.xhighModelIds.includes(id)))
+            settings[key] = selected;
+          continue;
+        }
         const value = data.get(key);
-        settings[key] =
-          value === ''
-            ? null
-            : key === 'networkAccess'
-              ? value === 'true'
-              : ['maxSteps', 'pulseSeconds', 'initiativeSeconds'].includes(key)
-                ? Number(value)
-                : value;
+        const parsed = value==='' ? null : configSwitches.includes(key) ? value==='true'
+          : Object.hasOwn(config.ranges,key) ? Number(value) : value;
+        if (parsed!==(values[key] ?? null)) settings[key] = parsed;
       }
-      await change('settings.update', { ...args, settings, expectedVersion: config.version });
-    }),
-  );
+    }
+    if (!Object.keys(settings).length) throw Error('Change a setting before publishing.');
+    await change('settings.update', { ...args, settings, expectedVersion:config.version });
+  }));
 }
 async function settingsHistory(args, version) {
   const list = await collect('settings.history', 'revisions', args);
@@ -198,7 +231,7 @@ async function settingsHistory(args, version) {
           el('strong', {}, 'Revision ' + r.version),
           sectionNote(date(r.at)),
           facts(Object.entries(r.settings).map(([k,v]) => k === 'preferenceLimits'
-            ? ['Employee preference limits', preferenceList(v, 'No adjustable settings.')] : [configFields[k] || k,v])),
+            ? ['Employee preference limits', preferenceList(v, 'No adjustable settings.')] : [settingTitle(k), settingValue(k,v)])),
           r.version !== version
             ? btn('Restore revision ' + r.version, () =>
                 form(
@@ -216,24 +249,24 @@ async function settingsHistory(args, version) {
     ),
   );
 }
-const preferenceRanges = {pulseSeconds:[5,3600],initiativeSeconds:[30,86400],maxSteps:[1,6]};
+
 
 function preferenceList(values, fallback) {
   const entries = Object.entries(values || {});
   return entries.length ? facts(entries.map(([key,value]) => [
-    configFields[key] || key,Array.isArray(value) ? value.join(', ') :
+    settingTitle(key),Array.isArray(value) ? value.join(', ') :
       typeof value === 'object' && value ? value.min + ' – ' + value.max : String(value),
   ])) : sectionNote(fallback);
 }
 
 function editPreferenceLimits(config) {
   const limits = config.settings.preferenceLimits || {};
-  const groups = [['modelId',config.modelIds],['reasoningEffort',['low','medium','high']]].map(([key,choices])=>{
+  const groups = [['modelId',config.modelIds],['reasoningEffort',config.reasoningEfforts]].map(([key,choices])=>{
     const group = checks('Allowed ' + configFields[key].toLowerCase(),key,choices.map(choice=>[choice,choice]));
     for (const box of group.querySelectorAll('input')) box.checked = limits[key]?.includes(box.value) || false;
     return group;
   });
-  for (const [key, [min,max]] of Object.entries(preferenceRanges)) {
+  for (const [key, [min,max]] of Object.entries(config.ranges)) {
     const controls = ['min','max'].map(bound=>{
       const control=textControl(key+'-'+bound,limits[key]?.[bound],{type:'number',min,step:1,required:false});
       control.max=max;
@@ -249,7 +282,7 @@ function editPreferenceLimits(config) {
       const values=data.getAll(key);
       if (values.length) result[key]=values;
     }
-    for (const key of Object.keys(preferenceRanges)) {
+    for (const key of Object.keys(config.ranges)) {
       const min=data.get(key+'-min'), max=data.get(key+'-max');
       if (min==='' && max==='') continue;
       if (min==='' || max==='' || Number(min)>Number(max)) throw Error('Enter an ordered minimum and maximum for '+configFields[key]+'.');
@@ -263,6 +296,8 @@ function appliedSettings(result) {
   const desired = result.desiredVersion || result.version;
   const version = value => value ? el('code',{title:value},value.slice(0,12)) : 'Awaiting first pulse';
   return facts([
+    ['Configuration status',!result.appliedVersion ? 'Awaiting first pulse' :
+      desired===result.appliedVersion ? 'Applied' : 'Update pending'],
     ['Desired version',version(desired)],['Published at',result.desiredAt && date(result.desiredAt)],
     ['Last applied version',version(result.appliedVersion)],
     ['Applied at',result.appliedAt ? date(result.appliedAt) : null],
@@ -270,13 +305,16 @@ function appliedSettings(result) {
 }
 
 async function effectiveSettingsDialog(employeeId) {
-  const [result,own]=await Promise.all([api('settings.effective',{employeeId}),api('settings.preferences',{employeeId})]);
+  const [result,own,config]=await Promise.all([
+    api('settings.effective',{employeeId}),api('settings.preferences',{employeeId}),api('settings.get',{scope:'company'})]);
   showDialog('Effective settings',sectionNote(nameOf(employeeId)),appliedSettings(result),
-    facts(Object.entries(configFields).filter(([key])=>key!=='instructions').map(([key,title])=>{
+    sectionNote(routingHelp + ' ' + profileHelp),
+    ...configurationGroups('company',config.activities).map(([title, keys])=>el('section',{class:'config-group config-values'},
+      el('h3',{},title),facts(keys.filter(key=>key!=='instructions').map(key=>{
       const [scope,target]=(result.origins[key] || 'default').split('#');
       const source = scope==='employee' ? nameOf(target) : scope==='preferences' ? 'Employee preference' : [scope,target].filter(Boolean).join(' · ');
-      return [title,el('div',{},String(result.settings[key] ?? 'Use Bedrock model'),el('small',{class:'field-note'},' · '+label(source)))];
-    })),
+      return [settingTitle(key),el('div',{},settingValue(key,result.settings[key]),el('small',{class:'field-note'},' · '+label(source)))];
+    })))),
     el('h3',{},'Operating instructions'),
     result.instructions?.length ? facts(result.instructions.map(({scope,text})=> {
       const [kind,target]=scope.split('#');

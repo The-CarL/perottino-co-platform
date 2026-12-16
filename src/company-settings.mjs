@@ -2,13 +2,19 @@ import { defaultCompanyPrinciples } from './company-principles.mjs';
 import { createHash } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
 import { requestId as checkRequest } from './request-id.mjs';
+import { inferenceActivities, reasoningEfforts, inferenceSettings } from './inference-settings.mjs';
+export { inferenceActivities, reasoningEfforts, inferenceActivity, inferenceSettings } from './inference-settings.mjs';
 
 const fail=(status,msg)=>{throw Object.assign(new Error(msg),{status});};
 const plain=value=>value && typeof value==='object' && Object.getPrototypeOf(value)===Object.prototype;
 const fingerprint=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const efforts=['low','medium','high'];
-const ranges={pulseSeconds:[5,3600],initiativeSeconds:[30,86400],maxSteps:[1,6]};
-const preferenceKeys=['modelId','reasoningEffort',...Object.keys(ranges)];
+export const settingRanges=Object.freeze({
+  pulseSeconds:[5,3600],emailPollSeconds:[5,3600],groupPollSeconds:[5,3600],configPollSeconds:[5,3600],
+  initiativeSeconds:[30,86400],dependencySeconds:[30,86400],standbySeconds:[30,86400],inactivitySeconds:[30,86400],
+  sessionSeconds:[60,14400],checkpointSeconds:[5,3600],maxSteps:[1,500],recentSteps:[1,50],
+});
+const preferenceKeys=['modelId','reasoningEffort',...Object.keys(settingRanges)];
+const toggles=['networkAccess','autoContinue','inboxAwareness','inactivityRecovery'];
 const text=value=>typeof value==='string' && value.isWellFormed() && value.trim().length>0 && value.length<=4000;
 const between=(value,min,max)=>Number.isInteger(value) && value>=min && value<=max;
 const historyKey=revision=>String(1e12-revision);
@@ -23,16 +29,25 @@ function sameBinding(previous,person) {
 
 export function createSettings({records,employee,modelIds,now=Date.now}) {
   if(!modelIds?.length) throw new Error('Missing Bedrock model configuration');
-  const defaults={companyPrinciples:defaultCompanyPrinciples, modelId:modelIds[0],reasoningEffort:'medium',pulseSeconds:30,initiativeSeconds:900,maxSteps:6,networkAccess:true,
+  const defaults={companyPrinciples:defaultCompanyPrinciples,modelId:modelIds[0],reasoningEffort:'high',xhighModelIds:[],
+    pulseSeconds:15,emailPollSeconds:15,groupPollSeconds:15,configPollSeconds:30,initiativeSeconds:120,dependencySeconds:120,
+    standbySeconds:900,sessionSeconds:1800,checkpointSeconds:60,inactivitySeconds:300,maxSteps:100,recentSteps:20,
+    networkAccess:true,autoContinue:true,inboxAwareness:true,inactivityRecovery:true,
     mandate:'Stand by until you receive a brief or assignment. Then pursue the outcome independently, verify the result and report back.'};
-  const valid={networkAccess:v=>typeof v==='boolean',modelId:v=>modelIds.includes(v),reasoningEffort:v=>efforts.includes(v),
-    ...Object.fromEntries(Object.entries(ranges).map(([k,[min,max]])=>[k,v=>between(v,min,max)])),
+  const isModel=v=>modelIds.includes(v);
+  const isEffort=v=>reasoningEfforts.includes(v);
+  const enabledProfiles=row=>(row?.settings.xhighModelIds ?? []).filter(isModel);
+  const valid={modelId:isModel,reasoningEffort:isEffort,
+    xhighModelIds:v=>Array.isArray(v) && v.length===new Set(v).size && v.every(isModel),
+    ...Object.fromEntries(toggles.map(k=>[k,v=>typeof v==='boolean'])),
+    ...Object.fromEntries(Object.entries(settingRanges).map(([k,[min,max]])=>[k,v=>between(v,min,max)])),
     mandate:text,instructions:text,companyPrinciples:text,
-    ...Object.fromEntries(['chatModelId','mailModelId','initiativeModelId'].map(key=>[key,v=>modelIds.includes(v)]))};
+    chatModelId:isModel,mailModelId:isModel,initiativeModelId:isModel,
+    ...Object.fromEntries(inferenceActivities.flatMap(key=>[[key+'ModelId',isModel],[key+'ReasoningEffort',isEffort]]))};
   function validateLimits(value) {
     return plain(value) && Object.entries(value).every(([k,rule])=>{
       if (!preferenceKeys.includes(k)) return false;
-      if (Object.hasOwn(ranges,k)) return plain(rule) && Object.keys(rule).length===2 &&
+      if (Object.hasOwn(settingRanges,k)) return plain(rule) && Object.keys(rule).length===2 &&
         valid[k](rule.min) && valid[k](rule.max) && rule.min<=rule.max;
       return Array.isArray(rule) && rule.length>0 && rule.length<=new Set(rule).size && rule.every(valid[k]);
     });
@@ -41,6 +56,8 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
     const limits={...company?.settings.preferenceLimits};
     // A deployment may retire a model that was previously selectable.
     if (limits.modelId) limits.modelId=limits.modelId.filter(model=>modelIds.includes(model));
+    if (limits.reasoningEffort && !enabledProfiles(company).length)
+      limits.reasoningEffort=limits.reasoningEffort.filter(effort=>effort!=='xhigh');
     return limits;
   }
   async function scopeKey(scope,target) {
@@ -53,7 +70,7 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
   const revisions=(scopes,rows)=>scopes.map((scope,i)=>[scope,rows[i]?.revision ?? 0]);
   // A permitted self-preference applies on the next pulse. Only owner changes
   // can invalidate the employee's outstanding decisions within this pulse.
-  const ownerVersion=(scopes,rows)=>fingerprint([defaults,revisions(scopes,rows)]);
+  const ownerVersion=(scopes,rows)=>fingerprint([defaults,modelIds,revisions(scopes,rows)]);
   async function ownerSnapshot(person) {
     const scopes=ownerScopes(person);
     const rows=await Promise.all(scopes.map(scope=>records.get('settings',scope)));
@@ -79,7 +96,9 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
     for(const [i,row] of rows.entries()) {
       for(const [key,value] of Object.entries(row?.settings ?? {})) {
         if(key==='instructions') instructions.push({scope:scopes[i],text:value});
-        else if(Object.hasOwn(valid,key) && valid[key](value)) {settings[key]=value;origins[key]=scopes[i];}
+        else if(key==='xhighModelIds') {
+          if (i===0) {settings[key]=enabledProfiles(row);origins[key]=scopes[i];}
+        } else if(Object.hasOwn(valid,key) && valid[key](value)) {settings[key]=value;origins[key]=scopes[i];}
       }
     }
     const limits=limitsFor(rows[0]);
@@ -115,7 +134,8 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
     if(op==='settings.summary') {
       const {person,result}=await resolve(actor,input,true);
       const {desiredVersion,desiredAt,appliedVersion,appliedAt}=result;
-      const visible=Object.fromEntries([...preferenceKeys,'networkAccess'].map(k=>[k,result.settings[k]]));
+      const visible=Object.fromEntries([...preferenceKeys,...toggles].map(k=>[k,result.settings[k]]));
+      visible.reasoningEffort=inferenceSettings(result).reasoningEffort;
       return {summary:{employeeId:person.id,...visible,desiredVersion,desiredAt,appliedVersion,appliedAt}};
     }
     if(op==='settings.applied') return applied(actor,input);
@@ -135,7 +155,9 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
     const pk='settings-history#'+sk;
     const current=await records.get('settings',sk);
     if(op==='settings.preferences') return {preferences:current?.settings ?? {},version:current?.revision ?? 0,limits};
-    if(op==='settings.get') return {settings:current?.settings ?? {},version:current?.revision ?? 0,modelIds};
+    if(op==='settings.get') return {settings:current?.settings ?? {},version:current?.revision ?? 0,modelIds,
+      defaults,ranges:settingRanges,activities:inferenceActivities,reasoningEfforts,
+      xhighModelIds:enabledProfiles(sk==='company'?current:await records.get('settings','company'))};
     if(op==='settings.history') {
       const page=await records.list(pk,{limit:40,...(input.after&&{after:input.after})});
       return {revisions:page.items.map(r=>({version:r.revision,settings:r.settings,at:r.at})),...(page.next&&{next:page.next})};
@@ -160,12 +182,19 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
       for(const [k,v] of Object.entries(patch)) {
         if(personal) {
           if (!preferenceKeys.includes(k) || (v!==null && (!valid[k](v) || !permits(limits,k,v)))) fail(403,'Preference is outside the owner’s permitted limits.');
-        } else if(k==='companyPrinciples' && sk!=='company') {
-          fail(400,'Operating principles must be published at company scope.');
+        } else if((k==='companyPrinciples' || k==='xhighModelIds') && sk!=='company') {
+          fail(400,'This setting must be published at company scope.');
         } else if(k==='preferenceLimits') {
           if (sk!=='company' || (v!==null && !validateLimits(v))) fail(400,'Invalid company preference limits.');
         } else if(!Object.hasOwn(valid,k) || (v!==null && !valid[k](v))) fail(400,'Unsupported configuration value.');
         if(v===null) delete settings[k]; else settings[k]=v;
+      }
+      const needsXhigh=Object.entries(patch).some(([key,value])=>
+        ((key==='reasoningEffort' || key.endsWith('ReasoningEffort')) && value==='xhigh') ||
+        (key==='preferenceLimits' && value?.reasoningEffort?.includes('xhigh')));
+      if(needsXhigh) {
+        const company=sk==='company' ? {settings} : await records.get('settings','company');
+        if(!enabledProfiles(company).length) fail(400,'Enable xhigh for a verified Bedrock profile first.');
       }
     }
     const revision=(current?.revision ?? 0)+1, value={settings,revision,at:new Date(now()).toISOString()};

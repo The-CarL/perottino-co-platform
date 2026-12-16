@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
 import { requestId as checkRequestId } from './request-id.mjs';
+import { inferenceActivities } from './inference-settings.mjs';
 
 function problem(status, message) { return Object.assign(new Error(message), {status}); }
 function text(value, limit, field, empty = false) {
@@ -11,6 +12,91 @@ function text(value, limit, field, empty = false) {
 function list(value, limit, field) {
   if (!Array.isArray(value) || value.length > limit) throw problem(400, 'Invalid agenda ' + field + '.');
   return value.map(item => text(item,500,field));
+}
+export const agendaStates = Object.freeze(['working','waiting','standby']);
+const waitFields = ['waitReason','waitOwner','waitEvidence'];
+// The worker and broker validate the same declaration. Old checkpoints, simple
+// replies and failure receipts can omit it without replacing the employee's plan.
+export function agendaProgress(input) {
+  const {state,nextAction,nextActivity,acceptanceCriteria}=input;
+  const waiting=waitFields.some(key=>input[key]!=null);
+  if (state==null && !waiting && nextAction==null && nextActivity==null && acceptanceCriteria==null) return {};
+  if (!agendaStates.includes(state)) throw problem(400,'Invalid employee agenda state.');
+  const update={state};
+  if (nextActivity!=null) {
+    if (!inferenceActivities.includes(nextActivity)) throw problem(400,'Invalid next activity.');
+    update.nextActivity=nextActivity;
+  }
+  if (acceptanceCriteria!=null) update.acceptanceCriteria=list(acceptanceCriteria,16,'acceptance criteria');
+  if (state!=='standby') update.nextAction=text(nextAction,500,'next action');
+  else if (nextAction!=null) throw problem(400,'A standby employee cannot have a pending next action.');
+  if (state==='waiting') {
+    if (!Number.isSafeInteger(input.nextWakeAt) || input.nextWakeAt<=0 || input.nextWakeAt>8640000000000000)
+      throw problem(400,'A dependency needs a check time.');
+    for (const key of waitFields) update[key]=text(input[key],500,key);
+  } else if (waiting) throw problem(400,'Only waiting employees can record a dependency.');
+  return update;
+}
+
+function carryPlan(row,agenda) {
+  agenda.acceptanceCriteria ??= row?.acceptanceCriteria ?? [];
+  if (agenda.state) return;
+  // An unrelated delivery must not change a person's plans. A separate
+  // manager question can also coexist with explicitly declared runnable work.
+  const wait=agenda.waitingForDirection;
+  const priorQuestion=row?.waitingForDirection?.messageId;
+  if (wait && (wait.messageId!==priorQuestion || !row?.state)) {
+    agenda.state='waiting';
+    agenda.waitReason='Awaiting direction';
+    agenda.waitOwner=wait.managerId;
+    agenda.waitEvidence=wait.messageId;
+    agenda.nextAction='Check for direction and resume the assignment.';
+  } else if (row?.state && !(priorQuestion && !wait && row.waitEvidence===priorQuestion) &&
+      JSON.stringify([row.focus,row.goals,row.tasks])===JSON.stringify([agenda.focus,agenda.goals,agenda.tasks])) {
+    for (const key of ['state','nextAction','nextActivity',...waitFields])
+      if (row[key]!=null) agenda[key]=row[key];
+  } else {
+    agenda.state=agenda.tasks.length || agenda.goals.length ? 'working' : 'standby';
+    if (agenda.state==='working') agenda.nextAction=agenda.tasks[0] ?? agenda.goals[0];
+  }
+}
+
+// Only compare this employee's own timer decisions. Incoming correspondence
+// and routine heartbeat checks are not attempts at advancing the plan.
+function progressFor(row,agenda,entry,timer) {
+  const state=agenda.state;
+  const previous=row?.progress ?? {};
+  const progress={...previous};
+  if (state!==row?.state || state==='standby') {
+    delete progress.fingerprint;
+    progress.repeats=0;
+  }
+  if (state!=='standby' && timer) {
+    const fingerprint=createHash('sha256').update(JSON.stringify([
+      agenda.focus,agenda.goals,agenda.tasks,agenda.nextAction,agenda.acceptanceCriteria,
+      agenda.waitOwner,agenda.waitReason,agenda.waitEvidence,entry.evidence,
+    ])).digest('hex');
+    progress.repeats=progress.fingerprint===fingerprint ? progress.repeats+1 : 1;
+    progress.fingerprint=fingerprint;
+  }
+  if (entry.deferral) progress.failures=(previous.failures ?? 0)+1;
+  else if (timer || entry.evidence.length) progress.failures=0;
+  if (state!=='standby' || entry.evidence.length) progress.missingEvidence=false;
+  else if (row?.acceptanceCriteria?.length && !agenda.acceptanceCriteria.length) progress.missingEvidence=true;
+  const signals=[];
+  if (progress.repeats>=3) signals.push(state==='waiting' ? 'repeated_wait' : 'unchanged_work');
+  if (progress.failures>=3) signals.push('repeated_failure');
+  if (progress.missingEvidence) signals.push('missing_evidence');
+  agenda.signals=signals;
+  agenda.standbyCount=state==='standby' ? (row?.standbyCount ?? 0)+Number(timer) : 0;
+  return progress;
+}
+
+function visible(agenda,person,time) {
+  if (person?.desiredState==='paused') return {...agenda,state:'paused'};
+  if (agenda.state==='waiting' && agenda.nextWakeAt!=null && agenda.nextWakeAt+60_000<time && !agenda.signals?.includes('overdue_check'))
+    return {...agenda,signals:[...(agenda.signals ?? []),'overdue_check']};
+  return agenda;
 }
 function directionWait(value) {
   if (value === undefined || value === null) return value;
@@ -35,8 +121,15 @@ export async function getAgendaEntry(records, employeeId, revision) {
   return row ? fields(row) : null;
 }
 function current(row, employeeId) {
-  if (!row) return {employeeId,revision:0,focus:'',goals:[],tasks:[],nextWakeAt:null,updatedAt:null};
-  const {activeTurn,activeTurnId,activeRevision,activeLease,activePost,parkedTurns,pollOrder,...snapshot} = fields(row);
+  if (!row) return {employeeId,revision:0,focus:'',goals:[],tasks:[],nextWakeAt:null,updatedAt:null,
+    state:'standby',acceptanceCriteria:[],standbyCount:0,signals:[]};
+  const {activeTurn,activeTurnId,activeRevision,activeLease,activePost,parkedTurns,pollOrder,progress,...snapshot} = fields(row);
+  if (!snapshot.state) {
+    // Existing employees upgrade on their next checkpoint, with no reset.
+    carryPlan(null,snapshot);
+    snapshot.signals=[];
+    snapshot.standbyCount=0;
+  }
   return snapshot;
 }
 function turnSource(input) {
@@ -65,7 +158,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
   }
   async function state(id) {
     const row = await records.get('agenda#'+id,'current');
-    return {agenda:current(row,id),row};
+    return {agenda:visible(current(row,id),null,now()),row};
   }
   const write=(actor,row,value)=>({pk:'agenda#'+actor,sk:'current',expect:row?.version ?? null,value});
   // Commit this reservation with the inbox claim. Even if the claim response
@@ -101,7 +194,8 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     let receipt;
     if (last && !last.result) {
       try {
-        receipt=activePost?.index===steps.length-1 ? activePost : await findPost(actor,turnId,steps.length-1,last.decision);
+        const index=(journal.entry.count ?? steps.length)-1;
+        receipt=activePost?.index===index ? activePost : await findPost(actor,turnId,index,last.decision);
       } catch (error) {
         if (error.code==='MANAGER_DENIED' || [401,403].includes(error.status)) throw error;
         // Chat itself may be unavailable. Keep the unconfirmed step in the
@@ -147,14 +241,15 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
         if (row.activeTurnId && (!lease || row.activeLease?.token===input.source.token)) return;
       }
       const events=row?.activeTurn ? [] : eventRows('turn.started',{actor,employeeId:actor,turnId:input.id,status:'started',...reference},input.id);
-      const pinned = {...agenda,...(row?.pollOrder && {pollOrder:row.pollOrder}),...(row?.parkedTurns && {parkedTurns:row.parkedTurns}),
+      const pinned = {...agenda,...(row?.progress && {progress:row.progress}),
+        ...(row?.pollOrder && {pollOrder:row.pollOrder}),...(row?.parkedTurns && {parkedTurns:row.parkedTurns}),
         activeTurn:source,activeTurnId:input.id,activeRevision:row?.activeRevision ?? agenda.revision,
         ...(lease && {activeLease:{token:input.source.token,expiresAt}})};
       if (await records.transact([write(actor,row,pinned),...(check ? [check] : []),...events])) return;
     }
     throw problem(409,'The agenda changed concurrently.');
   }
-  async function get(id) { return (await state(id)).agenda; }
+  async function get(id) { return current(await records.get('agenda#'+id,'current'),id); }
   async function save(actor,input) {
     if (actor === 'owner') throw problem(403,'Only the employee can write its agenda.');
     if (input.employeeId !== undefined && input.employeeId !== actor) throw problem(403,'This agenda belongs to another employee.');
@@ -164,7 +259,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
       throw problem(400,'Invalid expected agenda revision.');
     if ([nextWakeAt,personalWakeAt].some(time=>time!==null && (!Number.isSafeInteger(time) || time<0 || time>8640000000000000)))
       throw problem(400,'Invalid next wake time.');
-    const snapshot = {focus:text(input.focus,2000,'focus',true), goals:list(input.goals,40,'goals'),
+    const snapshot = {...agendaProgress(input),focus:text(input.focus,2000,'focus',true), goals:list(input.goals,40,'goals'),
       tasks:list(input.tasks,80,'tasks'), nextWakeAt,...(input.personalWakeAt!==undefined && {personalWakeAt}),
       ...(input.waitingForDirection !== undefined && {waitingForDirection:directionWait(input.waitingForDirection)})};
     const entry = {decision:text(input.decision,2000,'decision'), reason:text(input.reason,2000,'reason'),
@@ -209,9 +304,12 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     const at = new Date(now()).toISOString();
     const agenda = {employeeId:actor,revision,...(row?.waitingForDirection!==undefined && {waitingForDirection:directionWait(row.waitingForDirection)}),
       ...snapshot,personalWakeAt,updatedAt:at};
+    carryPlan(row,agenda);
     // nextWakeAt remains the earliest timer for older residents and the owner
     // dashboard. Keep its two independent deadlines in the same checkpoint.
     agenda.nextWakeAt=agenda.waitingForDirection ? Math.min(personalWakeAt ?? Infinity,agenda.waitingForDirection.checkAt) : personalWakeAt;
+    if (agenda.state==='waiting' && !agenda.nextWakeAt) throw problem(400,'A dependency needs a check time.');
+    const progress=progressFor(row,agenda,entry,!delivery);
     // Advance the private cursor only when the turn and any delivery commit together.
     const pollOrder = {
       lastInbound:delivery?.channel ?? row?.pollOrder?.lastInbound ?? null,
@@ -222,7 +320,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
       {revision,nextWakeAt:agenda.nextWakeAt,finished:true}) : [];
     const changes = reference => [
       ...terminal,
-      write(actor,row,{...agenda,pollOrder,...(row?.parkedTurns && {parkedTurns:row.parkedTurns})}),
+      write(actor,row,{...agenda,pollOrder,progress,...(row?.parkedTurns && {parkedTurns:row.parkedTurns})}),
       {pk:'agenda-history#'+actor,sk:entryKey(revision),expect:null,value:{revision,at,...entry,...(reference && {source:reference})}},
       {pk:requests,sk:requestId,expect:null,value:{signature,agenda}},
       ...eventRows(entry.deferral ? 'turn.deferred' : 'agenda.saved', {
@@ -242,14 +340,20 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     throw problem(409,'Agenda or delivery changed. Read the latest agenda before retrying.');
   }
   async function summaries(actor,input) {
-    if (actor !== 'owner') throw problem(403,'Owner access required.');
     if (!Array.isArray(input.employeeIds) || input.employeeIds.length > 12 ||
         !input.employeeIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 160 && id !== 'owner'))
       throw problem(400,'Supply up to twelve employee IDs.');
     const results = await Promise.all([...new Set(input.employeeIds)].map(async id => {
-      if (!await employee(id)) return null;
-      const {employeeId,revision,focus,goals,tasks,nextWakeAt,personalWakeAt,updatedAt,waitingForDirection} = await get(id);
-      return {employeeId,revision,focus,goalCount:goals.length,taskCount:tasks.length,nextWakeAt,personalWakeAt,updatedAt,...(waitingForDirection && {waitingForDirection})};
+      const person=await employee(id);
+      if (actor!=='owner' && (!person || person.managerId!==actor || person.desiredState==='fired'))
+        throw problem(403,'Only a direct manager can inspect an employee summary.');
+      if (!person) return null;
+      const {employeeId,revision,focus,goals,tasks,nextWakeAt,personalWakeAt,updatedAt,waitingForDirection,
+        state,nextAction,nextActivity,acceptanceCriteria,waitReason,waitOwner,waitEvidence,signals} =
+        visible(await get(id),person,now());
+      return {employeeId,revision,focus,goalCount:goals.length,taskCount:tasks.length,nextWakeAt,personalWakeAt,updatedAt,
+        state,nextAction,nextActivity,acceptanceCriteria,waitReason,waitOwner,waitEvidence,signals,
+        ...(actor==='owner' && waitingForDirection && {waitingForDirection})};
     }));
     return {agendas:results.filter(Boolean)};
   }
@@ -257,7 +361,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     if (op === 'agenda.save') return save(actor,input);
     if (op === 'agenda.summaries') return summaries(actor,input);
     const id = await target(actor,input.employeeId);
-    if (op === 'agenda.get') return {agenda:await get(id)};
+    if (op === 'agenda.get') return {agenda:visible(await get(id),await employee(id),now())};
     if (op === 'agenda.entry') {
       const entry = await getAgendaEntry(records,id,input.revision);
       if (!entry) throw problem(404,'Agenda decision not found.');

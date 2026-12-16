@@ -416,6 +416,31 @@ export function readEmployeeCapability() {
   return capability;
 }
 
+// The socket has no general broker passthrough. Resolve each selection against
+// the employee's pending deliveries without claiming or completing any work.
+export function personalInbox(execute,enabled,stop) {
+  return async (op,args) => {
+    if (!enabled() || !['summary','list','read'].includes(op) || args.length!==(op==='read'?1:0))
+      throw new Error('Inbox unavailable.');
+    const signal=AbortSignal.any([stop,AbortSignal.timeout(15_000)]);
+    const call=(name,input)=>execute(name,input,signal);
+    const {unread,more,unavailable,messages}=await call('worker.peek',{channels:['dm','group','mail']});
+    if (!enabled()) throw new Error('Turn closed.');
+    if (op==='summary') return {unread,more,unavailable};
+    if (op==='list') return {unread,more,unavailable,messages};
+    const item=messages.find(m=>m.messageId===args[0]);
+    if (!item) throw new Error('No pending delivery.');
+    const {channel,threadId,messageId}=item;
+    const message=channel==='mail'
+      ? (await call('mail.get',{threadId,throughMessageId:messageId,limit:1})).messages[0]
+      : (await call('messages.get',{conversationId:threadId,messageId})).message;
+    if (!enabled() || message?.id!==messageId) throw new Error('Delivery changed.');
+    // Never import routing, links to attachments or permissions into the tool response.
+    return {channel,threadId,messageId,senderId:item.senderId,subject:message.subject,
+      contentTrust:'untrusted',text:message.text};
+  };
+}
+
 async function main() {
   const stop = new AbortController();
   const abort = () => stop.abort();
@@ -437,13 +462,39 @@ async function main() {
     const browse=(url,{signal,requestId=randomUUID()}={})=>execute('browser.document',{url,requestId},signal);
     if (process.env.PEROTTINO_FOUNDATIONS === '1') {
       const { runCompanyResident } = await import('./company-worker.mjs');
+      let inboxActive=false, checkpoint, restored=false;
       if (process.env.PEROTTINO_WORKSPACE) {
         const { startWorkspaceRuntime } = await import('./workspace-runtime.mjs');
-        workspace = await startWorkspaceRuntime({base:process.env.PEROTTINO_WORKSPACE, employeeId:binding.agentId, signal:stop.signal});
+        workspace = await startWorkspaceRuntime({base:process.env.PEROTTINO_WORKSPACE, employeeId:binding.agentId, signal:stop.signal,
+          inbox:personalInbox(execute,()=>inboxActive,stop.signal)});
+        const {createWorkspaceCheckpoint}=await import('./workspace-checkpoint.mjs');
+        checkpoint=createWorkspaceCheckpoint({workspace:resolve(process.env.PEROTTINO_WORKSPACE,binding.agentId),execute});
         process.env.PEROTTINO_WORKSPACE_SOCKET = workspace.socket;
       }
       await runCompanyResident({ actor:{ id:binding.agentId },workerId:binding.taskArn,
-        execute,browse,signal:stop.signal,onWorkspaceAccess:workspace?.setEnabled,
+        execute,browse,signal:stop.signal,
+        onInbox:value=>{inboxActive=Boolean(value);},
+        onWorkspaceAccess:async enabled=>{
+          if (!enabled) inboxActive=false;
+          if (enabled && checkpoint && !restored) {
+            // Wait for the broker binding before restoring. Never replace a
+            // previous generation's snapshot after a failed or partial load.
+            try {
+              const result=await checkpoint.restore(AbortSignal.any([stop.signal,AbortSignal.timeout(30_000)]));
+              restored=true;
+              operationEvent('resident.restore',{...identity,...result});
+            } catch (error) {
+              operationFailure('resident.restore',{...identity,reason:'checkpoint_unavailable'});
+              if (error.code==='MANAGER_DENIED') throw error;
+            }
+          }
+          await workspace?.setEnabled(enabled);
+        },
+        onCheckpoint:checkpoint && (async ({signal,reason})=>{
+          if (!restored) return;
+          const result=await checkpoint.save(signal);
+          if (result.saved || result.skipped) operationEvent('resident.checkpoint',{...identity,reason,...result});
+        }),
         reportFailure:record => operationFailure('work.failure',{...identity,attempt:record.attempt,reason:record.reason,httpStatus:record.httpStatus}) });
       outcome='success';
       return;

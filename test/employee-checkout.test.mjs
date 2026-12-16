@@ -142,7 +142,7 @@ test('past private journal inspection identifies a recorded or uncertain effect 
   assert.ok(capabilitiesFor(ctx).includes('journal.inspect'));
   const result=await useCapability('journal.inspect',{turnId},{ctx,execute:async(op,input)=>{
     assert.equal(op,'journal.get');
-    assert.deepEqual(input,{id:turnId});
+    assert.deepEqual(input,{id:turnId,offset:0});
     return {entry:{steps:[
       {decision:{op:'dm.send',input:{peerId:'kai',text}},result:{conversationId:'conv-1',messageId:'message-1',text}},
       {decision:{op:'browser.start',input:{}},result:{session:{id:'session-1',token:'private'}}},

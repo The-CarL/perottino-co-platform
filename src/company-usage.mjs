@@ -9,7 +9,7 @@ export const modelRateCard = Object.freeze({
   profiles:Object.freeze({'us.openai.gpt-6.2-sol':Object.freeze({input:2.20,cachedInput:0.11,output:11})}),
 });
 
-const reportDimensions = ['employee','model','activity','trigger','project'];
+const reportDimensions = ['employee','model','reasoningEffort','inferenceActivity','activity','trigger','project'];
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const partition = run => 'billing:usage#'+run.id;
 const fail = (status,message) => { throw Object.assign(new Error(message),{status}); };
@@ -24,11 +24,15 @@ export async function recordModelUsage({records,actor,run,input,at}) {
   if (!validModelUsage(input)) fail(400,'Invalid model usage metadata.');
   if (!run) fail(409,'No active company.');
   const {callId,model,activity,trigger,projectId,status,inputTokens,outputTokens,cachedInputTokens,cacheWriteInputTokens,reasoningOutputTokens} = input;
-  const signature = digest([model,activity,trigger,projectId,status,inputTokens,outputTokens,cachedInputTokens,cacheWriteInputTokens,reasoningOutputTokens]);
+  // Keep the original receipt signature for retries from older residents.
+  const routing = {...(input.reasoningEffort && {reasoningEffort:input.reasoningEffort}),
+    ...(input.inferenceActivity && {inferenceActivity:input.inferenceActivity})};
+  const signature = digest([model,activity,trigger,projectId,status,inputTokens,outputTokens,cachedInputTokens,cacheWriteInputTokens,
+    reasoningOutputTokens,...Object.entries(routing)]);
   const receipt = {pk:'billing:usage-receipts#'+run.id+'#'+actor,sk:callId,expect:null,value:{signature}};
   const ref = projectId && await records.get('projects:catalog',projectId);
   const project = ref && inCompanyRun(run,ref.createdAt,ref.runId) ? projectId : 'unallocated';
-  const dimensions = {employee:actor,model,activity,trigger,project};
+  const dimensions = {employee:actor,model,activity,trigger,project,...routing};
   const counts = {calls:1,failedCalls:Number(status === 'failed'),missingUsageCalls:Number(inputTokens === undefined),
     missingCacheCalls:Number(inputTokens !== undefined && cachedInputTokens === undefined),
     missingWriteCalls:Number(inputTokens !== undefined && cacheWriteInputTokens === undefined),
@@ -81,7 +85,7 @@ function summary({counts,pricedCalls,estimatedCentsPerMillion}) {
 export async function modelUsageReport({records,run,input,period,rateCard=modelRateCard}) {
   const {Start:start,End:end} = period;
   const groupBy = input.groupBy ?? 'employee';
-  if (!reportDimensions.includes(groupBy)) fail(400,'Choose an employee, model, activity, trigger or project breakdown.');
+  if (!reportDimensions.includes(groupBy)) fail(400,'Choose an employee, model, reasoning effort, inference activity, activity, trigger or project breakdown.');
   const prefix = digest([run?.id,start,end,groupBy])+':';
   if (input.after !== undefined && (typeof input.after !== 'string' || !input.after.startsWith(prefix) ||
       !/^[\w.:-]{1,160}$/.test(input.after.slice(prefix.length)))) fail(400,'Invalid model report cursor.');
@@ -93,7 +97,7 @@ export async function modelUsageReport({records,run,input,period,rateCard=modelR
       const result = await records.list(partition(run),{after,limit:1000});
       for (const row of result.items) {
         if (row.sk >= end) break;
-        const key = row[groupBy], price = rateCard.profiles[row.model];
+        const key = row[groupBy] ?? 'unknown', price = rateCard.profiles[row.model];
         if (!groups.has(key)) groups.set(key,accumulator());
         include(groups.get(key),row,price);
         include(all,row,price);

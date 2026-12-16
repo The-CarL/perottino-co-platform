@@ -33,7 +33,7 @@ function costReportContent(report) {
   return body;
 }
 
-const usageDimensions = {employee:'Employee',model:'Model',activity:'Activity',trigger:'Trigger',project:'Project'};
+const usageDimensions = {employee:'Employee',model:'Model',inferenceActivity:'Inference activity',reasoningEffort:'Reasoning effort',activity:'Activity',trigger:'Trigger',project:'Project'};
 const usageCount = n => n === null ? 'Unknown' : n.toLocaleString();
 const usageDollars = n => n === null ? 'Unavailable' : n > 0 && n < 0.0001 ? '<$0.0001'
   : n.toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:4});
@@ -71,7 +71,7 @@ function modelUsageContent(report) {
   const tbody=el('tbody',{});
   for (const row of rows) {
     const title = groupBy==='employee' ? summaryName(row.key) : row.key==='unallocated' ? 'Unallocated'
-      : ['activity','trigger'].includes(groupBy) ? label(row.key) : row.key;
+      : ['activity','trigger','inferenceActivity','reasoningEffort'].includes(groupBy) ? label(row.key) : row.key;
     tbody.append(el('tr',{},el('th',{scope:'row'},title),columns.map(([key,name])=>
       el('td',{'data-label':name},key==='estimatedUsd'
         ? [usageDollars(row[key]),row.pricedCalls<row.calls ? el('small',{},row.pricedCalls+' of '+row.calls+' priced') : null]

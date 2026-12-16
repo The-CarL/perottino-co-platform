@@ -234,7 +234,10 @@ test('ten incoming messages cannot push back a personal deadline or an outstandi
     await mail('news-'+i);
     await pulse(ctx=>{
       turns.push(ctx.timer ?? ctx.kind);
-      return ask('Which deliverable is first?');
+      const request=ask('Which deliverable is first?');
+      // Keep later timers outside the burst so all eight deliveries can run.
+      if (ctx.timer) request.input.nextWakeAt=Date.now()+900_000;
+      return request;
     },{workerId:'replacement-'+i});
     const state=await agenda();
     questions.add(state.waitingForDirection.messageId);
@@ -319,7 +322,7 @@ test('manager clarifications replace answered waits and survive a lost posting r
 
 test('slow inbound work and repeated due timers cannot starve either inbox',async t=>{
   const {owner,pulse,mail} = fixture(t);
-  await owner('settings.update',{requestId:'cadence',settings:{initiativeSeconds:30}});
+  await owner('settings.update',{requestId:'cadence',settings:{initiativeSeconds:30,standbySeconds:30}});
   await pulse(pass);
   const {conversation} = await owner('conversations.dm',{peerId:'ceo'});
   for (let i=0;i<4;i++) {

@@ -7,12 +7,14 @@ import { TracerProvider, BatchSpanProcessor, ParentBasedSampler, RandomIdGenerat
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { PutTraceSegmentsCommand, XRayClient } from '@aws-sdk/client-xray';
 import { isAwsAction, isAwsReason, isResourceRef } from './aws-denials.mjs';
+import { inferenceActivities, reasoningEfforts } from './inference-settings.mjs';
 
 const operations = new Set([
   'git.head','git.handoff','git.inspect','git.snapshot','git.review','git.merge','git.confirm_merge','git.reject','mail.ingress','mail.dispatch','mail.receipt',
   'company.command', 'company.admin_read', 'worker.work', 'worker.decision', 'work.process', 'work.failure',
   'model.decision', 'browser.read', 'tool.execute', 'factory.hire', 'factory.reconcile',
   'resident.start', 'resident.heartbeat', 'resident.stop', 'deployment.probe', 'aws.denied',
+  'resident.restore','resident.inactive','resident.yield','resident.checkpoint','resident.inbox',
 ]);
 const knownValues = new Set([
   'commented','merged','passed','sent','delivered','bounced','complained','received','ignored','uncertain',
@@ -32,6 +34,7 @@ const knownValues = new Set([
   'idle', 'worked', 'busy', 'deferred', 'retry_limit', 'guidance_changed', 'agenda_changed', 'shutdown', 'binding', 'throttled', 'timeout', 'service_unavailable',
   'decision_format', 'decision_provider', 'store', 'store_retry', 'store_access', 'aborted', 'other',
   'empty_response', 'invalid_json', 'invalid_action', 'invalid_value', 'invalid_target', 'invalid_delay',
+  'session', 'allowance', 'checkpoint_unavailable', 'periodic', 'interrupted',
 ]);
 const commandNames = new Set([
   'conversations.list', 'conversations.dm', 'conversations.group', 'messages.list', 'messages.post', 'messages.status', 'messages.receipts',
@@ -51,7 +54,8 @@ const commandNames = new Set([
   'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup',
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',
   'deliveries.claim','deliveries.ack','deliveries.stage','deliveries.release','activity.list','admin.activity',
-  'worker.pulse','agenda.get','agenda.save','agenda.history','agenda.entry','agenda.summaries',
+  'worker.pulse','worker.peek','worker.renew','worker.checkpoint.save','worker.checkpoint.load','admin.unread',
+  'agenda.get','agenda.save','agenda.history','agenda.entry','agenda.summaries',
   'worker.poll', 'telemetry.links', 'cost.report', 'cost.usage', 'cost.record', 'cost.access', 'cost.access.set', 'memory.list', 'memory.remember', 'memory.update', 'memory.forget', 'worker.heartbeat',
 ]);
 const idKeys = new Set(['work_id', 'agent_id', 'agentId', 'goalId', 'taskId', 'conversationId', 'messageId', 'commandId', 'workId']);
@@ -59,7 +63,7 @@ const domainIds = {commitSha:/^[a-f0-9]{40}$/,mergeSha:/^[a-f0-9]{40}$/,threadId
   resourceId:/^i-[a-f0-9]{32}$/,browserSessionId:/^bs-[a-f0-9]{32}$/,browserProfileId:/^bp-[a-f0-9]{32}$/};
 export const knownActivityAction = action => commandNames.has(action);
 const enumKeys = new Set(['work_kind', 'workKind', 'action', 'reason', 'outcome', 'status']);
-const counts = new Set(['prNumber','testsPassed','shellCommands','failedShellCommands','fileEdits','ignoredCount','attempt', 'generation', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'reasoningOutputTokens']);
+const counts = new Set(['restored','skipped','files','prNumber','testsPassed','shellCommands','failedShellCommands','fileEdits','ignoredCount','attempt', 'generation', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'reasoningOutputTokens']);
 const identifier = /^(?:ceo|owner|[0-9a-f]{24,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[acdegmtw]-[0-9a-f]{16,64})$/;
 const releasePattern = /^[0-9a-f]{40,64}$/;
 const scopePattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[a-z][a-z0-9-]{0,30}$/;
@@ -77,6 +81,8 @@ function safeAttributes(attributes) {
     if (idKeys.has(key) && typeof value === 'string' && identifier.test(value)) safe[key] = value;
     else if (Object.hasOwn(domainIds,key) && typeof value==='string' && domainIds[key].test(value)) safe[key]=value;
     else if (key === 'modelActivity' && knownModelActivity(value)) safe.modelActivity = value;
+    else if (key === 'inferenceActivity' && inferenceActivities.includes(value)) safe.inferenceActivity = value;
+    else if (key === 'reasoningEffort' && reasoningEfforts.includes(value)) safe.reasoningEffort = value;
     else if (key === 'command' && commandNames.has(value)) safe.command = value;
     else if (key === 'awsAction' && isAwsAction(value)) safe.awsAction=value;
     else if (key === 'awsResource' && isResourceRef(value)) safe.awsResource=value;

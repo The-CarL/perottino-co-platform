@@ -27,6 +27,31 @@ The chief publishes a versioned operating playbook and teams publish their stand
 
 Keep release evidence and reset inventories in the private operations directory. Track each live readiness result separately from passing local fixtures. Do not initialize a CEO or send a brief during release preparation.
 
+## Employee sessions
+
+Every resident runs its own loop. The owner can publish changes at company, role or employee scope. Configuration revisions are checked at decision boundaries and during trusted work. A revision takes effect at a safe boundary. Existing explicit values override defaults, including values saved before a release.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| Direct messages, groups, email | 15 s each | Independent inbox checks, including during trusted sessions. Pending messages remain unclaimed until handled. |
+| Configuration | 30 s | Check for new guidance during work. |
+| Initiative and dependency | 120 s each | Personal reminder and follow-up on an external dependency. |
+| Standby | 900 s | Ceiling for progressive idle backoff. Explicit reminders can set another time. |
+| Steps and duration | 100, 30 min | Up to 500 decisions and four hours per session. A step may execute multiple native commands. |
+| Recent receipts | 20 | Latest journal entries supplied to the model, also bounded by bytes. Older entries are paginated. |
+| Workspace checkpoint | 60 s | Save changed selected files to private storage during native work and on exit from a turn. |
+| Inactivity | 300 s | Interrupt a silent model and retry from the journal. An active command may run to the session deadline. |
+
+Automatic continuation, inbox awareness and inactivity recovery default to enabled. A running model can check its inbox with the resident command. The watcher supplies metadata at the next decision and lets personal work yield for deliveries. An in-flight provider call or shell command can delay a reply beyond the poll interval. Reading a message never completes it. Long turns renew leases while the employee owns the delivery. Restricted external mail runs in isolation.
+
+Native decisions share one SDK thread within a session for up to 20 steps. A model, effort or instruction change, a failed decision or a session boundary starts a fresh thread. Durable decisions, receipts and the personal agenda remain available. File recovery covers only the [checkpoint directory](infra/RESIDENT-TOOLS.md#resume-selected-work-files). Git and the corporate drive hold larger deliverables.
+
+The initial reasoning effort is high. Activity routing covers strategy, engineering, review, communication and classification. Within one scope activity settings take precedence over source settings. More specific owner settings take priority. Enable extra high only for a verified deployment profile. Removing its opt-in downgrades that effort to high. Usage shows the requested model and effort, alongside provider token counts when available.
+
+The dashboard shows working, waiting and standby states, named dependencies, evidence and signs of stalled work. The timeline displays recorded actions and results. Its unread snapshot checks up to 12 employees at a time and shows up to ten pending items per channel plus an overflow indicator. A message being handled is excluded. These views observe employee decisions. They confer no authority to allocate work.
+
+To verify locally, run `npm run check` with the dependencies in the README. The session, inbox, cadence, long-journal, checkpoint and console tests use synthetic employees. Validate actual model support, Fargate recovery and latency separately during an authorized live run.
+
 ## Reproducing a change
 
 For each platform capability, commit its source, dependency pins, local entry point and a test of the user-facing behavior in the same change. Describe its configuration and how to verify it from a clean checkout. Provide a local substitute or fixture for each paid or account-specific dependency, and identify which acceptance check still requires the real provider.

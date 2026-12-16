@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { knownModel, knownModelActivity, operationFailure, spanAttributes } from './telemetry.mjs';
+import { inferenceActivities, reasoningEfforts } from './inference-settings.mjs';
 
 const triggers = new Set(['message','mail','pulse','timer','review','blocker','task','goal','other']);
 const tokenFields = ['inputTokens','outputTokens','cachedInputTokens','cacheWriteInputTokens','reasoningOutputTokens'];
-const fields = new Set(['callId','model','status','activity','trigger','projectId',...tokenFields]);
+const fields = new Set(['callId','model','status','activity','trigger','projectId','reasoningEffort','inferenceActivity',...tokenFields]);
 const count = n => Number.isSafeInteger(n) && n >= 0 && n <= 1_000_000_000;
 const project = id => typeof id === 'string' && /^p-[0-9a-f]{32}$/.test(id);
 
@@ -35,6 +36,8 @@ export function validModelUsage(input) {
   return Object.keys(input).every(key=>fields.has(key)) &&
     typeof input.callId === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(input.callId) &&
     (input.model === 'unknown' || knownModel(input.model)) &&
+    (input.reasoningEffort === undefined || reasoningEfforts.includes(input.reasoningEffort)) &&
+    (input.inferenceActivity === undefined || inferenceActivities.includes(input.inferenceActivity)) &&
     ['succeeded','failed'].includes(input.status) && knownModelActivity(input.activity) && triggers.has(input.trigger) &&
     (input.projectId === undefined || project(input.projectId)) &&
     tokenFields.every(key=>input[key] === undefined || count(input[key])) &&
@@ -44,14 +47,16 @@ export function validModelUsage(input) {
     (input.reasoningOutputTokens === undefined || input.reasoningOutputTokens <= input.outputTokens);
 }
 
-export async function publishModelUsage(publish, {model,context,result,decision}) {
+export async function publishModelUsage(publish, {model,reasoningEffort,inferenceActivity,context,result,decision}) {
   try {
     const trigger = context.kind === 'pulse' && context.timer ? 'timer' : triggers.has(context.kind) ? context.kind : 'other';
     const projectId = projectOf(context,decision);
     const input = {callId:randomUUID(), model:knownModel(model) ? model : 'unknown',
+      ...(reasoningEfforts.includes(reasoningEffort) && {reasoningEffort}),
+      ...(inferenceActivities.includes(inferenceActivity) && {inferenceActivity}),
       status:decision ? 'succeeded' : 'failed', trigger, activity:activity(result?.items,decision?.op,trigger),
       ...(projectId && {projectId})};
-    spanAttributes({work_kind:trigger,modelActivity:input.activity,projectId,command:decision?.op});
+    spanAttributes({work_kind:trigger,modelActivity:input.activity,projectId,command:decision?.op,reasoningEffort,inferenceActivity});
     const u = result?.usage;
     if (count(u?.input_tokens) && count(u?.output_tokens)) {
       input.inputTokens = u.input_tokens;

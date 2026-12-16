@@ -173,7 +173,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       if(recipient && args.notify!==false) {
         const deliveryId=padded(when)+'#'+id;
         changes.push(writeMail('mail-references',retiredKey(recipient),null),
-          writeMail('mail-inbox#'+recipient,deliveryId,{id:deliveryId,messageId:id,attempts:0}));
+          writeMail('mail-inbox#'+recipient,deliveryId,{id:deliveryId,messageId:id,attempts:0,notice:notice(msg)}));
       }
       if(direction==='inbound' && msg.rfcMessageId && args.allowThreading!==false) {
         const rk=mailHash(recipient,contact,msg.rfcMessageId);
@@ -269,6 +269,18 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
   function activeLease(row,token) {
     if(!row || typeof token!=='string' || token!==row.token || row.until<=now()) throw failMail(409,'Mail delivery lease is no longer current.');
   }
+  function notice(msg) {
+    return {channel:'mail',threadId:msg.threadId,messageId:msg.id,at:msg.createdAt,
+      urgent:msg.trustedOwner===true,...(msg.direction==='internal' && {senderId:msg.sender})};
+  }
+  async function peek(actor,limit) {
+    const page=await records.list('mail-inbox#'+actor,{limit:100,budget:deliveryBudget()});
+    const pending=page.items.filter(delivery=>!(delivery.until>now()));
+    pending.sort((a,b)=>Number(b.notice?.urgent===true)-Number(a.notice?.urgent===true));
+    const messages=await Promise.all(pending.slice(0,limit+1).map(async delivery=>
+      delivery.notice ?? notice(await deliveryMessage(actor,delivery))));
+    return {messages,more:Boolean(page.next) || pending.length>limit};
+  }
   async function deliveryMessage(actor,delivery) {
     const msg=await records.get('mail-messages',delivery.messageId);
     if(!msg||msg.recipient!==actor) throw failMail(409,'Inconsistent mail delivery.');
@@ -305,7 +317,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     }
     activeLease(d,input.token);
     if(op==='mail.release') {
-      const ok=await records.transact([writeMail(pk,d.sk,{id:d.id,messageId:d.messageId,attempts:d.attempts,...(d.durable && {durable:true})},d.version),...release]);
+      const ok=await records.transact([writeMail(pk,d.sk,{id:d.id,messageId:d.messageId,attempts:d.attempts,...(d.notice && {notice:d.notice}),...(d.durable && {durable:true})},d.version),...release]);
       if(!ok) throw failMail(409,'Mail delivery lease changed.');
       return {ok:true};
     }
@@ -359,7 +371,12 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       threadId:thread.id,subject:msg.subject,from:msg.from,to:msg.to,direction:msg.direction,status:msg.status,
       ...(msg.processingStatus && {processingStatus:msg.processingStatus})};
   }
-  return {receive,routesForReceipt,canUseSource,inspectMessage,
+  return {receive,routesForReceipt,canUseSource,inspectMessage,peek,
+    async renewal(actor,source,token,expiresAt) {
+      const row=await records.get('mail-inbox#'+actor,source.deliveryId);
+      activeLease(row,token);
+      return writeMail(row.pk,row.sk,{...mailValue(row),until:expiresAt},row.version);
+    },
     claimForPulse:(actor,input,source,reserve)=>work(actor,'mail.claim',input,{durable:true,source,reserve}),
     releaseForPulse:(actor,input,release)=>work(actor,'mail.release',input,{release}),
     async checkLease(actor,source,token) {

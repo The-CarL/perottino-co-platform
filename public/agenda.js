@@ -11,7 +11,7 @@ function observeAgendaView(token, refresh) {
   let busy = false;
   const available = () => token === revision && !document.hidden && !dialog.open && !window.getSelection()?.toString();
   function schedule() {
-    if (token === revision && !document.hidden) refreshTimer = setTimeout(update, 60000);
+    if (token === revision && !document.hidden) refreshTimer = setTimeout(update, 15000);
   }
   async function update() {
     if (busy || token !== revision) return;
@@ -79,13 +79,16 @@ function dashboardRows(employees, summaries) {
     return [el('li', { class: 'row agenda-summary' },
       el('div', { class: 'item-line' },
         el('strong', {}, employeeAgendaLink(employee)),
-        el('span', { class: 'sub' }, employee.role)),
+        el('span', { class: 'sub' }, employee.role),
+        status(agendaState(agenda,employee))),
       el('p', { class: 'agenda-focus' }, agenda.focus || (agenda.revision ? 'No current focus.' : 'No agenda recorded yet.')),
+      workSummary(agenda),
       directionWait(agenda),
       agenda.revision ? el('small', { class: 'sub' },
         [agenda.goalCount + (agenda.goalCount === 1 ? ' goal' : ' goals'),
           agenda.taskCount + (agenda.taskCount === 1 ? ' task' : ' tasks'),
-          reminder && 'Next initiative ' + date(reminder)].filter(Boolean).join(' · ')) : null,
+          employee.desiredState==='active' && reminder && 'Next initiative ' + date(reminder),
+          employee.lastPulseAt && 'Last pulse ' + date(employee.lastPulseAt)].filter(Boolean).join(' · ')) : null,
       employee.desiredState === 'paused' && employee.health?.compute !== 'paused'
         ? el('span', { class: 'badge paused' }, 'Pause requested') : null,
       employeeHealth(employee))];
@@ -93,61 +96,92 @@ function dashboardRows(employees, summaries) {
 }
 
 async function dashboard(token) {
+  if (routeOption('tab')==='timeline') return turnTimeline(token);
   const pageSize = 12;
-  let visibleCount = pageSize, version = 0, lastRows, lastActivity;
+  let visibleCount = pageSize, version = 0, lastRows, lastActivity, current = [], plans = new Map(), filter = 'all';
+  const stats = el('div', {class:'agenda-filters', role:'group', 'aria-label':'Filter employee agendas'});
+  const metrics = [['all','Employees'],['working','Working'],['waiting','Waiting'],['standby','Standby'],['paused','Paused'],['attention','Needs attention']];
+  const counts = new Map();
+  for (const [key,name] of metrics) {
+    const count = el('strong');
+    const control = btn([count,el('span',{},name)], () => {
+      filter = key;
+      visibleCount = pageSize;
+      draw();
+    });
+    stats.append(control);
+    counts.set(key,{control,count});
+  }
+  actions.append(unreadButton(token, () => matching()), timelineLink());
   const list = el('ul', { class: 'rows', 'aria-label': 'Employee agendas' });
   const blank = empty('No current employees.');
   const shutdown = el('div', { class: 'shutdown-pending', role: 'status', hidden: true });
   const activity = el('div');
-  const more = btn('More employees', async () => {
-    const count = visibleCount + pageSize;
-    more.disabled = true;
-    try { await load(roster, count); } finally { more.disabled = false; }
+  const more = btn('More employees', () => {
+    visibleCount += pageSize;
+    draw();
   });
-  async function load(people, count, available = () => true) {
-    const request = ++version;
-    const employees = people.filter((employee) => employee.desiredState !== 'fired').sort((a, b) =>
-      Number(isChiefExecutive(b)) - Number(isChiefExecutive(a)) || a.name.localeCompare(b.name));
-    const visible = employees.slice(0, count);
-    const batches = [];
-    for (let i = 0; i < visible.length; i += pageSize)
-      batches.push(api('agenda.summaries', { employeeIds: visible.slice(i, i + pageSize).map((employee) => employee.id) }));
-    const [pages, feed] = await Promise.all([Promise.all(batches), api('activity.timeline', { limit: 8 })]);
-    if (token !== revision || request !== version || !available()) return;
-    roster = people;
-    visibleCount = count;
-    // Include the whole roster, even former employees and pages not yet opened.
-    const pending = people.filter((employee) => employee.health?.compute === 'stop_pending');
-    const warning = pending.length ? 'Waiting for task shutdown · ' + pending.map((p) => p.name).join(', ') : '';
-    if (warning !== shutdown.textContent) shutdown.textContent = warning;
-    shutdown.hidden = !warning;
-    const summaries = new Map(pages.flatMap(({agendas}) => agendas.map((agenda) => [agenda.employeeId, agenda])));
-    const rows = JSON.stringify(visible.map(({id,name,role,desiredState,health}) => [id,name,role,desiredState,health,summaries.get(id)]));
+  const matches = (employee,key) => {
+    const agenda = plans.get(employee.id);
+    return key==='all' || (key==='attention' ? needsAttention(employee,agenda) : agendaState(agenda,employee)===key);
+  };
+  const matching = () => current.filter(employee => matches(employee,filter));
+  function draw() {
+    for (const [key,{control,count}] of counts) {
+      count.textContent = current.filter(employee=>matches(employee,key)).length;
+      control.setAttribute('aria-pressed',String(filter===key));
+    }
+    const selected = matching();
+    const visible = selected.slice(0,visibleCount);
+    const rows = JSON.stringify(visible.map(({id,name,role,desiredState,health,lastPulseAt}) =>
+      [id,name,role,desiredState,health,lastPulseAt,plans.get(id)]));
     if (rows !== lastRows) {
       const focusHref = list.contains(document.activeElement) && document.activeElement.getAttribute('href');
-      list.replaceChildren(...dashboardRows(visible, summaries));
+      list.replaceChildren(...dashboardRows(visible, plans));
       if (focusHref) {
         const focus = [...list.querySelectorAll('a')].find((a) => a.getAttribute('href') === focusHref);
-        (focus || content.querySelector('a[href="#directory"]')).focus({ preventScroll: true });
+        (focus || counts.get(filter).control).focus({preventScroll:true});
       }
       lastRows = rows;
     }
     blank.hidden = list.childElementCount > 0;
-    more.hidden = visible.length >= employees.length;
-    const events = JSON.stringify(feed.events);
+    blank.textContent = current.length ? 'No employees match this filter.' : 'No current employees.';
+    more.hidden = visible.length >= selected.length;
+  }
+  async function load(people, available = () => true) {
+    const request = ++version;
+    const employees = people.filter(employee=>employee.desiredState!=='fired').sort((a,b)=>
+      Number(isChiefExecutive(b))-Number(isChiefExecutive(a)) || a.name.localeCompare(b.name));
+    // Fetch only summary batches so counts and filters cover the entire roster.
+    const batches = [];
+    for (let i=0; i<employees.length; i+=pageSize)
+      batches.push(api('agenda.summaries',{employeeIds:employees.slice(i,i+pageSize).map(employee=>employee.id)}));
+    const [pages,feed] = await Promise.all([Promise.all(batches),api('activity.timeline',{limit:40})]);
+    if (token!==revision || request!==version || !available()) return;
+    roster = people;
+    const pending = people.filter(employee=>employee.health?.compute==='stop_pending');
+    const warning = pending.length ? 'Waiting for task shutdown · ' + pending.map(p=>p.name).join(', ') : '';
+    if (warning!==shutdown.textContent) shutdown.textContent = warning;
+    shutdown.hidden = !warning;
+    plans = new Map(pages.flatMap(({agendas})=>agendas.map(agenda=>[agenda.employeeId,agenda])));
+    current = employees.filter(employee=>plans.has(employee.id));
+    draw();
+    // Keep repeated audit reads out of the employee feed. The Activity page includes every record.
+    const recent = feed.events.filter(event=>!event.kind.startsWith('admin.')).slice(0,8);
+    const events = JSON.stringify(recent);
     if (events !== lastActivity && !activity.contains(document.activeElement)) {
-      activity.replaceChildren(eventList(feed.events, false, true));
+      activity.replaceChildren(recent.length ? eventList(recent, false, true) : empty('No recent employee activity.'));
       lastActivity = events;
     }
   }
   blank.hidden = more.hidden = true;
-  content.replaceChildren(shutdown, el('div', { class: 'dashboard-grid' },
+  content.replaceChildren(shutdown, stats, el('div', { class: 'dashboard-grid' },
     panel('Employee agendas', el('div', {}, list, blank, el('div', { class: 'page-more' }, more)), link('directory', 'Org chart')),
     panel('Recent activity', activity, link('activity', 'View activity'))));
-  await load(roster, visibleCount);
+  await load(roster);
   if (token === revision) observeAgendaView(token, async (available) => {
     const { agents } = await api('directory');
-    if (available() && !more.disabled) await load(agents, visibleCount, available);
+    if (available()) await load(agents, available);
   });
 }
 
@@ -188,7 +222,8 @@ async function agendaPage(token) {
   byId('page-title').textContent = employee.name;
   document.title = employee.name + ' · Employee agenda · Perottino & Co.';
   const message = btn('Message ' + employee.name, () => openDM(employeeId), { class: 'primary' });
-  actions.append(message, el('a', {class:'button',href:routeTo('activity',{employeeId})}, 'Activity'), btn('Effective settings', () => effectiveSettingsDialog(employeeId)), btn('SOUL.md', () => showSoul(employeeId)), btn('Memory', () => knowledgeDialog(employeeId)));
+  const unread = unreadButton(token,()=>[person(employeeId) || employee]);
+  actions.append(message, timelineLink(employeeId), unread, el('a', {class:'button',href:routeTo('activity',{employeeId})}, 'Activity'), btn('Effective settings', () => effectiveSettingsDialog(employeeId)), btn('SOUL.md', () => showSoul(employeeId)), btn('Memory', () => knowledgeDialog(employeeId)));
   const journal = el('ol', { class: 'rows agenda-decisions' });
   const noDecisions = empty('No decisions recorded.');
   const entries = new Map();
@@ -218,20 +253,22 @@ async function agendaPage(token) {
     }
     noDecisions.hidden = entries.size > 0;
   }
-  function agendaItems(items, blank) {
+  function agendaItems(items, blank, tag='ul') {
     return items.length
-      ? el('ul', { class: 'agenda-items' }, items.map((item) => el('li', {}, item)))
+      ? el(tag, { class: 'agenda-items' }, items.map((item) => el('li', {}, item)))
       : empty(blank);
   }
   const focus = el('div', { class: 'panel-pad agenda-detail' }), goals = el('div'), tasks = el('div');
   let lastRevision, lastStatus;
   function draw(current, person) {
-    message.hidden = person.desiredState === 'fired';
-    const status = JSON.stringify([person.lastPulseAt, person.pulseState, person.health]);
-    if (current.revision !== lastRevision || status !== lastStatus) {
+    unread.hidden = message.hidden = person.desiredState === 'fired';
+    const healthSnapshot = JSON.stringify([person.lastPulseAt, person.pulseState, person.health, current.state, current.signals]);
+    if (current.revision !== lastRevision || healthSnapshot !== lastStatus) {
       const reminder = personalReminder(current);
       focus.replaceChildren(
+        status(agendaState(current,person)),
         el('p', {}, current.focus || (current.revision ? 'No current focus.' : 'No agenda recorded yet.')),
+        workSummary(current,true),
         ...(current.waitingForDirection ? [directionWait(current)] : []),
         employeeHealth(person),
         facts([
@@ -240,11 +277,11 @@ async function agendaPage(token) {
           ['Agenda updated', current.updatedAt && date(current.updatedAt)],
           ['Next initiative', reminder ? date(reminder) : 'None scheduled'],
         ]));
-      lastStatus = status;
+      lastStatus = healthSnapshot;
     }
     if (current.revision !== lastRevision) {
       goals.replaceChildren(agendaItems(current.goals, 'No goals recorded.'));
-      tasks.replaceChildren(agendaItems(current.tasks, 'No tasks recorded.'));
+      tasks.replaceChildren(agendaItems(current.tasks, 'No tasks recorded.', 'ol'));
       lastRevision = current.revision;
     }
   }

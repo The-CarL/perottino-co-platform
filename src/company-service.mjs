@@ -3,6 +3,8 @@ import { activityTimeline, recordNativeActivity, recordRoleDenial } from './comp
 import { companyCommunications, readCompanyMessage } from './company-communications.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createConversations } from './conversations.mjs';
+import { inboxChannels, residentInbox } from './resident-inbox.mjs';
+import { workspaceCheckpoint } from './employee-checkpoint.mjs';
 import { createAgenda } from './company-agenda.mjs';
 import { createWork } from './company-work.mjs';
 import { currentCompanyRun, inCompanyRun } from './company-run.mjs';
@@ -58,6 +60,7 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
   const files = adapters.blobs && createCompanyFiles({records,blobs:adapters.blobs,employee,listEmployees});
   const settings = createSettings({records,employee,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
   const mail = createCompanyMail({records,store,getRun,attachments:files && createMailAttachments(files),...adapters.mail,transport:adapters.mailTransport?.(records)});
+  const inbox=residentInbox({conversations,mail,records});
   function checkLease(actor,source,token) {
     return (source.channel === 'chat' ? conversations : mail).checkLease(actor,source,token);
   }
@@ -260,6 +263,34 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       }
       return journal.execute(caller,op,input);
     }
+    if (op === 'admin.unread') {
+      requireOwner(actor);
+      const {employeeIds:ids}=input;
+      if (!Array.isArray(ids) || !ids.length || ids.length>12 || new Set(ids).size!==ids.length ||
+          ids.some(id=>typeof id!=='string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || id==='owner'))
+        throw problem(400,'Supply up to 12 employee IDs.');
+      const people=await Promise.all(ids.map(employee));
+      if (people.some(person=>!person || person.desiredState==='fired')) throw problem(404,'Employee unavailable.');
+      if (!await records.transact(eventRows('admin.unread.read',{actor},randomUUID())))
+        throw problem(503,'Could not record administrative access.');
+      return {unread:await Promise.all(ids.map(async employeeId=>{
+        const {unread,more,unavailable}=await inbox.peek(employeeId);
+        return {employeeId,...unread,more,unavailable};
+      }))};
+    }
+    if (op === 'worker.checkpoint.save' || op === 'worker.checkpoint.load') {
+      requireAgent(actor);
+      return workspaceCheckpoint(records,adapters.blobs,actor,op,input);
+    }
+    if (op === 'worker.peek') {
+      requireAgent(actor);
+      if (Object.keys(input).some(key=>key!=='channels')) throw problem(400,'Invalid personal inbox request.');
+      return inbox.peek(actor,inboxChannels(input));
+    }
+    if (op === 'worker.renew') {
+      requireAgent(actor);
+      return inbox.renew(actor,input);
+    }
     if (op === 'worker.pulse') {
       requireAgent(actor);
       const {workerId,leaseMs=150000} = input;
@@ -267,7 +298,8 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
           !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 300000) throw problem(400,'Invalid worker pulse.');
       let [{agenda:snapshot,row},runtimeSettings] = await Promise.all([agenda.state(actor),settings.effective(actor,{})]);
       const {activeTurn,pollOrder}=row ?? {};
-      const options = {workerId,leaseMs};
+      const channels=inboxChannels(input);
+      const options = {workerId,leaseMs,channels};
       const response={agenda:snapshot,runtimeSettings};
       const blocked={...response,waitingForDelivery:true};
       if (row?.activeLease?.expiresAt>Date.now()) return {...blocked,retryAt:row.activeLease.expiresAt};
@@ -294,6 +326,7 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
         return response;
       const mailFirst = pollOrder?.lastInbound ? pollOrder.lastInbound === 'chat' : snapshot.revision % 2 === 1;
       for (const channel of mailFirst ? ['mail','chat'] : ['chat','mail']) {
+        if (channel==='mail' ? !channels.includes('mail') : !channels.some(type=>type!=='mail')) continue;
         const parked=row?.parkedTurns?.[channel];
         if (parked?.retryAt>Date.now()) continue;
         const incoming=await poll(channel,parked?.source);

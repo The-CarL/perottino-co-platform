@@ -1,3 +1,4 @@
+import { reasoningEfforts } from './inference-settings.mjs';
 import http from 'node:http';
 import { observeNativeTurn } from './native-activity.mjs';
 import { publishModelUsage } from './model-usage.mjs';
@@ -219,83 +220,119 @@ export async function sdkDecision(context, signal, CodexImplementation, protocol
   const supported=new Set([configured,...(process.env.PEROTTINO_BEDROCK_MODELS||'').split(',').filter(Boolean)]);
   if(!supported.has(model))throw new Error('Model is outside the allowed deployment configuration.');
   const effort=protocol.settings?.reasoningEffort;
-  if(effort&&!['low','medium','high'].includes(effort))throw new Error('Invalid model effort.');
-  return withSpan('model.decision', { model }, () => nativeDecision(context, signal, CodexImplementation, protocol, model));
+  if(effort&&!reasoningEfforts.includes(effort))throw new Error('Invalid model effort.');
+  return withSpan('model.decision', { model, reasoningEffort:effort, inferenceActivity:protocol.settings?.inferenceActivity }, () => nativeDecision(context, signal, CodexImplementation, protocol, model));
+}
+
+// A thread belongs to one native work session. Never carry it into unrelated
+// mail, another employee's work, or a new configuration. The resident closes
+// the session at the pulse boundary, including cancellation and failures.
+const threads = new WeakMap();
+async function openThread(base, region, model, protocol, CodexImplementation) {
+  const Codex = CodexImplementation ?? (await import('@openai/codex-sdk')).Codex;
+  const employeeWork = protocol.employeeWorkspace;
+  const workspace = employeeWork?.path ?? path.join(base, 'work');
+  const codexHome = path.join(base, 'codex');
+  await Promise.all([mkdir(workspace, { recursive: true }), mkdir(codexHome)]);
+  // The native CLI derives some tool definitions (including apply_patch) from its
+  // model catalog, independently of the shell feature and filesystem permissions.
+  const catalog = path.join(codexHome, 'decision-model.json');
+  await writeFile(catalog, JSON.stringify({ models: [{
+    slug: model, display_name: model, supported_in_api: true, visibility: 'list', priority: 1,
+    base_instructions: 'Return the employee decision requested by the application.',
+    supported_reasoning_levels: protocol.settings ? reasoningEfforts.filter(e=>e!=='xhigh'||protocol.settings.reasoningEffort==='xhigh').map(effort=>({effort,description:effort})) : [], support_verbosity: false,
+    shell_type: employeeWork ? 'unified_exec' : 'disabled',
+    apply_patch_tool_type: employeeWork ? 'freeform' : null, experimental_supported_tools: [],
+    truncation_policy: { mode: 'tokens', limit: 10_000 },
+  }] }));
+  const env = { PATH: '/usr/bin:/bin', HOME: base, CODEX_HOME: codexHome, TMPDIR: base, AWS_REGION: region };
+  const projectEnv = ['PEROTTINO_PROJECTS_REPOSITORY', 'PEROTTINO_PROJECT_AWS_PREFIX', 'PEROTTINO_PROJECT_BUCKET_PREFIX', 'PEROTTINO_PROJECT_AWS_SCOPE',
+    'PEROTTINO_PROJECT_AWS_TAGS', 'PEROTTINO_PROJECT_RUNTIME_ROLE_ARN', 'PEROTTINO_WORKSPACE_SOCKET',
+    'PEROTTINO_PROJECT_RDS_PREFIX', 'PEROTTINO_PROJECT_SECRET_PREFIX', 'PEROTTINO_PROJECT_CUSTOMER_AUTH',
+    'PEROTTINO_PROJECT_DOMAIN', 'PEROTTINO_PROJECT_ZONE_ID', 'PEROTTINO_PROJECT_DNS_ROLE_ARN', 'PEROTTINO_PROJECT_DNS_STACK_PREFIX',
+    'PEROTTINO_PROJECT_CERTIFICATE_ARN', 'PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN', 'PEROTTINO_PROJECT_HTTPS_SITES'];
+  // Git uses the image's github.com credential helper. Forward the writer token
+  // through process environments only; never interpolate it into CLI flags or prompts.
+  let shellEnvironment = { inherit: 'none' };
+  if (employeeWork) {
+    Object.assign(env, {
+      PATH: [path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'].join(':'),
+      AWS_DEFAULT_REGION: region, AWS_PAGER: '', GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0',
+      GIT_AUTHOR_NAME: employeeWork.name, GIT_COMMITTER_NAME: employeeWork.name,
+      GIT_AUTHOR_EMAIL: employeeWork.email, GIT_COMMITTER_EMAIL: employeeWork.email,
+      ...(process.env.GH_TOKEN && { GH_TOKEN: process.env.GH_TOKEN }),
+    });
+    for (const key of projectEnv) if (process.env[key]) env[key] = process.env[key];
+    // Native Git and AWS clients use only the writer token and Fargate's expiring
+    // task credentials. Keep operator profiles, static keys and broker secrets out.
+    shellEnvironment = { inherit: 'all', ignore_default_excludes: true,
+      include_only: ['PATH', 'HOME', 'TMPDIR', 'GH_TOKEN', 'GH_PROMPT_DISABLED', 'GIT_*',
+        'AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_PAGER', 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI', ...projectEnv] };
+  }
+  // The CLI uses the ECS task role for Bedrock. The process never inherits operator credentials.
+  for (const key of ['AWS_CONTAINER_CREDENTIALS_RELATIVE_URI', 'AWS_CONTAINER_CREDENTIALS_FULL_URI',
+    'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE', 'AWS_CONTAINER_AUTHORIZATION_TOKEN']) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  const client = new Codex({
+    env, config: {
+      model_provider: 'amazon-bedrock-runtime', model, model_catalog_json: catalog,
+      ...(protocol.operatingInstructions && {developer_instructions:protocol.operatingInstructions}),
+      // Native workspaces use Codex's standard project instruction discovery.
+      // Conversation-only turns have no project or local instructions to load.
+      ...(!employeeWork && { project_doc_max_bytes: 0 }),
+      tools: { experimental_request_user_input: { enabled: false } },
+      model_providers: { 'amazon-bedrock-runtime': { aws: { region } } },
+      ...(!employeeWork && { default_permissions: 'decision', permissions: { decision: { network: { enabled: false } } } }),
+      web_search: 'disabled', shell_environment_policy: shellEnvironment,
+      features: { shell_tool: Boolean(employeeWork), unified_exec: Boolean(employeeWork), multi_agent: false, plugins: false, apps: false,
+        view_image: false, goals: false },
+    },
+    // The legacy read-only mode permits reading all files. Restrict local tool reads
+    // to this empty workdir, excluding other runs, process environments and the IPC volume.
+    ...(!employeeWork && { configOverrides: ['permissions.decision.filesystem={":root"="deny",":workspace_roots"="read"}'] }),
+  });
+  return client.startThread({ workingDirectory: workspace, skipGitRepoCheck: true,
+    ...(employeeWork && { sandboxMode: 'danger-full-access' }),
+    approvalPolicy: 'never', webSearchMode: 'disabled', ...(protocol.settings?.reasoningEffort&&{modelReasoningEffort:protocol.settings.reasoningEffort}) });
 }
 
 async function nativeDecision(context, signal, CodexImplementation, protocol, model) {
   const region = process.env.AWS_REGION || 'us-east-1';
   if (!/^(?:us|global)\.openai\.[a-z0-9.-]+$/.test(model)) throw new Error('Invalid Bedrock inference profile.');
-  const Codex = CodexImplementation ?? (await import('@openai/codex-sdk')).Codex;
-  const base = await mkdtemp(path.join(tmpdir(), 'perottino-codex-'));
+  const employeeWork = protocol.employeeWorkspace;
+  const session = employeeWork && protocol.session;
+  const {reasoningEffort,inferenceActivity} = protocol.settings ?? {};
+  const identity = session && createHash('sha256').update(JSON.stringify([
+    region,model,reasoningEffort,employeeWork,protocol.operatingInstructions,context.runtime?.version,
+    context.agent?.id,context.kind,context.turnId,
+  ])).digest('hex');
+  let state = session && threads.get(session);
+  if (state && (state.identity !== identity || state.steps >= 20)) {
+    await session.close();
+    state = undefined;
+  }
+  const base = state?.base ?? await mkdtemp(path.join(tmpdir(), 'perottino-codex-'));
   let attempted = false, result, decision;
   try {
-    const employeeWork = protocol.employeeWorkspace;
-    const workspace = employeeWork?.path ?? path.join(base, 'work');
-    const codexHome = path.join(base, 'codex');
-    await Promise.all([mkdir(workspace, { recursive: true }), mkdir(codexHome)]);
-    // The native CLI derives some tool definitions (including apply_patch) from its
-    // model catalog, independently of the shell feature and filesystem permissions.
-    const catalog = path.join(codexHome, 'decision-model.json');
-    await writeFile(catalog, JSON.stringify({ models: [{
-      slug: model, display_name: model, supported_in_api: true, visibility: 'list', priority: 1,
-      base_instructions: 'Return the employee decision requested by the application.',
-      supported_reasoning_levels: protocol.settings ? ['low','medium','high'].map(effort=>({effort,description:effort})) : [], support_verbosity: false,
-      shell_type: employeeWork ? 'unified_exec' : 'disabled',
-      apply_patch_tool_type: employeeWork ? 'freeform' : null, experimental_supported_tools: [],
-      truncation_policy: { mode: 'tokens', limit: 10_000 },
-    }] }));
-    const env = { PATH: '/usr/bin:/bin', HOME: base, CODEX_HOME: codexHome, TMPDIR: base, AWS_REGION: region };
-    const projectEnv = ['PEROTTINO_PROJECTS_REPOSITORY', 'PEROTTINO_PROJECT_AWS_PREFIX', 'PEROTTINO_PROJECT_BUCKET_PREFIX', 'PEROTTINO_PROJECT_AWS_SCOPE',
-      'PEROTTINO_PROJECT_AWS_TAGS', 'PEROTTINO_PROJECT_RUNTIME_ROLE_ARN', 'PEROTTINO_WORKSPACE_SOCKET',
-      'PEROTTINO_PROJECT_RDS_PREFIX', 'PEROTTINO_PROJECT_SECRET_PREFIX', 'PEROTTINO_PROJECT_CUSTOMER_AUTH',
-      'PEROTTINO_PROJECT_DOMAIN', 'PEROTTINO_PROJECT_ZONE_ID', 'PEROTTINO_PROJECT_DNS_ROLE_ARN', 'PEROTTINO_PROJECT_DNS_STACK_PREFIX',
-      'PEROTTINO_PROJECT_CERTIFICATE_ARN', 'PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN', 'PEROTTINO_PROJECT_HTTPS_SITES'];
-    // Git uses the image's github.com credential helper. Forward the writer token
-    // through process environments only; never interpolate it into CLI flags or prompts.
-    let shellEnvironment = { inherit: 'none' };
-    if (employeeWork) {
-      Object.assign(env, {
-        PATH: [path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'].join(':'),
-        AWS_DEFAULT_REGION: region, AWS_PAGER: '', GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0',
-        GIT_AUTHOR_NAME: employeeWork.name, GIT_COMMITTER_NAME: employeeWork.name,
-        GIT_AUTHOR_EMAIL: employeeWork.email, GIT_COMMITTER_EMAIL: employeeWork.email,
-        ...(process.env.GH_TOKEN && { GH_TOKEN: process.env.GH_TOKEN }),
-      });
-      for (const key of projectEnv) if (process.env[key]) env[key] = process.env[key];
-      // Native Git and AWS clients use only the writer token and Fargate's expiring
-      // task credentials. Keep operator profiles, static keys and broker secrets out.
-      shellEnvironment = { inherit: 'all', ignore_default_excludes: true,
-        include_only: ['PATH', 'HOME', 'TMPDIR', 'GH_TOKEN', 'GH_PROMPT_DISABLED', 'GIT_*',
-          'AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_PAGER', 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI', ...projectEnv] };
+    const thread = state?.thread ?? await openThread(base,region,model,protocol,CodexImplementation);
+    if (session) {
+      if (!state) {
+        state = {thread,base,identity,steps:0};
+        threads.set(session,state);
+        session.close = async () => {
+          if (threads.get(session) === state) threads.delete(session);
+          await rm(base,{recursive:true,force:true});
+        };
+      }
+      state.steps++;
     }
-    // The CLI uses the ECS task role for Bedrock. The process never inherits operator credentials.
-    for (const key of ['AWS_CONTAINER_CREDENTIALS_RELATIVE_URI', 'AWS_CONTAINER_CREDENTIALS_FULL_URI',
-      'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE', 'AWS_CONTAINER_AUTHORIZATION_TOKEN']) {
-      if (process.env[key]) env[key] = process.env[key];
-    }
-    const client = new Codex({
-      env, config: {
-        model_provider: 'amazon-bedrock-runtime', model, model_catalog_json: catalog,
-        ...(protocol.operatingInstructions && {developer_instructions:protocol.operatingInstructions}),
-        // Native workspaces use Codex's standard project instruction discovery.
-        // Conversation-only turns have no project or local instructions to load.
-        ...(!employeeWork && { project_doc_max_bytes: 0 }),
-        tools: { experimental_request_user_input: { enabled: false } },
-        model_providers: { 'amazon-bedrock-runtime': { aws: { region } } },
-        ...(!employeeWork && { default_permissions: 'decision', permissions: { decision: { network: { enabled: false } } } }),
-        web_search: 'disabled', shell_environment_policy: shellEnvironment,
-        features: { shell_tool: Boolean(employeeWork), unified_exec: Boolean(employeeWork), multi_agent: false, plugins: false, apps: false,
-          view_image: false, goals: false },
-      },
-      // The legacy read-only mode permits reading all files. Restrict local tool reads
-      // to this empty workdir, excluding other runs, process environments and the IPC volume.
-      ...(!employeeWork && { configOverrides: ['permissions.decision.filesystem={":root"="deny",":workspace_roots"="read"}'] }),
+    const inbox = protocol.currentInbox?.();
+    const remaining = protocol.remainingMs?.();
+    const prompt = protocol.instructions + '\n\n' + JSON.stringify({
+      ...context,...(inbox && {inbox}),
+      ...(Number.isFinite(remaining) && {remainingMs:Math.max(0,remaining)}),
     });
-    const thread = client.startThread({ workingDirectory: workspace, skipGitRepoCheck: true,
-      ...(employeeWork && { sandboxMode: 'danger-full-access' }),
-      approvalPolicy: 'never', webSearchMode: 'disabled', ...(protocol.settings?.reasoningEffort&&{modelReasoningEffort:protocol.settings.reasoningEffort}) });
-    const prompt = protocol.instructions + '\n\n' + JSON.stringify(context);
     const turnOptions = {outputSchema:protocol.schema,signal};
     attempted = true;
     result = employeeWork && protocol.onNativeActivity
@@ -322,9 +359,13 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
     return decision;
   } finally {
     // Provider failures can lack counts. Invalid decisions can still consume tokens.
-    if (attempted && protocol.onModelUsage)
-      await publishModelUsage(protocol.onModelUsage, { model, context, result, decision });
-    await rm(base, { recursive: true, force: true });
+    try {
+      if (attempted && protocol.onModelUsage)
+        await publishModelUsage(protocol.onModelUsage, { model, reasoningEffort, inferenceActivity, context, result, decision });
+    } finally {
+      if (!state) await rm(base, { recursive:true, force:true });
+      else if (!decision || signal?.aborted) await session.close();
+    }
   }
 }
 

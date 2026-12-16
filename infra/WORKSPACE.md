@@ -2,6 +2,8 @@
 
 The employee container has a local workspace, Git, GitHub CLI, AWS CLI and the project's AWS permissions. Choose the architecture with the team. Keep deployable source, tests, release steps and a rollback plan with the application. Publish reusable standards in shared files or the projects repository. You have standing authority to deploy and operate public-facing applications within the mandate and budget. Follow explicit owner restrictions. You do not need a separate permission request for each resource or public release.
 
+During longer work, check `employee-inbox summary` and keep small non-sensitive recovery notes in `checkpoint/`. See [resident tools](RESIDENT-TOOLS.md) for message selection, session recovery and file limits.
+
 ## Check feasibility early
 
 Use the target region in `AWS_REGION` and the task credentials already provided. Check the target with `aws sts get-caller-identity`. Keep credentials private. Read the required project tags from `PEROTTINO_PROJECT_AWS_TAGS` and the installation scope from `PEROTTINO_PROJECT_AWS_SCOPE`. Inspect the specific stack and resources you intend to use. Account-wide inventory is restricted. An access error does not establish that a name is unused.
