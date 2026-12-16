@@ -19,7 +19,7 @@ export { inferenceSettings };
 const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const pick = (row,keys) => Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key,row[key]]));
 const employee = row => ({...pick(row,['id','handle','name','role','managerId','canHire']),isCeo:isChiefExecutive(row)});
-const message = row => pick(row,['id','senderId','text','seq','replyTo']);
+const message = row => pick(row,['id','senderId','text','seq','replyTo','reorgId']);
 const terminal = ['agenda.save','ask.manager','reply','pass'];
 const stepOffset = entry => entry.offset ?? 0;
 const stepCount = entry => entry.count ?? entry.steps.length;
@@ -37,6 +37,17 @@ const hiringErrors = new Map([
   ['GOVERNANCE_CHANGED','Hiring authority changed during the request. Check the current directory and grant.'],
   ['EMPLOYEE_IDENTITY_TAKEN','The generated employee identity is already in use.'],
 ]);
+const reorgErrors = new Map([
+  ['REORG_INVALID','Check the employee IDs, reporting lines and reason. Move distinct teams without overlap or cycles.'],
+  ['REORG_DENIED','Managers propose within their organization. Only their immediate manager can decide and only the proposer can apply.'],
+  ['REORG_STALE','Reporting lines changed. Inspect the proposal and current directory before proposing again.'],
+  ['REORG_STATE','Check reorg.get for the current status. Decide a pending proposal or apply an approved proposal.'],
+  ['REORG_LIMIT','Check the proposed team size and destination capacity.'],
+  ['REORG_CONFLICT','Review reorg.get and the current directory before retrying.'],
+  ['REORG_MISSING','Check the exact proposal ID with reorg.list.'],
+]);
+
+const directionManager = agent => agent.isCeo ? 'owner' : agent.managerId;
 
 function rosterContext(actor,directory) {
   const people=directory.agents.filter(person=>person.desiredState!=='fired').map(employee);
@@ -128,7 +139,7 @@ async function checkpoint(unit,execute,id,decision,extra={}) {
   const trusted=unit.kind!=='mail' || unit.mail.trustedOwner===true || unit.mail.external===false;
   const resolved=wait && trusted && (input.directionResolved ?? addressedReply);
   const direction=extra.waitingForDirection ?? wait;
-  const checking=unit.timer==='direction' || unit.directionDue;
+  const checking=wait && (unit.timer==='direction' || unit.directionDue);
   const managerCheckMs=(unit.runtime.settings.dependencySeconds ?? 120)*1000;
   const personalWakeAt=unit.timer==='direction' && decision.nextCheckAt===undefined ? personalTime(unit.agenda) : decision.nextWakeAt;
   const eventDriven=unit.eventDriven || decision.eventDriven;
@@ -171,6 +182,7 @@ async function askManager(unit,execute,id,decision) {
   if (!alreadyAsked) {
     const {conversation}=await execute('conversations.dm',{peerId:managerId});
     const {message}=await execute('messages.post',{conversationId:conversation.id,text:decision.input.question,
+      expectedManagerId:managerId,
       requestId:digest(id,'direction'),responders:managerId==='owner' ? [] : [managerId],
       ...(responding && unit.kind==='message' && {replyTo:unit.message.id})});
     wait={managerId,conversationId:conversation.id,messageId:message.id,askedAt:Date.parse(message.createdAt)};
@@ -367,6 +379,25 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
       monitor=watchTurn({actor,workerId,turn,command,signal,abort:e=>lifetime.abort(e),settings,now,
         workspace:usableWorkspace,trusted,pollClock,onInbox,onCheckpoint,wait:maintenanceWait});
       const ctx=await contextFor(actor,unit,execute,usableWorkspace);
+      async function toolCommand(op,input) {
+        const result=await execute(op,input);
+        if (op==='directory.list') {
+          Object.assign(ctx,rosterContext(actor,result));
+          ctx.allowed=permitted(ctx);
+        }
+        return result;
+      }
+      function managerChanged() {
+        const managerId=directionManager(ctx.agent);
+        const oldWait=unit.agenda.waitingForDirection;
+        if (oldWait && oldWait.managerId!==managerId) {
+          // Leave the stored wait for the broker to hand off on the next
+          // pulse. Never checkpoint an obsolete direction timer over it.
+          delete unit.agenda.waitingForDirection;
+        }
+        return {code:'MANAGER_CHANGED',managerId,
+          error:'Your manager changed during this turn. Check directory.team and reconsider the question for your current manager.'};
+      }
       if (ctx.agenda) {
         ctx.turnId=id;
         ctx.resuming=Boolean(inboxes.resume || entry.steps.length || entry.failures || unit.delivery?.attempts>1 || unit.mail?.attempts>1);
@@ -423,6 +454,10 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
             if (!ctx.allowed.includes(decision.op)) return {error:'This operation is no longer permitted for this employee.'};
             try {
               if (terminal.includes(decision.op)) {
+                // A staged question can survive replacement of the task. Never
+                // silently redirect a draft addressed to the previous manager.
+                if (decision.op==='ask.manager' && decision.managerId!==directionManager(ctx.agent))
+                  return managerChanged();
                 const finish={...decision,terminal:{id,index}};
                 return decision.op==='ask.manager' ? await askManager(unit,execute,requestId,finish)
                   : await checkpoint(unit,execute,requestId,finish);
@@ -437,9 +472,13 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
                   !['ROLE_DENIED','ROLE_CONFLICT'].includes(step.result.code) && isDeepStrictEqual(step.decision.input,decision.input));
                 if (prior) return {code:prior.result.code,error:'Same invalid request. Change the field before retrying. '+roleDiagnostics[prior.result.code]};
               }
-              return await applyTool(unit,ctx,execute,browse,signal,requestId,decision);
+              return await applyTool(unit,ctx,toolCommand,browse,signal,requestId,decision);
             }
             catch (error) {
+              if (trusted && error.code==='MANAGER_CHANGED' && error.status===409 && terminal.includes(decision.op)) {
+                await toolCommand('directory.list',{});
+                return managerChanged();
+              }
               // A terminal conflict may be a lease race. Let the resident reclaim
               // the original source before changing anything else.
               if (![400,403,404,409,415,422].includes(error.status) || error.code==='MANAGER_DENIED' ||
@@ -455,6 +494,8 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
                 return {code:error.code,error:roleDiagnostics[error.code]};
               if (decision.op==='employee.hire' && hiringErrors.has(error.code))
                 return {code:error.code,error:hiringErrors.get(error.code)};
+              if (decision.op.startsWith('reorg.') && reorgErrors.has(error.code))
+                return {code:error.code,error:reorgErrors.get(error.code)};
               if (decision.op==='employee.fire' && error.status===409)
                 return {error:'Dismissal conflicted with the current team. Review the refreshed directory before deciding again.'};
               return {error:error.code==='BROWSER_DOCUMENT_UNREADABLE' ? 'The URL did not return a readable document. Choose another source.' : 'The service declined this action ('+error.status+').'};
@@ -465,12 +506,10 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
           entry=(await execute('journal.confirm',{id,index,result,recentSteps})).entry;
           monitor.progress();
           staged=stepAt(entry,index);
-          // A single turn can include several hires. Refresh after recording
-          // the receipt so a failed read cannot lose a successful hire.
-          if (ctx.directory && index+1<limit && ['employee.hire','employee.fire'].includes(decision.op)) {
-            Object.assign(ctx,rosterContext(actor,await execute('directory.list',{})));
-            ctx.allowed=permitted(ctx);
-          }
+          // Record the receipt first. A failed refresh must never lose a
+          // successful hire, dismissal or reporting-line change.
+          if (ctx.directory && index+1<limit && ['employee.hire','employee.fire','reorg.apply'].includes(decision.op))
+            await toolCommand('directory.list',{});
         }
         return {result:staged.result};
       }
@@ -481,7 +520,7 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
         const schedule=unit.eventDriven ? nativeReminders(unit,choice,chosenAt) : reminders(unit,choice,chosenAt);
         return {...choice,...schedule,...(unit.eventDriven && {eventDriven:true}),
           continueAt:chosenAt+settings.pulseSeconds*1000,
-          ...(choice.op==='ask.manager' && {managerId:ctx.agent.isCeo ? 'owner' : ctx.agent.managerId})};
+          ...(choice.op==='ask.manager' && {managerId:directionManager(ctx.agent)})};
       }
       const native=usableWorkspace && employeeSession;
       async function nativeTurn() {

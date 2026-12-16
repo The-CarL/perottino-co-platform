@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
 import { requestId as checkRequestId } from './request-id.mjs';
 import { inferenceActivities } from './inference-settings.mjs';
+import { directionGuard } from './reorg-direction.mjs';
 
 function problem(status, message) { return Object.assign(new Error(message), {status}); }
 function text(value, limit, field, empty = false) {
@@ -226,7 +227,9 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     const parked={source,turnId,revision:activeRevision ?? row.revision,retryAt,...(receipt && {receipt})};
     // A manager can answer while the original inbox is down. Preserve the
     // actual message, even if the worker never got the post response.
-    if (receipt?.managerId && (last.agendaRevision ?? parked.revision)===row.revision &&
+    // A reclaimed post already became a wait when first parked. Re-parking
+    // must not restore its former manager after a direction handoff.
+    if (receipt?.managerId && receipt!==activePost && (last.agendaRevision ?? parked.revision)===row.revision &&
         next.waitingForDirection?.messageId!==receipt.messageId) {
       const eventDriven=last.decision.eventDriven===true;
       if (eventDriven) next.eventDriven=true;
@@ -350,8 +353,13 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     if (input.terminal && !terminalReceiptWrites) throw problem(400,'Terminal receipts require the company journal.');
     const terminal = input.terminal ? await terminalReceiptWrites(records,actor,requestId,input.terminal,
       {revision,nextWakeAt:agenda.nextWakeAt,finished:true}) : [];
+    // Only an explicit direction request needs a route check. An unrelated
+    // checkpoint carries the current wait forward for the next pulse to route.
+    const guard = () => directionGuard(records,employee,actor,snapshot.waitingForDirection.managerId);
+    const route = snapshot.waitingForDirection && await guard();
     const changes = reference => [
       ...terminal,
+      ...(route ? [route] : []),
       write(actor,row,{...agenda,pollOrder,progress,...(row?.parkedTurns && {parkedTurns:row.parkedTurns})}),
       {pk:'agenda-history#'+actor,sk:entryKey(revision),expect:null,value:{revision,at,...entry,...(reference && {source:reference})}},
       {pk:requests,sk:requestId,expect:null,value:{signature,agenda}},
@@ -364,11 +372,13 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
       catch (error) {
         const raced = await replay();
         if (raced) return raced;
+        if (route && error.status===409) await guard();
         throw error;
       }
     } else if (await records.transact(changes())) return {agenda};
     const committed = await replay();
     if (committed) return committed;
+    if (route) await guard();
     throw problem(409,'Agenda or delivery changed. Read the latest agenda before retrying.');
   }
   async function summaries(actor,input) {

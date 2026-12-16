@@ -6,6 +6,10 @@ import {settingRanges} from './company-settings.mjs';
 // describe business inputs only; no decision can call a generic broker command.
 export const capabilityFields = {
   'directory.team':{employeeId:'?string',after:'?string'},
+  'reorg.list':{after:'?string'}, 'reorg.get':{proposalId:'string',offset:'?integer'},
+  'reorg.propose':{employeeIds:'array',newManagerId:'string',reason:'string',replacesId:'?string'},
+  'reorg.decide':{proposalId:'string',decision:'reorgDecision',note:'?string'},
+  'reorg.apply':{proposalId:'string'},
   'agenda.summaries':{employeeIds:'array'},
   'agenda.history':{after:'?string'}, 'agenda.entry':{revision:'integer'}, 'journal.inspect':{turnId:'string',offset:'?integer'},
   'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
@@ -43,9 +47,10 @@ export const capabilityFields = {
   'project.handoff':{projectId:'string',branch:'?string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
 };
 const read = ['capabilities.list','communications.list','communications.read','directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','settings.summary','settings.preferences','knowledge.list','knowledge.read','search',
-  'governance.get','promotion.list','project.list','project.get','project.history','project.review.status'];
+  'governance.get','promotion.list','reorg.list','reorg.get','project.list','project.get','project.history','project.review.status'];
 const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.resolve','browser.stop','browser.download','browser.screenshot'];
-const write = ['settings.prefer','payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose','mail.list','mail.get','mail.send','mail.reply', ...browser];
+const write = ['settings.prefer','payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose',
+  'reorg.propose','reorg.decide','reorg.apply','mail.list','mail.get','mail.send','mail.reply', ...browser];
 
 // The mail broker identifies the enrolled owner and verified company senders.
 // Unverified external mail can receive a reply but cannot confer employee tool access.
@@ -163,6 +168,25 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   if (op === 'agenda.entry') {
     const {entry}=await execute(op,input);
     return small({entry:{revision:entry.revision,at:entry.at,evidence:entry.evidence,decision:entry.decision,reason:entry.reason}},20_000);
+  }
+  if (op === 'reorg.list') {
+    const {proposals,next}=await execute(op,{...input,limit:8});
+    return {proposals:proposals.map(({id,status,proposerId,approverId,createdAt,newManagerId,moves,affectedEmployeeIds})=>({
+      id,status,proposerId,approverId,createdAt,newManagerId,moveCount:moves.length,affectedCount:affectedEmployeeIds.length,
+    })),...(next && {next})};
+  }
+  if (op.startsWith('reorg.')) {
+    // Keep every approved move and the reason intact. Only the potentially
+    // company-wide list of affected employees can span journal receipts.
+    const {proposal}=op==='reorg.get' ? await execute(op,{proposalId:input.proposalId}) : await call(op,input);
+    const {affectedEmployeeIds:ids,...details}=proposal;
+    const offset=input.offset ?? 0;
+    if (offset>ids.length) return {error:'Use the affected employee offset supplied in next.'};
+    let end=ids.length;
+    const page=()=>({proposal:{...details,affectedEmployeeIds:ids.slice(offset,end)},affectedCount:ids.length,
+      ...(end<ids.length && {next:{proposalId:proposal.id,offset:end}})});
+    while (end>offset && Buffer.byteLength(JSON.stringify(page()))>23_000) end=offset+Math.floor((end-offset)/2);
+    return page();
   }
   if (op === 'promotion.list') {
     const {offset,...selector}=input;
@@ -308,8 +332,9 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   }
   if (op === 'communications.list') {
     const page=await execute(op,{...input,limit:6});
-    const messages=page.messages.filter(row=>!unit?.eventDriven || row.direction!=='inbound').map(({channel,id,conversationId,threadId,at,senderId,members,title,subject,from,to,text})=>({
+    const messages=page.messages.filter(row=>!unit?.eventDriven || row.direction!=='inbound').map(({channel,id,conversationId,threadId,at,senderId,members,title,subject,from,to,text,reorgId})=>({
       channel,threadId:conversationId ?? threadId,messageId:id,at,senderId,members:members.slice(0,8),memberCount:members.length,
+      ...(reorgId && {reorgId}),
       ...(title && {title}),...(subject && {subject}),...(from && {from,to}),excerpt:Array.from(text).slice(0,180).join(''),
     }));
     return {messages:messages.map(row=>small(row,2400)),...(page.next && {next:page.next})};

@@ -43,6 +43,7 @@ function fieldSchema(kind) {
   if (type==='verification') return {type:'string'};
   if(type==='inputKind') return {type:'string',enum:['click','type','key']};
   if (type === 'codeReview') return { type: 'string', enum: ['approve', 'changes'] };
+  if (type === 'reorgDecision') return { type: 'string', enum: ['approve','decline','return'] };
   return { type: kind.startsWith('?') ? [type, 'null'] : type,
     ...(type === 'array' && { items: { type: 'string' } }) };
 }
@@ -91,11 +92,17 @@ export function checkCompanyDecision({ op, input } = {}, {eventDriven=false}={})
       : type === 'verification' ? typeof val==='string' && val.isWellFormed() && val.trim() && val.length<=1000
       : type === 'inputKind' ? ['click','type','key'].includes(val)
       : type === 'codeReview' ? ['approve', 'changes'].includes(val)
+      : type === 'reorgDecision' ? ['approve','decline','return'].includes(val)
       : type === 'integer' ? Number.isSafeInteger(val) && val >= 0 : typeof val === type;
     if (!valid) throw new Error('Invalid company decision field.');
   }
   if (['agenda.save','ask.manager'].includes(op) && input.nextWakeAt>8640000000000000) throw new Error('Invalid reminder time.');
   if (op==='agenda.save') agendaProgress({...input,eventDriven});
+  if (op==='reorg.propose' && (!input.employeeIds.length || input.employeeIds.length>12 ||
+      new Set(input.employeeIds).size!==input.employeeIds.length || input.reason.length>1500))
+    throw new Error('Supply 1–12 distinct employees and a reason of at most 1500 characters.');
+  if (op==='reorg.decide' && (input.note?.length>1000 || (input.decision!=='approve' && !input.note)))
+    throw new Error('Supply a note of at most 1000 characters for a decline or return.');
   if (input.informational && (input.responders?.length || input.requestReply)) throw new Error('Informational messages have no responders.');
   if (['mail.send','mail.reply'].includes(op) && !input.text?.trim() && !input.attachments?.length) throw new Error('Supply email text or an attachment.');
   if (Array.isArray(input.attachments)) input={...input,attachments:input.attachments.map(ref =>
@@ -146,10 +153,19 @@ const employeeInstructions = [
   'You or your manager can use promotion.propose with your employeeId, evidenceAgendaRevisions, firstHireCase, projectId, roles and maxDirectReports. DM the returned proposal.id to the directory employee with isCeo true and keep your manager informed. Continue useful work while awaiting a decision. Check hiringCapacity.proposalId for your approved grant and hire within its project and roles.',
 ].join(' ');
 
+export const reorgInstructions = [
+  'Use the current managerId and directory.team for reporting lines. Earlier conversations may be outdated.',
+  'Managers can use reorg.propose to move 1–12 separate employees and their teams within their organization to one newManagerId. Supply employeeIds and a reason. Your immediate manager decides, or the owner for the chief executive.',
+  'Use reorg.list to find proposals. Before deciding or applying, call reorg.get with the message’s exact reorgId as proposalId. Verify status, people and authority. Pass next back to reorg.get for remaining employees.',
+  'Only the named approver can use reorg.decide with that proposalId and decision approve, decline or return. Include a note for decline or return. Only the original proposer can use reorg.apply after approval. To revise a returned proposal, submit a new one with replacesId. A chat reply never grants approval.',
+  'Reorg commands route requests, decisions and the team announcement automatically. Avoid duplicate messages or polling. Close with pass if no other work or reply is needed.',
+].join(' ');
+
 function directionInstructions(context) {
   if (isExternalMail(context)) return '';
   return [
     isChiefExecutive(context.agent) ? executiveInstructions : employeeInstructions,
+    reorgInstructions,
     'Work continuously in real elapsed time. The now field is epoch milliseconds. Do useful work during this session before taking a break. Never schedule simulated human workdays, estimates or meetings as delays. Honor explicit dates, service retry windows and real constraints. Distinguish an AI test, browser emulation and a real customer or device. Never invent people, feedback, signups or activity.',
     'Watch remainingMs and remainingDecisions. Leave enough time to save verified results and what to do next. When stepOffset is positive, only the most recent company actions appear in steps. Use journal.inspect for earlier receipts. If inbox shows urgent messages, finish or safely checkpoint your current action so the next delivery can run promptly.',
     'On acceptance of a brief use agenda.save. Keep its source reference in focus or memory and the requested outcomes in acceptanceCriteria, up to 16 short checks. Preserve unfinished requirements across assignments and previews. Null keeps the list. Clear it with [] only when resolved and cite evidence. Keep goals and tasks current. If a conversation changes priorities, reconcile it with the original brief.',

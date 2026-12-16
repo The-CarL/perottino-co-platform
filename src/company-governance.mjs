@@ -58,6 +58,15 @@ function grantFor(id,row,policy,chiefId) {
 // grantFor applies the company limit to the chief's bootstrap grant. A
 // delegated grant can be narrower, even after an owner updates the policy.
 const reportLimit = (policy,grant) => Math.min(policy.maxDirectReports,grant.maxDirectReports);
+// Share the governance write fence with concurrent hires, removals and grant
+// changes. Receiving reports never creates or expands a hiring grant.
+export async function reorgPolicy(records,chiefId,destination) {
+  const row = await records.get(...policyKey);
+  const policy = policyFor(row);
+  const grant = grantFor(destination,await records.get(...grantKey(destination)),policy,chiefId);
+  return {limit:grant?.active ? reportLimit(policy,grant) : policy.maxDirectReports,
+    change:write(policyKey,row,policy)};
+}
 function authorityScope(input,policy) {
   const roles = input.roles;
   requireThat(Array.isArray(roles) && roles.length > 0 && roles.length <= 12,400,'Specify allowed hiring roles.');

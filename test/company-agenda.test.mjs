@@ -8,7 +8,7 @@ import { makeSqliteRecords } from '../src/foundation-records.mjs';
 function fixture(t) {
   const database = makeSqliteRecords({filename:':memory:'});
   t.after(() => database.close());
-  const staff = new Map(['ceo','engineer'].map((id,index) => [id,{id,name:id,handle:id,role:index?'Engineer':'CEO',desiredState:'active'}]));
+  const staff = new Map(['ceo','engineer'].map((id,index) => [id,{id,name:id,handle:id,managerId:index?'ceo':null,role:index?'Engineer':'CEO',desiredState:'active'}]));
   const reads = [];
   const records = {...database,
     get(pk,sk) { reads.push(pk); return database.get(pk,sk); },

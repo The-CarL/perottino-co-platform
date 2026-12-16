@@ -3,7 +3,7 @@ import { QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { dynamoRecordWrites } from './foundation-records.mjs';
 import { generatedIdentity } from './employee-identity.mjs';
 import { employmentWrites, governanceChanged } from './company-governance.mjs';
-import { isValidEmployeeLimit, maxCompanyEmployees, retirementTeam } from './headcount.mjs';
+import { isValidEmployeeLimit, maxCompanyEmployees, reorgPeople, reorgProfiles, retirementTeam } from './headcount.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const pkFor = id => 'AGENT#' + id;
@@ -73,6 +73,45 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
     'attribute_exists(pk) AND (attribute_not_exists(desiredState) OR desiredState<>:f)', { ':f': 'fired' });
   const ceoId = async () => (await get({pk:'FACTORY#CONTROL',sk:'CHIEF_EXECUTIVE'}))?.employeeId ?? 'ceo';
   async function employee(id) { return employeeView(await get(profile(id))); }
+  async function reorgSnapshot() {
+    return optimistic(async () => {
+      const before = await get(roster);
+      if (before?.pendingFire) throw problem(409,'Team retirement in progress. Retry after it finishes.');
+      const rows = await query('DIRECTORY','AGENT#');
+      const after = await get(roster);
+      if (after?.pendingFire || before?.rosterVersion !== after?.rosterVersion || before?.headcount !== after?.headcount) return;
+      return {people:reorgPeople(rows),version:after?.rosterVersion ?? 0};
+    });
+  }
+  async function commitReorg({version,guards,moves,changes,binding,companyGate,companyVersion}) {
+    const profiles = reorgProfiles(guards,moves);
+    if (!profiles || !Number.isSafeInteger(version) || version < 0) return false;
+    const actions = binding || companyGate ? gateChecks(companyGate,companyVersion) : [];
+    const current = 'attribute_exists(headcount) AND attribute_not_exists(pendingFire) AND ' +
+      (version === 0 ? '(attribute_not_exists(rosterVersion) OR rosterVersion=:v)' : 'rosterVersion=:v');
+    actions.push(moves.length ? update(roster,{UpdateExpression:'ADD rosterVersion :one',
+      ConditionExpression:current,ExpressionAttributeValues:{':v':version,':one':1}})
+      : check(roster,current,{':v':version}));
+    // Merge the task fence into the directory condition when the caller
+    // is also one of the employees participating in the proposal.
+    const caller = binding && bindingCheck(binding);
+    if (caller && !profiles.has(binding.agentId)) actions.push(caller);
+    for (const {id,managerId,desiredState,toManagerId} of profiles.values()) {
+      let condition = 'desiredState=:state AND ' + (managerId === null
+        ? '(attribute_not_exists(managerId) OR managerId=:manager)' : 'managerId=:manager');
+      const values = {':state':desiredState,':manager':managerId};
+      if (id === binding?.agentId) {
+        condition += ' AND ' + caller.ConditionCheck.ConditionExpression;
+        Object.assign(values,caller.ConditionCheck.ExpressionAttributeValues);
+      }
+      actions.push(toManagerId ? update(profile(id),{UpdateExpression:'SET managerId=:next',
+        ConditionExpression:condition,ExpressionAttributeValues:{...values,':next':toManagerId}})
+        : check(profile(id),condition,values));
+    }
+    actions.push(...dynamoRecordWrites(tableName,changes));
+    if (actions.length > 100) throw problem(400,'This reorganization is too large for one transaction.');
+    return write(actions);
+  }
   function receiptFor(op, caller, requestId) {
     text(requestId, 160, 'request id');
     return { pk: roster.pk, sk: 'ACTION#' + digest(JSON.stringify([op, caller, requestId])) };
@@ -219,10 +258,13 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
         bindingCheck(binding, governancePermit ? '' : ' AND canHire=:yes')];
       if (desiredState === 'fired') {
         // Read the membership version before walking the strongly consistent
-        // directory. A concurrent hire or fire invalidates the whole snapshot.
+        // directory. A concurrent hire, fire or transfer invalidates the whole
+        // snapshot. Recheck authority here in case a transfer preceded this read.
         const count = await get(roster);
         if (count?.pendingFire) { await finishRetirement(); return; }
-        const affected = retirementTeam(await query('DIRECTORY','AGENT#'),agentId,expectedEmployeeIds);
+        const directory = await query('DIRECTORY','AGENT#');
+        if (callerId !== 'owner' && directory.find(row=>row.id === agentId)?.managerId !== callerId) throw forbidden();
+        const affected = retirementTeam(directory,agentId,expectedEmployeeIds);
         if (affected.includes(chiefId)) throw problem(409, 'Use workforce retirement to replace the chief executive.');
         if (callerId !== 'owner' || governancePermit) actions.push(...dynamoRecordWrites(tableName,
           employmentWrites(governancePermit,callerId,'employee.fire',agentId,{affected},chiefId)));
@@ -248,7 +290,8 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
         const changed = target.desiredState !== desiredState;
         actions.push(insert({ ...receipt, signature, employeeId: agentId }),
           update(profile(agentId), { UpdateExpression: 'SET desiredState=:d, generation=:n, updatedAt=:at' + (changed ? ' REMOVE runtimeStatus' : ''),
-            ConditionExpression: 'generation=:g AND desiredState=:s', ExpressionAttributeValues: { ':d': desiredState, ':n': target.generation+Number(changed),
+            ConditionExpression: 'generation=:g AND desiredState=:s' + (callerId === 'owner' ? '' : ' AND managerId=:manager'),
+            ExpressionAttributeValues: { ':d': desiredState, ':n': target.generation+Number(changed), ...(callerId !== 'owner' && {':manager':callerId}),
               ':g': target.generation, ':s': target.desiredState, ':at': iso(now()) } }));
         if (await write(actions)) return employee(agentId);
       }
@@ -352,6 +395,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
 
   return { accepting, bindingCheck, gateChecks, lockWork, unlockWork, goalItems, claimGoal, checkpointGoal,
     employee, ceoId, ensureCEO, hireEmployee, setEmployeeState, finishRetirement, bindEmployeeTask, recordPlacementStatus, clearEmployeeTask, assignGoal,
+    reorgSnapshot, commitReorg,
     async getGoal(id,gid) { return goalView(await get(goalKey(id,gid))); },
     async listGoals(id) {
       const markers = (await query(pkFor(id), 'RECENT_GOAL#', { recent:20 })).reverse();

@@ -58,7 +58,9 @@ async function confirmFiring(employeeId) {
   }
 }
 
-function directoryPage() {
+function directoryPage(token) {
+  const reorg = routeOption('reorg');
+  if (reorg) return reorgPage(reorg, token);
   const displayName = (employee) => employee.name || employee.handle || employee.id;
   const byName = (a, b) => displayName(a).localeCompare(displayName(b)) || a.id.localeCompare(b.id);
   const employees = [...roster].sort(byName);
@@ -137,7 +139,7 @@ function directoryPage() {
   }
 
   search.addEventListener('input', draw);
-  actions.append(btn('Hire employee', () =>
+  actions.append(btn('Reorg', () => { location.hash = reorgRoute('list'); }), btn('Hire employee', () =>
     form('Hire employee', [field('Role', input('role', 160))], 'Hire employee', async (data) => {
       await change('employee.hire', {role: data.get('role')});
       await render();

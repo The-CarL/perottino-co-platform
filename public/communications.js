@@ -43,7 +43,8 @@ function communicationCard(message, people) {
     ['cancelled','deferred'].includes(message.processingStatus)
       ? el('span',{class:'feed-delivery'},'Processing ' + message.processingStatus) : null,
     email ? el('h3', {class:'feed-subject'}, message.subject || '(No subject)') : null,
-    el('p', {class:'feed-body'}, protectedMessageText(message.text)), mailAttachmentList(message.attachments), delivery);
+    el('p', {class:'feed-body'}, protectedMessageText(message.text)), reorgLink(message),
+    mailAttachmentList(message.attachments), delivery);
 }
 
 async function communicationsPage(token) {

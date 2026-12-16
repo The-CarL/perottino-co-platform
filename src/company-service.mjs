@@ -18,6 +18,8 @@ import { createCompanyFiles } from './company-files.mjs';
 import { createSettings } from './company-settings.mjs';
 import { createKnowledge } from './company-knowledge.mjs';
 import { createGovernance } from './company-governance.mjs';
+import { executeReorg } from './company-reorg.mjs';
+import { handoffDirection } from './reorg-direction.mjs';
 import { createCompanyMail } from './company-mail.mjs';
 import { createMailAttachments } from './mail-attachments.mjs';
 import { createPayments } from './company-payments.mjs';
@@ -46,7 +48,7 @@ function profile(row) {
     runtimeStatus: row.runtimeStatus ?? (desiredState === 'active' ? activeStatus : desiredState) };
 }
 
-export function createCompanyService({ records, store, employeeLimit = store.employeeLimit, control, heartbeat, loadStopPending, adapters = {}, getRun = () => currentCompanyRun(store) }) {
+export function createCompanyService({ records, store, employeeLimit = store.employeeLimit, control, heartbeat, loadStopPending, adapters = {}, reorgContext = {}, getRun = () => currentCompanyRun(store) }) {
   const employee = id => store.employee(id);
   const listEmployees = () => store.listEmployees ? store.listEmployees() : store.directory();
   const ceoId = () => store.ceoId ? store.ceoId() : 'ceo';
@@ -179,6 +181,7 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
         throw error;
       }
     }
+    if (op.startsWith('reorg.')) return executeReorg({actor,op,input,records,store,getRun,reorgContext});
     if (op.startsWith('cost.')) return costs.execute(actor,op,input);
     if (op === 'directory' || op === 'directory.list') {
       const roster=await directory(actor === 'owner',caller?.id);
@@ -300,6 +303,12 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       if (typeof workerId !== 'string' || !workerId.trim() || workerId.length > 512 ||
           !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 300000) throw problem(400,'Invalid worker pulse.');
       let [{agenda:snapshot,row},runtimeSettings] = await Promise.all([agenda.state(actor),settings.effective(actor,{})]);
+      if (snapshot.waitingForDirection && !(row?.activeLease?.expiresAt>Date.now()) &&
+          snapshot.waitingForDirection.managerId !== (isChiefExecutive(caller) ? 'owner' : caller.managerId)) {
+        await pollChannel(records,actor,'inbox',async () =>
+          handoffDirection({records,employee,actor,agenda:snapshot,conversations,runId:(await getRun())?.id}));
+        ({agenda:snapshot,row}=await agenda.state(actor));
+      }
       const {activeTurn,pollOrder}=row ?? {};
       const channels=inboxChannels(input);
       const options = {workerId,leaseMs,channels};

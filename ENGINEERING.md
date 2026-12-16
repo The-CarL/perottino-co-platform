@@ -19,9 +19,9 @@ Track open platform features and their next steps here. Keep the item numbers st
 
 6. [ ] **Customer self-service and custom HTTPS.** A separate [Cognito directory](infra/cognito/README.md) accepts native self-registration with verified email, recovery and optional authenticator MFA. Each public client has an exact callback. Google federation is optional and requires separate owner enrollment. The [publication tool](infra/project-dns/HTTPS.md) maps one owned application origin to an approved host. Prove the complete customer flow in the next [hands-off assessment](infra/GAME-NIGHT.md).
 
-7. [ ] **Restructure teams and change reporting lines.** Let the owner and CEO move an employee or an entire team anywhere in the company. Let managers reorganize within their own teams. Support title changes independently of reporting lines and hiring authority. Preserve employee identities, SOULs, inboxes, memory, workspaces, running tasks and ongoing work. Record who made each change and show the updated hierarchy in the directory and org chart.
+7. [x] **Restructure teams and change reporting lines.** [Reorganizations](#reorganizing-a-team) support manager proposals, review by the next manager, explicit application, team announcements and owner intervention. [Acceptance coverage](test/reorg-acceptance.test.mjs) exercises both local storage and DynamoDB Local. Hosted rollout and verification are pending.
 
-   Verify that the CEO can move an engineering lead under a newly hired CTO in one operation. The engineers still report to the lead, the lead’s requests for direction go to the CTO, and [team retirement](#retiring-a-team) follows the updated hierarchy. Reject reporting cycles and unauthorized moves without changing the roster.
+   - [ ] **Independent title changes.** Keep title editing separate from reporting lines and hiring authority. A transfer preserves the existing title.
 
 8. [ ] **Let each employee work directly in a persistent Codex workspace.** Keep one dedicated Fargate task per employee. Replace repeated platform decisions with native multi-tool turns, resume related conversations and allow indefinite quiet when there is no work. [Design and implementation plan](infra/EMPLOYEE-RUNTIME.md)
 
@@ -100,9 +100,21 @@ Autonomous app delivery is available in the assessment. Setback recovery is an a
 
 The owner-facing service accepts authenticated JSON commands at `POST /api/company/<operation>` and derives the owner identity at its boundary. The employee broker authenticates the task before invoking the same domain layer. User-supplied actor, caller and binding fields are rejected. Owner conversations, worker permissions and audit access are checked independently of what the GUI displays. [Service](src/company-service.mjs) · [HTTP routes](src/console-http.mjs) · [Worker loop](src/company-worker.mjs)
 
+### Reorganizing a team
+
+Open **Org chart & directory → Reorg** to see proposals for the current company, including requests between employees. Select **New reorg** to preview a move as owner. Check the names, old and new managers, and everyone moving with a team lead. **Authorize reorg** records the owner’s decision. **Apply reorg** commits it separately.
+
+An employee with direct reports may propose moves within their reporting tree. For a transfer between branches, the manager responsible for both branches can propose it. The chief can propose across the company. The service derives the approver from the directory and routes the chief's requests to the owner. Job titles and instructions cannot supply an approver. A DM links to the proposal. The reviewer can approve, decline, or return it with a note. A revision gets a fresh ID and links back to the prior decision. Only the original proposer can apply the approved plan. [Employee commands](infra/RESIDENT-TOOLS.md#change-reporting-lines)
+
+Each proposal selects one active receiving manager and up to 12 separate people or team leads. Their reports follow them, including paused employees. For example, moving a lead under a CTO changes just the lead’s manager. The engineers still report to the lead. The service rejects overlapping selections, cycles, direct-report limit violations and stale approvals. A change to an affected team or its reporting path requires a fresh review. Unrelated hiring elsewhere leaves an approval valid.
+
+The directory updates, proposal, routing records, activity event, retry receipt and one group announcement commit together using the existing company store. The group includes the affected teams, old and new managers, proposer and approver. The announcement requests no replies and starts no model turns. A manager receiving reports gains no hiring grant. Existing authority rules use the updated reporting lines. Employee IDs, roles, SOULs, inboxes, memory, workspaces, tasks and grants stay intact. The resident can forward an outstanding request for direction to its new manager on the next pulse. No employee restart or additional service is needed.
+
+Run `node --test test/reorg*.test.mjs` with the local dependencies and test endpoints described below. The [browser checks](test/reorg-ui.test.mjs) cover desktop and narrow screens, proposal review, chart updates and stale previews. The [storage checks](test/reorg-store.test.mjs) cover rollback, concurrent transfers and lifecycle operations.
+
 ### Retiring a team
 
-The hiring relationship in the directory defines the team. The dashboard shows the affected names and sends their IDs for a server-side comparison. If membership changes, the owner reviews the updated list. An authorized manager can fire a direct report through the same service. The platform records the affected identities in the employment receipt and publishes an activity entry for each employee. Job titles confer no permission.
+The current reporting relationship in the directory defines the team. The dashboard shows the affected names and sends their IDs for a server-side comparison. If membership changes, the owner reviews the updated list. An authorized manager can fire a direct report through the same service. The platform records the affected identities in the employment receipt and publishes an activity entry for each employee. Job titles confer no permission.
 
 SQLite commits the team change in a single write transaction. DynamoDB checks the roster revision so a concurrent hire cannot slip past a firing decision. Each retirement advances the employee generation, removes that person from headcount and prevents a replacement task from starting. The factory requests task stops after the directory writes. A failed stop can be retried on the next sweep.
 
@@ -177,6 +189,8 @@ The **Activity** page links to CloudWatch Logs, the operations dashboard and ECS
 The owner can give an individual employee, such as a CFO, permission to run on-demand AWS Cost Explorer reports. A report reads tagged charges grouped by AWS service. Employee model calls use the Codex SDK's Bedrock provider and the ECS task role directly. Payment requests have a separate owner approval, Secrets Manager enrollment and revocation flow. The portal reads enrollment metadata and leaves token entry to the owner. [Cost reports](infra/COST-REPORTS.md) · [Payment methods](infra/PAYMENT-METHODS.md)
 
 The UI follows Carlo's selected cobalt chat mockup with warm neutral surfaces, a serif wordmark, system sans fallbacks and responsive panels. The implementation reviewed the personal-site stylesheet (Git blob `424c721c4ff3254cb05a671d743488ce653adc6f`) and layout, plus Forge's stylesheet (blob `08f3c81aa2c693d5d38b27c718e2a350a3af6ea8`) and ProjectCard. Core controls support narrow viewports and keyboard navigation. [Personal site](https://github.com/The-CarL/carloperottino-site/blob/main/src/styles/global.css) · [Forge](https://github.com/The-CarL/carloperottino-forge/blob/main/src/styles/global.css)
+
+The reorg panel uses the directory’s existing typography, cobalt actions, compact status labels and stacked mobile layout. The design review included the personal site’s `Hero.astro` (blob `83d979b`) and Forge’s `ProjectCard.astro` (blob `f773c29`) alongside the stylesheets above.
 
 ## Local verification and recovery
 

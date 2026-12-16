@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { commitClaim } from './inbox-health.mjs';
 import { eventRows } from './company-events.mjs';
 import { inCompanyRun } from './company-run.mjs';
+import { directionGuard } from './reorg-direction.mjs';
 import { traceCarrier } from './telemetry.mjs';
 
 const owner = 'owner';
@@ -75,8 +76,49 @@ function messageWrites(conv, msg) {
   return [insert(pk, sequence(seq), msg), insert(pk, messageIndex(id), { seq }),
     ...Array.from(recipients, ([pk, pendingFor]) => insert(pk, queued(msg), {
       conversationId: conv.id, messageId: id, pendingFor, channel:conv.type, senderId:actor, at:msg.createdAt,
+      ...(msg.reorgId && {reorgId:msg.reorgId}),
       ...(conv.runId && {runId:conv.runId}), ...(traceparent && {traceparent}),
-    })), ...eventRows('message.posted', {actor, conversationId:conv.id, messageId:id}, 'post-' + id)];
+    })), ...eventRows('message.posted', {actor, conversationId:conv.id, messageId:id, proposalId:msg.reorgId}, 'post-' + id)];
+}
+
+async function buildMessage(records, conv, fields, timestamp) {
+  const seq = conv.lastSeq + 1;
+  const at = Math.max(timestamp, conv.lastAt ?? 0);
+  const msg = { ...fields, conversationId:conv.id, seq, createdAt:new Date(at).toISOString() };
+  const changes = [update(conv, { ...strip(conv), lastSeq:seq, lastAt:at }), ...messageWrites(conv,msg)];
+  // Owner inbox refresh can order by new activity, independently of DM ID.
+  if (conv.members.includes(owner)) {
+    const index = await records.get(bucket(owner),indexKey(conv.id));
+    if (index) changes.push(update(index,{...strip(index),lastMessageAt:msg.createdAt,lastSenderId:msg.senderId,lastSeq:seq}));
+  }
+  return { msg, changes };
+}
+
+// The reorg service binds the sender and checks the roster in the same commit.
+// On contention it rebuilds these writes against the current DM sequence.
+export async function reorgMessageWrites(records, {
+  actor, recipients, requestId, runId, proposalId, text, informational = false, groupTitle, at,
+}) {
+  const group = groupTitle !== undefined;
+  const peers = participants(recipients, 'reorg recipients');
+  if (peers.includes(participant(actor)) || peers.length > 100 || !peers.length || (!group && peers.length !== 1))
+    throw error(400, 'Invalid reorg recipients.');
+  const members = [actor,...peers].sort();
+  const conversationId = group ? 'c-' + hash('reorg',runId,proposalId).slice(0,40) : dmId(members);
+  const messageId = 'm-' + hash('reorg',proposalId,conversationId,actor,requestId).slice(0,40);
+  const quiet = group || informational;
+  const fields = {id:messageId, senderId:actor, text:string(text,16_000,'message'), reorgId:proposalId,
+    responders:quiet || peers[0]===owner ? [] : peers, ...(quiet && {informational:true})};
+  const prior = !group && await records.get(catalog,indexKey(conversationId));
+  if (prior) {
+    if (prior.runId != null && prior.runId !== runId) throw error(409,'DM belongs to another company run.');
+    const {changes,msg} = await buildMessage(records,prior,fields,Date.parse(at));
+    return {changes,conversationId,messageId,createdAt:msg.createdAt};
+  }
+  const conv = {id:conversationId, type:group ? 'group' : 'dm', members,
+    title:group ? string(groupTitle,160,'group title') : '', createdBy:actor, createdAt:at, runId};
+  const msg = {...fields, conversationId, seq:1, createdAt:at};
+  return {changes:[...conversationWrites(conv,msg), ...messageWrites(conv,msg)], conversationId, messageId, createdAt:msg.createdAt};
 }
 
 // Only the hiring transaction knows the new ID. Insert the delivery before
@@ -285,27 +327,20 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     })));
     return { conversationId:id, receipts, ...(page.previousBeforeSeq && { previousBeforeSeq:page.previousBeforeSeq }) };
   }
-  async function buildMessage(conv, actor, id, text, responders, replyTo, informational) {
-    const seq = conv.lastSeq + 1;
-    const at = Math.max(now(), conv.lastAt ?? 0);
-    const msg = { id, conversationId: conv.id, senderId: actor, seq, text, responders,
-      createdAt: new Date(at).toISOString(), ...(replyTo && { replyTo }), ...(informational && {informational:true}) };
-    const changes = [update(conv, { ...strip(conv), lastSeq: seq, lastAt: at }),
-      ...messageWrites(conv,msg)];
-    // Owner inbox refresh can order by new activity, independently of DM ID.
-    if (conv.members.includes(owner)) {
-      const index = await records.get(bucket(owner),indexKey(conv.id));
-      if (index) changes.push(update(index,{...strip(index),lastMessageAt:msg.createdAt,lastSenderId:actor,lastSeq:seq}));
-    }
-    return { msg, changes };
-  }
   async function post(actor, input) {
     const text = string(input.text, 16_000, 'message'), requestId = string(input.requestId, 160, 'request ID');
     if ('senderId' in input || 'author' in input) throw error(400, 'Message sender is assigned by the service.');
+    if ('reorgId' in input) throw error(400, 'Reorg references are assigned by the service.');
     const {informational = false} = input;
     if (typeof informational !== 'boolean') throw error(400, 'Invalid informational flag.');
     return retry(async () => {
       const conv = await conversation(actor, input.conversationId);
+      let managerGuard;
+      if (input.expectedManagerId !== undefined) {
+        if (conv.type !== 'dm' || conv.members.find(id => id !== actor) !== participant(input.expectedManagerId))
+          throw error(400, 'A direction request must be a DM to the expected manager.');
+        managerGuard = await directionGuard(records,employee,actor,input.expectedManagerId);
+      }
       const replyTo = input.replyTo === undefined ? undefined : reference(input.replyTo, 'm');
       const responders = input.responders === undefined
         ? (conv.type === 'dm' && !informational ? conv.members.filter(id => id !== actor && id !== owner) : [])
@@ -328,7 +363,9 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       const guard = responders.length && await retirementGuard(records);
       await Promise.all(responders.map(available));
       if (replyTo) await message(conv, replyTo);
-      const { msg, changes } = await buildMessage(conv, actor, id, text, responders, replyTo, informational);
+      const { msg, changes } = await buildMessage(records,conv,{id,senderId:actor,text,responders,
+        ...(replyTo && {replyTo}), ...(informational && {informational:true})},now());
+      if (managerGuard) changes.push(managerGuard);
       if (guard) changes.push(guard);
       if (await records.transact(changes)) return { message: msg };
     });
@@ -362,7 +399,8 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       senderId=msg.senderId;
       at=msg.createdAt;
     }
-    return {channel,conversationId,threadId:conversationId,messageId,senderId,at,urgent:senderId===owner};
+    return {channel,conversationId,threadId:conversationId,messageId,senderId,at,urgent:senderId===owner,
+      ...(schedule.reorgId && {reorgId:schedule.reorgId})};
   }
   async function nextSchedule(actor,channels,budget) {
     const selected=channels?.filter(channel=>channel!=='mail');
@@ -457,8 +495,9 @@ export function createConversations({ records, employee, getRun, now = Date.now 
         const guard = checkpoint.length && reply && msg.senderId !== owner && await retirementGuard(records);
         const sender = guard ? await employee(msg.senderId) : null;
         const responders = sender && sender.desiredState !== 'fired' ? [sender.id] : [];
-        const delivery = reply ? await buildMessage(conv, actor, 'm-' + hash('auto-reply', msg.id, actor).slice(0, 40),
-          reply, responders, msg.id) : { changes: [] };
+        const delivery = reply ? await buildMessage(records,conv,{
+          id:'m-' + hash('auto-reply', msg.id, actor).slice(0,40), senderId:actor, text:reply, responders, replyTo:msg.id,
+        },now()) : { changes: [] };
         if (responders.length) delivery.changes.push(guard);
         const changes = [...endRows(schedule, row, 'done', { receipt: hash(token, reply ?? null), ...(delivery.msg && { replyId: delivery.msg.id }) }),
           ...delivery.changes, ...eventRows('delivery.completed', { actor, conversationId: conv.id, messageId: msg.id, status: 'done' },
@@ -521,6 +560,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     if (!inCompanyRun(run,msg.createdAt)) return null;
     return {channel:'chat',id:msg.id,at:event.at ?? msg.createdAt,text:msg.text,senderId:msg.senderId,
       members:thread.members,conversationId:thread.id,conversationType:thread.type,title:thread.title,
+      ...(msg.reorgId && {reorgId:msg.reorgId}),
       ...(msg.informational && {informational:true}),
       ...(admin && msg.responders.length && {deliveries:await deliveryOutcomes(msg)})};
   }
@@ -539,7 +579,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     if (posted.senderId!==actor || posted.text!==expected.trim()) return;
     return {index,conversationId,messageId,...(asking && {managerId:peer,askedAt:Date.parse(posted.createdAt)})};
   }
-  return {execute,inspectMessage,stagedPost,peek,
+  return {execute,inspectMessage,stagedPost,peek,reorgMessageWrites,
     async renewal(actor,source,token,expiresAt) {
       const row=await records.get(inbox(actor),deliveryKey(source.messageId));
       activeLease(row,token);

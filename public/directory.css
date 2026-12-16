@@ -58,3 +58,46 @@
   .directory-team > summary { margin-inline-start: .45rem; }
   .directory-children { margin-inline-start: .55rem; padding-inline-start: .55rem; }
 }
+
+.reorg-list .item-line { flex-wrap: wrap; justify-content: space-between; }
+.reorg-list a { font-weight: 600; }
+.reorg-list + button { margin: .75rem 1rem; }
+.reorg-list .needs_review { background: var(--wash); color: var(--blue); }
+.reorg-detail { display: grid; gap: 1rem; }
+.reorg-detail .actions { flex-wrap: wrap; }
+.reorg-detail > button { justify-self: start; }
+.reorg-text { white-space: pre-wrap; }
+.reorg-choices {
+  border: 1px solid var(--line);
+  padding: .5rem;
+  margin: 1rem 0;
+  border-radius: .5rem;
+  min-inline-size: 0;
+  max-height: 15rem;
+  overflow-y: auto;
+}
+.reorg-choices legend { padding-inline: .35rem; font-weight: 600; }
+.reorg-choices label {
+  display: flex;
+  align-items: baseline;
+  padding: .45rem;
+  gap: .5rem;
+  border-radius: .3rem;
+}
+.reorg-choices input { flex: none; }
+.reorg-choices label:has(:checked) { background: var(--wash); }
+.reorg-choices label:has(:disabled), .reorg-choices small { color: var(--soft); }
+.reorg-choices small { display: block; }
+.reorg-impact { background: var(--side); border: 1px solid var(--line); padding: 1rem; border-radius: .5rem; }
+.reorg-impact li {
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .5rem;
+  margin-top: .6rem;
+  padding-top: .6rem;
+}
+.reorg-impact li span:last-child { color: var(--blue); font-weight: 600; }
+@media (max-width: 700px) {
+  .reorg-impact li { grid-template-columns: 1fr; gap: .2rem; }
+}

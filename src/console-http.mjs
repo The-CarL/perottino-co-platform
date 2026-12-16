@@ -117,7 +117,7 @@ export function createConsoleHandler({ store, auth, publicDir, mode, onEnqueued,
         if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
         const input = await readJson(req);
         const result = await company.execute('owner',route[1],input);
-        if (onEnqueued && /^(?:messages\.post|mail\.(?:send|reply)|employee\.(?:hire|resume)|settings\.(?:update|restore))$/.test(route[1])) setImmediate(onEnqueued);
+        if (onEnqueued && /^(?:messages\.post|mail\.(?:send|reply)|employee\.(?:hire|resume)|reorg\.decide|settings\.(?:update|restore))$/.test(route[1])) setImmediate(onEnqueued);
         return json(res,200,result);
       }
       if (pathname === '/api/directory') {

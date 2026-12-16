@@ -4,7 +4,29 @@ export function isValidEmployeeLimit(limit) {
   return Number.isSafeInteger(limit) && limit >= 1 && limit <= maxCompanyEmployees;
 }
 
-// Manager IDs are the hiring relationship. Historical rows may still have reports.
+export function reorgPeople(rows) {
+  return rows.filter(person => ['active','paused'].includes(person.desiredState))
+    .map(({id,managerId,name,handle,role,desiredState}) => ({id,managerId:managerId ?? null,name,handle,role,desiredState}));
+}
+
+// Each directory row may appear only once in a DynamoDB transaction. Combine
+// the expected reporting line and state with the optional move for that row.
+export function reorgProfiles(guards, moves) {
+  const profiles = new Map();
+  for (const {id,managerId,desiredState} of guards) {
+    if (!id || !['active','paused'].includes(desiredState) || profiles.has(id)) return null;
+    profiles.set(id, {id,managerId,desiredState});
+  }
+  for (const {employeeId,fromManagerId,toManagerId} of moves) {
+    const row = profiles.get(employeeId);
+    if (!row || row.toManagerId || !fromManagerId || row.managerId !== fromManagerId ||
+        !profiles.has(toManagerId) || toManagerId === employeeId || toManagerId === fromManagerId) return null;
+    row.toManagerId = toManagerId;
+  }
+  return profiles;
+}
+
+// Follow current reporting lines, including any transfers since hiring.
 export function retirementTeam(rows, rootId, expectedEmployeeIds) {
   const reports = new Map(), current = new Set();
   for (const person of rows) {

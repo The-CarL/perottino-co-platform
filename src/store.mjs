@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { makeSqliteRecords } from './foundation-records.mjs';
 import { generatedIdentity } from './employee-identity.mjs';
 import { employmentWrites, governanceChanged } from './company-governance.mjs';
-import { isValidEmployeeLimit, maxCompanyEmployees, retirementTeam } from './headcount.mjs';
+import { isValidEmployeeLimit, maxCompanyEmployees, reorgPeople, reorgProfiles, retirementTeam } from './headcount.mjs';
 
 function ownerMessage(turn) {
   return { id: turn.id, author: turn.sender_agent_id ? 'employee' : 'owner', text: turn.text, createdAt: turn.created_at,
@@ -68,6 +68,10 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
       agent_id TEXT PRIMARY KEY REFERENCES agent(id), manager_id TEXT REFERENCES agent(id),
       desired_state TEXT NOT NULL DEFAULT 'active', generation INTEGER NOT NULL DEFAULT 1, can_hire INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS roster_revision (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL
+    );
+    INSERT OR IGNORE INTO roster_revision VALUES(1,0);
     CREATE TABLE IF NOT EXISTS employment_action (
       agent_id TEXT NOT NULL REFERENCES agent(id), request_id TEXT NOT NULL, operation TEXT NOT NULL,
       PRIMARY KEY(agent_id,request_id)
@@ -96,11 +100,11 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
     if (!employmentRecords.applyInTransaction(employmentWrites(permit,actor,op,employeeId,hire,ceoId()))) throw governanceChanged();
   }
 
-  function transaction(operation) {
+  function transaction(operation, {rollbackOnFalse = false} = {}) {
     db.exec('BEGIN IMMEDIATE');
     try {
       const result = operation();
-      db.exec('COMMIT');
+      db.exec(rollbackOnFalse && result === false ? 'ROLLBACK' : 'COMMIT');
       return result;
     } catch (error) {
       db.exec('ROLLBACK');
@@ -130,6 +134,35 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
     return row ? { ...row, isCeo:row.id===ceoId(), canHire: Boolean(row.canHire), runtimeStatus: row.desiredState === 'active' ? 'Local worker' : 'Stopped' } : null;
   }
   function employee(id) { return employeeView(db.prepare(roster + ' WHERE a.id=?').get(id)); }
+  const rosterVersion = () => db.prepare('SELECT revision FROM roster_revision').get().revision;
+  const advanceRoster = () => db.exec('UPDATE roster_revision SET revision=revision+1');
+  function reorgSnapshot() {
+    return transaction(() => ({people:reorgPeople(db.prepare(roster).all()),version:rosterVersion()}));
+  }
+  function commitReorg({version,guards,moves,changes,binding}) {
+    return transaction(() => {
+      if (rosterVersion() !== version) return false;
+      if (binding) {
+        const caller = employee(binding.id);
+        if (caller?.desiredState !== 'active' || caller.generation !== binding.generation) return false;
+      }
+      const profiles = reorgProfiles(guards,moves);
+      if (!profiles) return false;
+      for (const {id,managerId,desiredState} of profiles.values()) {
+        const row = employee(id);
+        if (row?.desiredState !== desiredState || row.managerId !== managerId) return false;
+      }
+      // The record writer can discover a conflict after earlier writes. Roll
+      // those back along with all reporting changes on a lost race.
+      if (!employmentRecords.applyInTransaction(changes)) return false;
+      if (moves.length) {
+        const move = db.prepare('UPDATE employment SET manager_id=? WHERE agent_id=?');
+        for (const {employeeId,toManagerId} of moves) move.run(toManagerId,employeeId);
+        advanceRoster();
+      }
+      return true;
+    }, {rollbackOnFalse:true});
+  }
   function createEmployee(manager, role) {
     if (typeof role !== 'string' || !role.trim() || role.length > 120) throw Object.assign(new Error('Invalid employee role.'), { status: 400 });
     if (db.prepare("SELECT COUNT(*) AS total FROM employment WHERE desired_state<>'fired'").get().total >= employeeLimit)
@@ -146,6 +179,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
     const id = randomUUID();
     db.prepare('INSERT INTO agent(id,name,handle,role) VALUES(?,?,?,?)').run(id, name, handle, role.trim());
     db.prepare('INSERT INTO employment(agent_id,manager_id) VALUES(?,?)').run(id, manager.id);
+    advanceRoster();
     return employee(id);
   }
   function mustAcceptWork(agentId) {
@@ -178,7 +212,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
   return {
     directory: () => db.prepare('SELECT id, name, handle, role FROM agent ORDER BY rowid').all(),
     getAgent,
-    employee, ceoId, employeeLimit,
+    employee, ceoId, employeeLimit, reorgSnapshot, commitReorg,
     listEmployees: () => db.prepare(roster + ' ORDER BY a.rowid').all().map(employeeView),
     getPulse: id => db.prepare('SELECT generation,at,summary FROM local_pulse WHERE agent_id=?').get(id),
     recordLocalPulse(id, generation, summary) {
@@ -230,6 +264,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
             db.prepare("UPDATE turn SET state='error',token=NULL,lease_until=NULL WHERE agent_id=? AND state IN ('queued','working')").run(id);
           }
         }
+        if (next === 'fired' && affected.length) advanceRoster();
         db.prepare('INSERT INTO employment_action(agent_id,request_id,operation) VALUES(?,?,?)').run(agentId, requestId, operation);
         return { ok: true, employee: employee(agentId), affected };
       });

@@ -114,7 +114,8 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
     }
     // Recheck the binding inside each SQLite write transaction, including after asynchronous model/tool calls.
     const guarded = { get: records.get, list: records.list, transact: changes => records.transact(changes, check) };
-    const service = createCompanyService({ records: guarded, store, adapters, control: controlFor(person) });
+    const service = createCompanyService({ records: guarded, store, adapters, control: controlFor(person),
+      reorgContext:{binding:person,authorize:check} });
     const execute=(op,input,cancel)=>{check();cancel?.throwIfAborted();return service.execute(person.id,op,input);};
     const resident=codex && await workspaceFor(person,execute);
     check();

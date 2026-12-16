@@ -253,7 +253,7 @@ async function render() {
     if (currentPage === 'agenda') await agendaPage(token);
     if (currentPage === 'goals' || currentPage === 'tasks') await workPage(currentPage, token);
     if (currentPage === 'activity') await activityPage(token);
-    if (currentPage === 'directory') directoryPage();
+    if (currentPage === 'directory') await directoryPage(token);
     const extraPages = {
       chat: communicationsPage,
       files: filesPage,
@@ -953,6 +953,7 @@ function transcriptMessage(msg, showDelivery = false, onReply) {
       el('time', { datetime: msg.createdAt }, date(msg.createdAt)),
     ),
     el('p', { class: 'bubble' }, protectedMessageText(msg.text)),
+    reorgLink(msg),
     onReply && !own ? btn('Reply', () => onReply(msg), { class: 'link' }) : null,
     showDelivery && msg.responders?.length
       ? btn('Delivery', () => deliveryStatus(msg), { class: 'link delivery' })
