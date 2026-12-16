@@ -19,6 +19,10 @@ Track open platform features and their next steps here. Keep the item numbers st
 
 6. [ ] **Customer self-service and custom HTTPS.** A separate [Cognito directory](infra/cognito/README.md) accepts native self-registration with verified email, recovery and optional authenticator MFA. Each public client has an exact callback. Google federation is optional and requires separate owner enrollment. The [publication tool](infra/project-dns/HTTPS.md) maps one owned application origin to an approved host. Prove the complete customer flow in the next [hands-off assessment](infra/GAME-NIGHT.md).
 
+7. [ ] **Restructure teams and change reporting lines.** Let the owner and CEO move an employee or an entire team anywhere in the company. Let managers reorganize within their own teams. Support title changes independently of reporting lines and hiring authority. Preserve employee identities, SOULs, inboxes, memory, workspaces, running tasks and ongoing work. Record who made each change and show the updated hierarchy in the directory and org chart.
+
+   Verify that the CEO can move an engineering lead under a newly hired CTO in one operation. The engineers still report to the lead, the lead’s requests for direction go to the CTO, and [team retirement](#retiring-a-team) follows the updated hierarchy. Reject reporting cycles and unauthorized moves without changing the roster.
+
 ## Current delivery decisions
 
 The owner can change company operating principles, per-source model choices and delegated hiring policy in Settings. Only owner-authorized Bedrock profiles can be selected. A more specific base model pin takes precedence over broader source overrides. A scheduled reminder uses the initiative model. Inbox polling itself makes no model calls. Stable instructions precede turn-specific input and [usage reporting](infra/COST-REPORTS.md) records provider-reported cache reads and writes where available. Provider cache hits remain workload dependent.
