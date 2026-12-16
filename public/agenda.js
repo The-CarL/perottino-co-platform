@@ -64,7 +64,7 @@ function employeeHealth(employee) {
     el('dl', {},
       measure('Compute', signal(compute)),
       measure('Inboxes', signal(chat, 'Chat'), ' · ', signal(mail, 'Mail')),
-      measure('Unresolved actions', pending
+      measure('Unresolved browser actions', pending
         ? el('a', { href: routeTo('browsers', { employeeId: employee.id }) }, pending + ' unknown · Review')
         : pending === 0 ? 'None' : 'Unknown')),
     pending ? el('ul', { class: 'action-ids' }, unresolved.map((action) =>
@@ -264,7 +264,7 @@ async function agendaPage(token) {
   function draw(current, person) {
     unread.hidden = message.hidden = person.desiredState === 'fired';
     const healthSnapshot = JSON.stringify([person.desiredState,person.lastPulseAt,person.pulseState,person.health,
-      current.state,current.signals,current.nextWakeAt,current.waitingForDirection]);
+      current.state,current.signals,current.nextWakeAt,current.waitingForDirection,current.recoveries]);
     if (current.revision !== lastRevision || healthSnapshot !== lastStatus) {
       const reminder = personalReminder(current);
       focus.replaceChildren(

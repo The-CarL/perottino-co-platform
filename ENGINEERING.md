@@ -37,6 +37,8 @@ Keep release evidence and reset inventories in the private operations directory.
 
 ## Employee sessions
 
+An acknowledgment must leave the assignment actionable. In native Codex mode, progress replies now use the same mail and chat receipts as explicit sends. The resident commits the parent’s chosen outcome after the SDK finishes. A failed stream returns to the same delivery with its receipts, even if an acknowledgment was sent. The [delivery lifecycle and local regression checks](infra/EMPLOYEE-RUNTIME.md#delivery-lifecycle) cover this change. Hosted acceptance requires a fresh authorized brief. Never replay a closed delivery to validate a release.
+
 Every resident runs its own loop. The owner can publish changes at company, role or employee scope. Configuration revisions are checked at decision boundaries and during trusted work. A revision takes effect at a safe boundary. Existing explicit values override defaults, including values saved before a release.
 
 With `employeeRuntime` set to `codex`, each trusted delivery in a network-enabled workspace runs one [streamed turn](src/employee-turn.mjs). Codex can use shell commands and [company tools](infra/RESIDENT-TOOLS.md#use-company-tools-during-work) directly. Each employee keeps a dedicated SDK client and up to eight recent conversation handles. The CLI starts per turn. Its private local history allows related turns to resume. Changes to model, guidance or identity, a failed turn, an oversized history or a task replacement require a fresh session. The employee still has its durable agenda, receipts, messages and selected files. Unverified outside mail stays in a restricted conversation. Disabling native workspace access also retains structured decisions.

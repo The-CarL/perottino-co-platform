@@ -313,3 +313,13 @@ test('model, requested reasoning effort, planned activity and observed activity 
   assert.equal((await report('activity')).rows[0].calls,3);
   assert.equal((await report('model')).rows[0].calls,3);
 });
+
+test('the owner can trace an interrupted decision even if the request has already closed',async t=>{
+  const {run}=fixture(t);
+  const input={callId:randomUUID(),model,activity:'workspace',trigger:'mail',usageKind:'direct',status:'failed'};
+  await run('dev','cost.record',input);
+  await run('dev','cost.record',input);
+  const {events}=await run('owner','activity.timeline',{kind:'model.failed',status:'failed',employeeId:'dev'});
+  assert.equal(events.length,1);
+  assert.doesNotMatch(JSON.stringify(events),new RegExp(input.callId));
+});

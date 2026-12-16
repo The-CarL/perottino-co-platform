@@ -23,7 +23,7 @@ function shellAction(raw) {
 }
 
 // Consume the SDK event stream once. Keep raw shell commands, output and paths local.
-export async function observeNativeTurn(thread,prompt,options,publish,meter) {
+export async function observeNativeTurn(thread,prompt,options,publish,meter,onParentThread) {
   const attempt=randomUUID(), open=new Map(), items=[];
   let finalResponse='', usage=null, failed=false;
   async function emit(event) {
@@ -33,6 +33,12 @@ export async function observeNativeTurn(thread,prompt,options,publish,meter) {
   try {
     const {events}=await thread.runStreamed(prompt,options);
     for await (const event of events) {
+      // The parent SDK stream starts before it can dispatch shell commands.
+      // Keep this identifier local, separate from recorded activity and helper IDs.
+      if (event.type==='thread.started') {
+        onParentThread?.(event.thread_id);
+        onParentThread=undefined;
+      }
       // Closing this iterator early kills the CLI before its final trace flush.
       if (event.type==='turn.failed') {failed=true;continue;}
       if (event.type==='turn.completed') usage=event.usage;

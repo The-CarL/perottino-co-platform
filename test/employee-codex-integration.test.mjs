@@ -30,7 +30,7 @@ function respond(res,index,item) {
     'event: '+event.type+'\ndata: '+JSON.stringify({...event,sequence_number})+'\n\n').join(''));
 }
 
-test('one native Codex turn builds, tests, shares and replies, then resumes for a DM seen while working',
+test('native Codex builds and shares, handles a subsequent DM, then recovers a failed turn without repeating its reply',
   {timeout:60_000},async t=>{
   const base=await mkdtemp(join(tmpdir(),'employee-session-'));
   const actor={id:'engineer',handle:'river',name:'River',role:'Product engineer',managerId:'ceo',desiredState:'active'};
@@ -58,6 +58,8 @@ test('one native Codex turn builds, tests, shares and replies, then resumes for 
   const followup='What does it return for twelve?';
   const shared='projects/sample/square.mjs';
   const source='export const square = n => n * n;';
+  const last='Did you check the output?';
+  const ack='Yes, I checked the output.';
   const firstReply='I tested square and shared '+shared+'.';
   const secondReply='The result is 144.';
   const threads=new Set();
@@ -101,15 +103,42 @@ test('one native Codex turn builds, tests, shares and replies, then resumes for 
         case 4:
           assert.ok(output.includes(shared),output);
           return shell(`employee reply '{"text":"${firstReply}"}'`);
+        case 5:
+          assert.match(output,/messageId/);
+          return shell('employee agenda.history');
         case 6:
+          assert.match(output,/entries/);
+          return shell('employee pass');
+        case 8:
           assert.ok(prompt.includes(followup));
           return shell(`node --input-type=module -e 'import {square} from "./square.mjs"; console.log(square(12));'`);
-        case 7:
+        case 9:
           assert.match(output,/144/);
           return shell(`employee reply '{"text":"${secondReply}"}'`);
-        case 5:
-        case 8:
-          assert.match(output,/Process exited with code 0/);
+        case 10:
+          assert.match(output,/messageId/);
+          return shell('employee pass');
+        case 7:
+        case 11:
+          assert.match(output,/pending/);
+          return finish();
+        case 12:
+          assert.ok(prompt.includes(last));
+          return shell(`employee reply '{"text":"${ack}"}'`);
+        case 13:
+          assert.match(output,/messageId/);
+          return shell('employee pass');
+        case 14:
+          assert.match(output,/pending/);
+          return res.writeHead(400,{'Content-Type':'application/json'}).end('{"error":{"message":"Simulated post-ack provider error"}}');
+        case 15:
+          assert.ok(prompt.includes(last) && prompt.includes('recovery') && prompt.includes('dm.send'));
+          return shell(`employee reply '{"text":"${ack}"}'`);
+        case 16:
+          assert.match(output,/messageId/);
+          return shell('employee pass');
+        case 17:
+          assert.match(output,/pending/);
           return finish();
         default: assert.fail('Unexpected inference.');
       }
@@ -149,7 +178,7 @@ test('one native Codex turn builds, tests, shares and replies, then resumes for 
   await post(brief);
   assert.equal(await pulse(),'worked');
   assert.equal(turns,1);
-  assert.equal(requests,5);
+  assert.equal(requests,7);
   assert.equal(await readFile(join(workspace.path,'square.mjs'),'utf8'),source+'\n');
   const {file}=await owner('files.read',{path:shared,version:1,part:0});
   assert.equal(Buffer.from(file.contentBase64,'base64').toString(),source+'\n');
@@ -165,7 +194,7 @@ test('one native Codex turn builds, tests, shares and replies, then resumes for 
   assert.equal(await pulse(),'worked');
   assert.equal(await pulse(),'idle');
   assert.equal(turns,2);
-  assert.equal(requests,8);
+  assert.equal(requests,11);
   assert.equal(threads.size,1,'Related DMs should use the same local thread.');
   const {messages}=await owner('messages.list',{conversationId:conversation.id});
   assert.deepEqual(messages.map(m=>m.text),[brief,followup,firstReply,secondReply]);
@@ -173,4 +202,25 @@ test('one native Codex turn builds, tests, shares and replies, then resumes for 
   assert.equal(report.totals.calls,2);
   assert.equal(report.totals.failedCalls,0);
   assert.equal(report.totals.directTokens,15*requests);
+
+  // The provider fails after the reply and the pending close. Simulate only
+  // the passage of the retry delay. A fresh SDK thread must see the receipt.
+  await post(last);
+  await assert.rejects(pulse());
+  assert.equal(requests,14);
+  assert.equal((await owner('cost.usage',{groupBy:'employee'})).report.totals.failedCalls,1);
+  const summary=async()=>(await owner('agenda.summaries',{employeeIds:[actor.id]})).agendas[0];
+  const pending=await summary();
+  assert.equal(pending.recoveries[0].failures,1);
+  const recordsBefore=(await owner('activity.timeline',{employeeId:actor.id})).events;
+  assert.ok(recordsBefore.some(e=>e.kind==='turn.interrupted'));
+  assert.ok(recordsBefore.some(e=>e.kind==='model.failed'));
+  t.mock.timers.enable({apis:['Date'],now:pending.recoveries[0].retryAt+1000});
+  assert.equal(await pulse(),'worked');
+  assert.equal(await pulse(),'idle');
+  assert.equal(requests,17);
+  assert.equal(threads.size,2);
+  assert.equal((await summary()).recoveries,undefined);
+  const list=(await owner('messages.list',{conversationId:conversation.id})).messages;
+  assert.deepEqual(list.map(m=>m.text),[brief,followup,firstReply,secondReply,last,ack]);
 });

@@ -33,8 +33,8 @@ export async function startWorkspaceRuntime({ base, employeeId, signal, inbox })
   // The resident installs only the operations allowed on the current delivery.
   // Each new CLI process must present the current turn's local binding. A shell
   // left behind by a previous turn cannot borrow the next delivery's authority.
-  function bindCompanyTools(handler) {
-    if (!active || tools || closing || signal?.aborted || typeof handler !== 'function')
+  function bindCompanyTools(handler,parentThreadId) {
+    if (!active || tools || closing || signal?.aborted || typeof handler !== 'function' || typeof parentThreadId !== 'function')
       throw new Error('Cannot bind company tools.');
     const binding = randomUUID();
     // Socket callbacks run in the listener's context. Carry the employee turn
@@ -49,6 +49,9 @@ export async function startWorkspaceRuntime({ base, employeeId, signal, inbox })
     const current = {
       unbind,
       accepts: key => open && key === binding,
+      // Native helpers inherit the turn binding but their CLI shells have
+      // distinct thread IDs. This guards routing inside a shared workspace.
+      isParent: id => typeof id === 'string' && id.length>0 && id === parentThreadId(),
       async call(op,input,client) {
         // A single delivery journal orders calls, even from parallel shell tools.
         const run = tail.then(() => {
@@ -90,6 +93,8 @@ export async function startWorkspaceRuntime({ base, employeeId, signal, inbox })
               !input || typeof input !== 'object' || Array.isArray(input))
             throw new Error('Invalid company command.');
           inside(cwd);
+          if (!turn.isParent(payload.threadId))
+            return client.end(JSON.stringify({error:'Only the employee parent thread can run company commands. Return findings to the parent.'}));
           client.setTimeout(120_000);
           const result = await turn.call(op,input,client);
           const response = JSON.stringify({result});

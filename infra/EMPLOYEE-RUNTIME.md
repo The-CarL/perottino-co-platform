@@ -113,7 +113,17 @@ This example belongs in engineering tests. The employee instructions should rema
 | Edit, build, run, commit, push and open a PR | The employee’s own checkout, shell, Git and GitHub CLI. Use the existing projects access. Independent approval still needs the [reviewer App](PROJECTS.md#enroll-the-github-reviewer). |
 | Create and operate a public application | Standard AWS tools under existing project permissions. Check the live URL and deployed revision. Preserve unrelated infrastructure and DNS. |
 | Contact people and share work | The local commands use the [company broker](../src/company-service.mjs) for directory, chat, individual mailboxes, SES delivery, S3 files, memory, browser, hiring and employee notes. |
-| Finish handling a delivery | Explicitly reply, close silently or save a dependency. Commit the delivery outcome, any queued reply, personal agenda and receipt together. A peek or final SDK text alone cannot mark work done. |
+| Finish handling a delivery | Send progress with `reply` and continue. The parent chooses `pass`, `agenda.save` or `ask.manager` to end the turn. The resident commits that choice after the SDK completes successfully. |
+
+### Delivery lifecycle
+
+A reply has its own receipt. A native employee can acknowledge mail or chat, run tools, then record a result or a specific follow-up in the same SDK turn. Keep the delivery lease and guidance checks active until the parent stream finishes. The resident drains tool calls and stops the monitors before the final journal transaction. The broker still checks the employee, lease, agenda and guidance revisions.
+
+A closing command returns `pending`. If the model stream fails or the process exits before committing, the next attempt retains the inbound request and its confirmed effects. Receipts suppress an identical reply to the same message on the same delivery, including one repeated through the final agenda. Check the destination before retrying an external effect with an uncertain result. Three failed attempts defer the delivery for inspection. A committed delivery stays closed.
+
+The workspace routes company commands only from the parent Codex thread for the current delivery. Helpers can do local work and return evidence. The thread check prevents accidental routing in the shared workspace. It provides no isolation against code running in that workspace.
+
+Run `node --test test/native-lifecycle.test.mjs test/employee-reply.test.mjs test/employee-codex-integration.test.mjs test/subagent-sdk.test.mjs` to exercise interrupted work, retries, mail, chat, the local SDK stream and helper routing.
 
 ### Keep authority outside the prompt
 

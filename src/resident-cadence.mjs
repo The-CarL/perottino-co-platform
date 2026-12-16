@@ -166,7 +166,15 @@ export function watchTurn({actor,workerId,turn,command,signal,abort,settings,now
       throw new DOMException('No employee model progress.','TimeoutError');
     });
   }
+  async function stopWatching() {
+    if (!stop.signal.aborted) {
+      stop.abort();
+      onInbox?.(null);
+    }
+    await Promise.all(jobs);
+  }
   return {
+    stop:stopWatching,
     currentInbox:()=>inbox,
     stale:()=>stale,
     progress(event) {
@@ -177,9 +185,7 @@ export function watchTurn({actor,workerId,turn,command,signal,abort,settings,now
       else activeCommands.delete(event.itemId);
     },
     async close(reason) {
-      stop.abort();
-      onInbox?.(null);
-      await Promise.all(jobs);
+      await stopWatching();
       await snapshot(reason);
     },
   };

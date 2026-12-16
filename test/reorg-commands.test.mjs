@@ -161,7 +161,7 @@ test('an in-flight manager question is reconsidered after a reporting change and
     const conflict=await tool('ask.manager',{question});
     assert.equal(conflict.code,'MANAGER_CHANGED');
     assert.equal(conflict.managerId,destination);
-    assert.ok((await tool('ask.manager',{question})).finished);
+    assert.ok((await tool('ask.manager',{question})).pending);
   },{execute:async(op,input)=>{
     const result=await execute(employee,op,input);
     if (op==='messages.post') posted.push(input.expectedManagerId);

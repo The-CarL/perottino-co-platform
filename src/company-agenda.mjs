@@ -78,7 +78,8 @@ function progressFor(row,agenda,entry,timer) {
   const progress={...previous};
   if (agenda.eventDriven) {
     const ref={revision:agenda.revision,at:agenda.updatedAt};
-    progress.lastDecision={...ref,preview:preview(entry.decision),deferred:Boolean(entry.deferral)};
+    progress.lastDecision={...ref,preview:preview(entry.decision),deferred:Boolean(entry.deferral),
+      ...(entry.deferral && {reasonCode:entry.deferral.reasonCode})};
     // Direction requests and recovery receipts carry internal references.
     // Neither one replaces the employee's most recent reported evidence.
     if (entry.evidence.length && !entry.deferral && !entry.requestedDirection)
@@ -278,6 +279,24 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
   async function get(id,actor) {
     const row=await records.get('agenda#'+id,'current');
     const result=current(row,id);
+    if (actor==='owner' && row) {
+      // Only a pinned or parked turn can still be retried. Reading the header
+      // avoids scanning the activity feed or exposing any private tool inputs.
+      const pending=Object.values(row.parkedTurns ?? {});
+      if (row.activeTurnId) pending.push({turnId:row.activeTurnId,source:row.activeTurn});
+      const recoveries=await Promise.all(pending.map(async ({source,turnId,retryAt})=>{
+        const {entry}=await records.get('JOURNAL#'+id,turnId) ?? {};
+        if (entry?.failures && !entry.finished)
+          return {turnId,channel:source.channel,failures:entry.failures,retryAt:Math.max(retryAt ?? 0,entry.retryAt ?? 0)};
+      }));
+      if (recoveries.some(Boolean)) result.recoveries=recoveries.filter(Boolean);
+      if (result.eventDriven && result.state==='working' && !row.activeTurn && !result.recoveries &&
+          !row.progress?.lastDecision?.deferred) {
+        const wake=Object.hasOwn(result,'personalWakeAt') ? result.personalWakeAt : result.nextWakeAt;
+        if (wake==null || wake+60_000<now())
+          result.signals=[...(result.signals ?? []),wake==null ? 'missing_reminder' : 'overdue_check'];
+      }
+    }
     if (actor==='owner' && result.eventDriven) {
       if (row.progress?.lastDecision) result.lastDecision=row.progress.lastDecision;
       if (row.progress?.lastEvidence) result.lastEvidence=row.progress.lastEvidence;
@@ -391,10 +410,11 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
         throw problem(403,'Only a direct manager can inspect an employee summary.');
       if (!person) return null;
       const {employeeId,revision,focus,goals,tasks,nextWakeAt,personalWakeAt,updatedAt,waitingForDirection,eventDriven,lastDecision,lastEvidence,
-        state,nextAction,nextActivity,acceptanceCriteria,waitReason,waitOwner,waitEvidence,signals} =
+        state,nextAction,nextActivity,acceptanceCriteria,waitReason,waitOwner,waitEvidence,signals,recoveries} =
         visible(await get(id,actor),person,now());
       return {employeeId,revision,focus,goalCount:goals.length,taskCount:tasks.length,nextWakeAt,personalWakeAt,updatedAt,
         state,nextAction,nextActivity,acceptanceCriteria,waitReason,waitOwner,waitEvidence,signals,
+        ...(recoveries && {recoveries}),
         ...(actor==='owner' && eventDriven && {eventDriven,lastDecision,lastEvidence}),
         ...(actor==='owner' && waitingForDirection && {waitingForDirection})};
     }));

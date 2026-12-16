@@ -85,9 +85,9 @@ test('revoking workspace access from a pending company command drains without de
     await resident.onWorkspaceAccess(false);
     revoked=true;
     return {value:'after revocation'};
-  });
+  },()=>'parent');
   const command=fileURLToPath(new URL('../scripts/employee.mjs',import.meta.url));
-  const env={PEROTTINO_WORKSPACE_SOCKET:workspace.socket,PEROTTINO_COMPANY_TURN:turn.binding};
+  const env={PEROTTINO_WORKSPACE_SOCKET:workspace.socket,PEROTTINO_COMPANY_TURN:turn.binding,CODEX_THREAD_ID:'parent'};
   await assert.rejects(promisify(execFile)(process.execPath,[command,'help'],{
     cwd:workspace.path,env,timeout:5000,
   }),error=>error.code===1 && !error.stdout.includes('after revocation'));
@@ -95,7 +95,7 @@ test('revoking workspace access from a pending company command drains without de
   assert.ok(revoked);
   assert.throws(()=>workspace.bindCompanyTools(async()=>{}),/Cannot bind/);
   await resident.onWorkspaceAccess(true);
-  const next=workspace.bindCompanyTools(async()=>{});
+  const next=workspace.bindCompanyTools(async()=>{},()=>'parent');
   assert.notEqual(next.binding,turn.binding);
   await next();
 });
@@ -118,6 +118,7 @@ test('local runtime keeps one workspace across requests, then restores only save
       const transient=await access(other).then(()=>true,()=>false);
       runs.push({employeeId,generation,path,socket,saved,transient});
       await protocol.tool('reply',{text:'Handled '+message.text});
+      await protocol.tool('pass');
     },
     async close(){closed.push(generation);},
   }));

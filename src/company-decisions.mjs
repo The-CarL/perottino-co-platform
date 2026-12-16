@@ -56,11 +56,13 @@ const schemaFor = allowed => object({ decision: { anyOf: Object.entries(fields).
 // The SDK's legacy structured output schema stays compatible during cutover.
 const commandFields = {
   ...fields,
+  reply:{text:'string'},
   'directory.list':{query:'?string',after:'?string'},
   'agenda.save':{...fields['agenda.save'],cancelReminder:'?boolean'},
   'employee.hire':{...fields['employee.hire'],assignment:'string'},
-  ...Object.fromEntries(['dm.send','group.create','group.send'].map(op =>
-    [op,{...fields[op],informational:'?boolean'}])),
+  'group.create':{...fields['group.create'],informational:'?boolean'},
+  ...Object.fromEntries(['dm.send','group.send'].map(op =>
+    [op,{...fields[op],informational:'?boolean',replyTo:'?string'}])),
 };
 
 export function employeeToolHelp(allowed) {

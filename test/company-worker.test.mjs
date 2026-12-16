@@ -965,13 +965,13 @@ test('a quiet resident spends no turns in 24 hours, then processes one explicit 
         decision:'Check once',reason:'Change expected'})).error);
       const closing=await tool('agenda.save',{state:'working',nextAction:'Check',focus:'Test',tasks:[],goals:[],
         decision:'Check once',reason:'Change expected',nextWakeAt:Date.now()+120000});
-      assert.ok(closing.finished);
+      assert.ok(closing.pending);
       assert.ok((await tool('dm.send',{peerId:'owner',text:'Too late'})).error);
     } else {
       assert.equal(event.timer,'personal');
       assert.match((await tool('pass')).error,/active work/);
       assert.ok((await tool('agenda.save',{state:'standby',focus:'Done',tasks:[],goals:[],
-        evidence:['test complete'],decision:'Verified',reason:'No further action'})).finished);
+        evidence:['test complete'],decision:'Verified',reason:'No further action'})).pending);
     }
   });
   const run=()=>pulse('ceo',undefined,options);
@@ -1002,7 +1002,7 @@ test('native recovery reconciles a committed DM with a lost result, then closes 
     assert.ok(result.messageId);
     assert.ok(event.recovery);
     assert.equal(event.confirmed[0].messageId,result.messageId);
-    assert.ok((await tool('pass')).finished);
+    assert.ok((await tool('pass')).pending);
   },{execute:async(op,input)=>{
     const result=await exec('ceo',op,input);
     if (op==='messages.post') {
@@ -1052,7 +1052,8 @@ test('an owner revision during native work rejects stale sends and retries from 
       await tool('reply',{text:'Stale output'});
     } else {
       assert.match(protocol.operatingInstructions,/New direction/);
-      assert.ok((await tool('reply',{text:'Current output'})).finished);
+      assert.ok((await tool('reply',{text:'Current output'})).messageId);
+      await tool('pass');
     }
   });
   assert.equal(await pulse('ceo',undefined,opts),'idle');
@@ -1100,10 +1101,10 @@ test('native directory lookup, repeated command and silent manager wait keep one
       const posted=await tool('dm.send',notice);
       assert.ok(posted.messageId);
       assert.equal((await tool('dm.send',notice)).messageId,posted.messageId);
-      assert.ok((await tool('ask.manager',{question:'Approve the first quote?'})).finished);
+      assert.ok((await tool('ask.manager',{question:'Approve the first quote?'})).pending);
     } else {
       assert.equal(event.message.text,'Yes.');
-      assert.ok((await tool('pass',{directionResolved:true})).finished);
+      assert.ok((await tool('pass',{directionResolved:true})).pending);
     }
   });
   const run=()=>pulse('ceo',undefined,options);
@@ -1127,13 +1128,13 @@ test('a follow-up can cancel a personal reminder without dropping it on an unrel
   const plan={goals:[],tasks:[],focus:'Delivery',decision:'Progress recorded',reason:'Customer requested it'};
   const options=nativeRuntime(t,async(tool,{message})=>{
     if (message.text==='Build') {
-      assert.ok((await tool('agenda.save',{...plan,state:'working',nextWakeAt,nextAction:'Verify delivery'})).finished);
+      assert.ok((await tool('agenda.save',{...plan,state:'working',nextWakeAt,nextAction:'Verify delivery'})).pending);
     } else if (message.text==='Unrelated') {
-      assert.ok((await tool('pass')).finished);
+      assert.ok((await tool('pass')).pending);
     } else {
       const completed={...plan,state:'standby',cancelReminder:true};
       assert.ok((await tool('agenda.save',{...completed,nextWakeAt})).error);
-      assert.ok((await tool('agenda.save',completed)).finished);
+      assert.ok((await tool('agenda.save',completed)).pending);
     }
   });
   const run=()=>pulse('ceo',undefined,options);

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { validModelUsage } from './model-usage.mjs';
 import { inCompanyRun } from './company-run.mjs';
+import { eventRows } from './company-events.mjs';
 
 // Provisional assessment assumptions. Apply only to the exact profile at read
 // time so updating a price never requires rewriting or estimating raw usage.
@@ -35,6 +36,10 @@ export async function recordModelUsage({records,actor,run,input,at}) {
   const signature = digest([model,activity,trigger,projectId,status,inputTokens,outputTokens,cachedInputTokens,cacheWriteInputTokens,
     reasoningOutputTokens,...Object.entries(routing),...Object.entries(link)]);
   const receipt = {pk:'billing:usage-receipts#'+run.id+'#'+actor,sk:callId,expect:null,value:{signature,...link}};
+  // Record failures even if the delivery was already committed. Keep them
+  // distinct from retries and deferrals, which are outcomes of the journal.
+  const failure=input.usageKind==='direct' && status==='failed'
+    ? eventRows('model.failed',{actor,employeeId:actor,runId:run.id,status},[run.id,callId],at) : [];
   const ref = projectId && await records.get('projects:catalog',projectId);
   const project = ref && inCompanyRun(run,ref.createdAt,ref.runId) ? projectId : 'unallocated';
   const dimensions = {employee:actor,model,activity,trigger,project,...routing};
@@ -52,7 +57,7 @@ export async function recordModelUsage({records,actor,run,input,at}) {
     const current = await records.get(pk,sk);
     const totals = current?.totals ?? empty();
     add(totals,counts);
-    if (await records.transact([receipt,{pk,sk,expect:current?.version ?? null,value:{...dimensions,totals}}]))
+    if (await records.transact([receipt,...failure,{pk,sk,expect:current?.version ?? null,value:{...dimensions,totals}}]))
       return {recorded:true};
     const replay = await records.get(receipt.pk,receipt.sk);
     if (replay) {

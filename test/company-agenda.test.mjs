@@ -408,3 +408,19 @@ test('parking a lost manager post keeps the native wait silent until an answer a
   assert.equal(agenda.nextWakeAt,null);
   assert.equal(agenda.eventDriven,true);
 });
+
+test('owner sees overdue or unscheduled native work, while standby, active timers and event-only waits stay quiet',async t=>{
+  const {run,save}=fixture(t);
+  const inspect=async()=>(await run('owner','agenda.summaries',{employeeIds:['engineer']})).agendas[0].signals;
+  const work={state:'working',eventDriven:true,nextAction:'Confirm the URL.'};
+  assert.deepEqual(await inspect(),[]);
+  await save('engineer',{...turn('missing'),...work});
+  assert.deepEqual(await inspect(),['missing_reminder']);
+  await save('engineer',{...turn('late',1),...work,nextWakeAt:Date.now()-65_000});
+  assert.deepEqual(await inspect(),['overdue_check']);
+  await run('engineer','journal.get',{id:'e'.repeat(64),expectedRevision:2,source:{channel:'timer'}});
+  assert.deepEqual(await inspect(),[]);
+  await save('engineer',{...turn('wait',2),...work,state:'waiting',waitOwner:'Team',
+    waitReason:'Needs a decision',waitEvidence:'Asked on chat'});
+  assert.deepEqual(await inspect(),[]);
+});

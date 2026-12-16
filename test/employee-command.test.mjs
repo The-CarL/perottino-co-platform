@@ -22,11 +22,12 @@ async function setup(t) {
   assert.equal(runtime.path,join(runtime.base,'tester'));
   assert.throws(() => runtime.bindCompanyTools(async () => {}),/Cannot bind/);
   await runtime.setEnabled(true);
-  function shell(turn,args,{entry=cli,cwd=runtime.path,stdin}={}) {
+  function shell(turn,args,{entry=cli,cwd=runtime.path,stdin,thread='parent'}={}) {
     const env = {
       PATH:dirname(process.execPath) + ':/usr/bin:/bin',
       PEROTTINO_WORKSPACE_SOCKET:runtime.socket,
       PEROTTINO_COMPANY_TURN:turn?.binding,
+      ...(thread && {CODEX_THREAD_ID:thread}),
     };
     const result = run(entry,args,{env,cwd,timeout:10_000});
     result.child.stdin.end(stdin);
@@ -44,7 +45,7 @@ test('employee uses named operations with shell JSON, stdin, no-argument and hel
     assert.deepEqual(activeEmployeeTurn(),{employeeId:'tester',turnId});
     calls.push([op,input]);
     return op==='help' ? 'directory.team | files.write' : {ok:true};
-  }));
+  },()=>'parent'));
   assert.equal(activeEmployeeTurn(),undefined);
   assert.equal((await shell(unbind,['help'])).stdout.trim(),'directory.team | files.write');
   assert.equal((await shell(unbind,['directory.team'])).stdout.trim(),'{"ok":true}');
@@ -58,10 +59,27 @@ test('employee uses named operations with shell JSON, stdin, no-argument and hel
   await unbind();
 });
 
+test('only the current parent thread may use the employee command channel',async t=>{
+  const {runtime,shell}=await setup(t);
+  const calls=[];
+  const handler=async op=>{calls.push(op);return {ok:true};};
+  let parent;
+  const turn=runtime.bindCompanyTools(handler,()=>parent);
+  await assert.rejects(shell(turn,['pass']),/parent thread/);
+  parent='parent';
+  for (const thread of [null,'','helper']) {
+    await assert.rejects(shell(turn,['agenda.save','{"threadId":"parent"}'],{thread}),/parent thread/);
+  }
+  await shell(turn,['pass']);
+  assert.deepEqual(calls,['pass']);
+  await turn();
+  assert.throws(()=>runtime.bindCompanyTools(handler),/Cannot bind/);
+});
+
 test('malformed, oversized and out-of-workspace requests never reach the handler',async t => {
   const {runtime,shell}=await setup(t);
   let calls=0;
-  const unbind=runtime.bindCompanyTools(async () => {calls++;return {};});
+  const unbind=runtime.bindCompanyTools(async () => {calls++;return {};},()=>'parent');
   for (const bad of ['[]','null','"private value"','{"private value":']) {
     await assert.rejects(shell(unbind,['files.write','-'],{stdin:bad}),error=>
       error.code===1 && /JSON_OBJECT/.test(error.stderr) && !error.stderr.includes('private value'));
@@ -79,7 +97,7 @@ test('CLI reports safe structured tool failures and never echoes provider errors
     if (op==='mail.send') throw Object.assign(new Error('private response'),{code:'private code'});
     if (op==='files.read') return {text:'private response'.repeat(20_000)};
     return {ok:false,reason:'Missing peerId'};
-  });
+  },()=>'parent');
   for (const op of ['mail.send','files.read']) {
     await assert.rejects(shell(unbind,[op]),error=>
       error.code===1 && !error.stdout && !error.stderr.includes('private') && /Check receipts/.test(error.stderr));
@@ -93,16 +111,16 @@ test('old shells and existing connections cannot borrow a new work turn',async t
   const {runtime,shell}=await setup(t);
   const calls=[];
   const handler=async op=>{calls.push(op);return {};};
-  const old=runtime.bindCompanyTools(handler);
-  assert.throws(()=>runtime.bindCompanyTools(handler),/Cannot bind/);
+  const old=runtime.bindCompanyTools(handler,()=>'parent');
+  assert.throws(()=>runtime.bindCompanyTools(handler,()=>'parent'),/Cannot bind/);
   const client=createConnection(runtime.socket);
   await once(client,'connect');
   // Wait for the resident to receive the beginning of a request on the old binding.
-  client.write('{"op":"help",');
+  client.write('{"op":"help","threadId":"parent",');
   await shell(old,['directory.team']);
   await old();
   await assert.rejects(shell(undefined,['summary'],{entry:inbox}),/unavailable/);
-  const current=runtime.bindCompanyTools(handler);
+  const current=runtime.bindCompanyTools(handler,()=>'parent');
   assert.notEqual(current.binding,old.binding);
   const response=once(client,'data');
   client.write('"input":{},"cwd":'+JSON.stringify(runtime.path)+',"turn":'+JSON.stringify(current.binding)+'}\n');
@@ -127,7 +145,7 @@ test('turn close drains a started effect and discards its reply before accepting
     await release.promise;
     finished=true;
     return {private:'old result'};
-  });
+  },()=>'parent');
   const reply=assert.rejects(shell(unbind,['mail.send']),error=>
     error.code===1 && !error.stdout && /unavailable/.test(error.stderr));
   await started.promise;
@@ -137,7 +155,7 @@ test('turn close drains a started effect and discards its reply before accepting
     await assert.rejects(shell(unbind,['files.list']),/unavailable/);
   } finally {release.resolve();}
   await Promise.all([closing,reply]);
-  const next=runtime.bindCompanyTools(async()=>({ok:true}));
+  const next=runtime.bindCompanyTools(async()=>({ok:true}),()=>'parent');
   await shell(next,['help']);
   await next();
 });

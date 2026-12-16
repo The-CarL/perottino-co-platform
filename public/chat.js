@@ -377,7 +377,7 @@ function eventList(events, audited = false, compact = false, links) {
       const who = event.actor ? employeeName(event.actor) : '';
       const people = [who, event.employeeId && event.employeeId!==event.actor && employeeName(event.employeeId)].filter(Boolean).join(' → ');
       const details = [people, date(event.at || event.createdAt), event.status && label(event.status),
-        event.kind==='turn.deferred' && label(event.reasonCode)]
+        ['turn.deferred','turn.interrupted'].includes(event.kind) && label(event.reasonCode)]
         .filter(Boolean)
         .join(' · ');
       if (compact) {
@@ -497,10 +497,10 @@ async function activityPage(token) {
   const filters = Object.fromEntries(['employeeId','kind','status','turnId','since','until']
     .map(key=>[key,routeOption(key)]).filter(([,value])=>value));
   const employee=optionSelect('employeeId',[['','All employees'],['owner','Owner'],...roster.map(a=>[a.id,a.name+' · '+a.role])],filters.employeeId,false);
-  const kinds=['turn.started','turn.deferred','aws.denied','native.shell','native.file','native.subagent','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved','browser.action','browser.resolved'];
+  const kinds=['turn.started','turn.interrupted','turn.deferred','model.failed','aws.denied','native.shell','native.file','native.subagent','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved','browser.action','browser.resolved'];
   const kind=textControl('kind',filters.kind,{required:false,max:80});
   kind.setAttribute('list','activity-kinds');
-  const statuses=['started','succeeded','rejected','failed','denied','unknown'];
+  const statuses=['started','succeeded','rejected','failed','interrupted','denied','unknown'];
   if(filters.status&&!statuses.includes(filters.status)) statuses.push(filters.status);
   const outcome=optionSelect('status',[['','All outcomes'],...statuses.map(s=>[s,label(s)])],filters.status,false);
   const timeInput = key => {

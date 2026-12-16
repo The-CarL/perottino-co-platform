@@ -162,19 +162,24 @@ async function checkpoint(unit,execute,id,decision,extra={}) {
   return {revision:agenda.revision,nextWakeAt:agenda.nextWakeAt,finished:true};
 }
 
+// Validate while the parent can still choose an alternative, then recheck on
+// commit. A replacement can also reach the commit through a staged receipt.
+async function questionConflict(unit,execute,managerId,question) {
+  const wait=unit.agenda.waitingForDirection;
+  if (!unit.eventDriven || wait?.managerId!==managerId || isManagerResponse(unit,wait)) return;
+  const {message}=await execute('messages.get',{conversationId:wait.conversationId,messageId:wait.messageId});
+  if (message.text!==question.trim())
+    return {error:'A different question is still open. Use dm.send for a separate decision or wait for the original answer.'};
+}
+
 // Both the manager DM and checkpoint use the staged decision's stable identity.
 async function askManager(unit,execute,id,decision) {
   const managerId=decision.managerId;
+  const conflict=await questionConflict(unit,execute,managerId,decision.input.question);
+  if (conflict) return conflict;
   let wait=unit.agenda.waitingForDirection;
-  // Keep a single outstanding request on timer retries. An answer can prompt a
-  // distinct clarification in the same DM, including an unthreaded owner reply.
   const responding=wait?.managerId===managerId && isManagerResponse(unit,wait);
   let alreadyAsked=wait?.managerId===managerId;
-  if (alreadyAsked && unit.eventDriven && !responding) {
-    const {message}=await execute('messages.get',{conversationId:wait.conversationId,messageId:wait.messageId});
-    if (message.text!==decision.input.question.trim())
-      return {error:'A different question is still open. Use dm.send for a separate decision or wait for the original answer.'};
-  }
   if (responding) {
     const {message}=await execute('messages.get',{conversationId:wait.conversationId,messageId:wait.messageId});
     alreadyAsked=(unit.kind==='message' && unit.message.seq <= message.seq) || message.text===decision.input.question.trim();
@@ -232,7 +237,7 @@ async function applyTool(unit,ctx,execute,browse,signal,requestId,{op,input}) {
       : await execute('conversations.dm',{peerId:input.peerId});
     const responders=input.informational ? [] : group ? input.responders : input.peerId!=='owner' ? [input.peerId] : [];
     const {message}=await call('messages.post',{conversationId:conversation.id,text:input.text,responders,
-      ...(input.informational && {informational:true})});
+      ...(input.replyTo && {replyTo:input.replyTo}),...(input.informational && {informational:true})});
     return {conversationId:conversation.id,messageId:message.id};
   }
   if (op==='memory.save') {
@@ -535,17 +540,32 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
         receipts.push(...entry.steps);
         let interrupted;
         try {
-          const result=await runEmployeeTurn({session:employeeSession,workspace,signal,ctx,now,receipts,
+          async function dispatch(choice) {
+            const {state,result}=await perform(stepCount(entry),undefined,prepare(choice));
+            if (state) {
+              interrupted=state;
+              lifetime.abort();
+              signal.throwIfAborted();
+            }
+            return result;
+          }
+          const result=await runEmployeeTurn({session:employeeSession,workspace,signal,ctx,now,receipts,dispatch,
             options:{...hooks,remainingMs,settings:inferenceSettings(runtimeSettings,ctx.kind,inferenceActivity(ctx))},
             remaining:()=>settingRanges.maxSteps[1]-stepCount(entry),
-            async dispatch(choice) {
-              const {state,result}=await perform(stepCount(entry),undefined,prepare(choice));
-              if (state) {
-                interrupted=state;
-                lifetime.abort();
-                signal.throwIfAborted();
-              }
-              return result;
+            async checkManager(question) {
+              const previous=directionManager(ctx.agent);
+              await toolCommand('directory.list',{});
+              if (previous!==directionManager(ctx.agent)) return managerChanged();
+              return questionConflict(unit,execute,previous,question);
+            },
+            async finish(choice) {
+              // No lease renewal or guidance check may race the final transaction.
+              // The broker still validates the current lease and revisions on stage.
+              await monitor.stop();
+              signal.throwIfAborted();
+              const {nextWakeAt}=choice.input;
+              if (nextWakeAt!=null && nextWakeAt<=now()) choice.input.nextWakeAt=now()+1000;
+              return dispatch(choice);
             }});
           onWakeAt(result.nextWakeAt);
           return 'worked';
@@ -564,7 +584,13 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
         // The delivery is still open, so a staged agenda/reply transaction
         // never committed. A separate post may have. Keep its verified receipt
         // and ask for a fresh decision against the latest agenda.
-        if ((staged.agendaRevision ?? inboxes.originalRevision ?? agenda.revision)!==agenda.revision) {
+        if (staged.decision.eventDriven && staged.decision.op==='reply') {
+          // A pre-upgrade native reply was part of the closing transaction.
+          // An open delivery proves it was never sent. Resume the assignment
+          // instead of replaying the old implicit close.
+          const result={superseded:true,error:'The previous reply did not commit. Reconsider it while resuming the request.'};
+          entry=(await execute('journal.confirm',{id,index,result,recentSteps})).entry;
+        } else if ((staged.agendaRevision ?? inboxes.originalRevision ?? agenda.revision)!==agenda.revision) {
           const receipt=inboxes.postReceipt?.index===index ? inboxes.postReceipt : null;
           if (!receipt && !['agenda.save','pass','reply'].includes(staged.decision.op)) {
             const saved=await deferFailedTurn(unit,entry,execute,id,{reason:'agenda_changed'});

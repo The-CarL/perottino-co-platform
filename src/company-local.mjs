@@ -20,19 +20,25 @@ function simulatorSession() {
       const {tool,allowed}=protocol;
       const ctx={...initial,...JSON.parse(protocol.input),allowed};
       signal.throwIfAborted();
+      async function act(op,input) {
+        const result=await tool(op,input);
+        if (op!=='reply') return result;
+        if (!result.messageId) throw new Error('Local reply was not confirmed.');
+        return tool('pass',{});
+      }
       if (ctx.kind==='pulse') return tool('pass',{});
       const {op,input}=localCompanyDecision({...ctx,steps:[]});
       if (op==='employee.hire') {
         const assignment=ctx.message.text.split('\n').slice(1).join('\n').trim();
-        if (!assignment) return tool('reply',{text:'Include a first assignment on the line after the role.'});
+        if (!assignment) return act('reply',{text:'Include a first assignment on the line after the role.'});
         const result=await tool(op,{...input,assignment});
-        return tool('reply',{text:result.error || 'I hired '+result.employee.name+' and sent the brief.'});
+        return act('reply',{text:result.error || 'I hired '+result.employee.name+' and sent the brief.'});
       }
-      const result=await tool(op,op==='agenda.save' ? {...input,state:'standby'} : input);
-      if (result?.finished) return;
+      const result=await act(op,op==='agenda.save' ? {...input,state:'standby'} : input);
+      if (result?.pending) return;
       signal.throwIfAborted();
       const followUp=localCompanyDecision({...ctx,steps:[{op,result}]});
-      return tool(followUp.op,followUp.input);
+      return act(followUp.op,followUp.input);
     },
     async close() {},
   };

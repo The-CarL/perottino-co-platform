@@ -48,7 +48,7 @@ if (!args.length || args[0] === 'help' || args[0] === '--help') {
     if (company && !turn) throw new Error('Company commands require an active work turn.');
     if (company && (args.length > 3 || !/^[a-z][a-zA-Z0-9.]{0,63}$/.test(args[1]))) throw new Error(usage);
     const payload = company
-      ? {op:args[1],input:args[1] === 'help' && args.length === 2 ? {} : await companyInput(args[2]),turn}
+      ? {op:args[1],threadId:process.env.CODEX_THREAD_ID,input:args[1] === 'help' && args.length === 2 ? {} : await companyInput(args[2]),turn}
       : {args,...(args[0] === 'inbox' && turn && {turn})};
     const request = JSON.stringify({...payload,cwd:process.cwd()}) + '\n';
     if (Buffer.byteLength(request) > 128 * 1024) throw new Error(tooLarge);

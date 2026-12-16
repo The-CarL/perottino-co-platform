@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {Codex} from '@openai/codex-sdk';
 import {createEmployeeSession} from '../src/agent.mjs';
+import {startWorkspaceRuntime} from '../src/workspace-runtime.mjs';
 import {companySdkDecision} from '../src/company-decisions.mjs';
 import {createCompanyCosts} from '../src/company-costs.mjs';
 import {makeSqliteRecords} from '../src/foundation-records.mjs';
@@ -24,6 +25,22 @@ function respond(res,model,number,child,item) {
   ];
   res.writeHead(200,{'Content-Type':'text/event-stream'}).end(events.map((event,sequence_number)=>
     'event: '+event.type+'\ndata: '+JSON.stringify({...event,sequence_number})+'\n\n').join(''));
+}
+
+function offlineProvider(endpoint,socket) {
+  // Keep the deployed CLI, feature flags, model catalog and permission settings.
+  // Route all model calls to the test process and supply only synthetic credentials.
+  return class OfflineBedrock extends Codex {
+    constructor(options) {
+      options.config.model_providers['amazon-bedrock-runtime'].base_url='http://127.0.0.1:'+endpoint.address().port;
+      if (socket) assert.equal(options.env.PEROTTINO_WORKSPACE_SOCKET,socket);
+      for (const key of Object.keys(options.env))
+        if (key.startsWith('AWS_CONTAINER_') || key.startsWith('PEROTTINO_') || key==='GH_TOKEN') delete options.env[key];
+      if (socket) options.env.PEROTTINO_WORKSPACE_SOCKET=socket;
+      Object.assign(options.env,{AWS_ACCESS_KEY_ID:'AKIAXXXXXXXXXXXXXXXX',AWS_SECRET_ACCESS_KEY:'offline-fixture',AWS_EC2_METADATA_DISABLED:'true'});
+      super(options);
+    }
+  };
 }
 
 for (const mode of ['decision','employee'])
@@ -109,17 +126,7 @@ test('the native SDK meters two concurrent helpers and a resumed '+mode+' turn o
   await once(endpoint,'listening');
   t.after(()=>{both.resolve();endpoint.closeAllConnections();return new Promise(resolve=>endpoint.close(resolve));});
 
-  // Keep the deployed CLI, feature flags, model catalog and permission settings.
-  // Route all model calls to the test process and supply only synthetic credentials.
-  class OfflineBedrock extends Codex {
-    constructor(options) {
-      options.config.model_providers['amazon-bedrock-runtime'].base_url='http://127.0.0.1:'+endpoint.address().port;
-      for (const key of Object.keys(options.env))
-        if (key.startsWith('AWS_CONTAINER_') || key.startsWith('PEROTTINO_') || key==='GH_TOKEN') delete options.env[key];
-      Object.assign(options.env,{AWS_ACCESS_KEY_ID:'AKIAXXXXXXXXXXXXXXXX',AWS_SECRET_ACCESS_KEY:'offline-fixture',AWS_EC2_METADATA_DISABLED:'true'});
-      super(options);
-    }
-  }
+  const OfflineBedrock=offlineProvider(endpoint);
   const activity=[],usage=[],session=mode==='employee' ? createEmployeeSession() : {};
   t.after(()=>session.close?.());
   const decide=async()=>{
@@ -175,4 +182,75 @@ test('the native SDK meters two concurrent helpers and a resumed '+mode+' turn o
   assert.equal(directTokens,(firstDirectRequests+1)*15);
   assert.equal(subagentTokens,350);
   assert.equal(totalTokens,directTokens+subagentTokens);
+});
+
+test('the real CLI routes company commands only from the parent, including on resume',{timeout:60_000},async t=>{
+  const base=await mkdtemp(path.join(tmpdir(),'employee-parent-'));
+  const workspace=await startWorkspaceRuntime({base,employeeId:'ada',signal:t.signal});
+  const session=createEmployeeSession();
+  t.after(async()=>{await session.close();await workspace.close();await rm(base,{recursive:true,force:true});});
+  await workspace.setEnabled(true);
+  const modelId=process.env.PEROTTINO_BEDROCK_MODEL||'us.openai.gpt-6-sol';
+  const settings={modelId,networkAccess:true,reasoningEffort:'high'};
+  const context={kind:'pulse',nativeWorkspace:true,agent:{id:'ada',name:'Ada Reed'},runtime:{settings},allowed:['pass']};
+  const calls=[];
+  let parent,number=0,resumed=false,failure,helperFinished=false;
+  const endpoint=createServer(async(req,res)=>{
+    try {
+      const n=++number;
+      assert.ok(n<=10);
+      const chunks=[];
+      for await (const chunk of req) chunks.push(chunk);
+      const body=JSON.parse(Buffer.concat(chunks));
+      const call=(name,args)=>{
+        const tools=body.tools.flatMap(tool=>tool.type==='namespace' ? tool.tools.map(t=>({...t,namespace:tool.name})) : [tool]);
+        const tool=tools.find(t=>t.name===name);
+        assert.ok(tool,'Missing native tool '+name);
+        respond(res,modelId,n,-1,{type:'function_call',name,namespace:tool.namespace,status:'completed',
+          arguments:JSON.stringify(args),call_id:'call_'+n,id:'fc_'+n});
+      };
+      const done=()=>respond(res,modelId,n,-1,{type:'message',id:'msg_'+n,role:'assistant',status:'completed',
+        content:[{type:'output_text',text:'Done',annotations:[]}]});
+      const outputs=body.input.filter(item=>item.type==='function_call_output').map(item=>item.output);
+      const helper=body.input.some(m=>m.role==='user' && JSON.stringify(m.content).includes('Inspect sample'));
+      if (helper) {
+        if (!outputs.length) return call('exec_command',{cmd:'employee pass; employee reply; employee agenda.save',yield_time_ms:10_000});
+        assert.equal(outputs.at(-1).match(/parent thread/g)?.length,3);
+        helperFinished=true;
+        return done();
+      }
+      if (!resumed) {
+        if (!outputs.length) return call('spawn_agent',{message:'Inspect sample'});
+        if (outputs.length===1) return call('wait_agent',{targets:[JSON.parse(outputs[0]).agent_id],timeout_ms:10_000});
+        assert.ok(helperFinished);
+      }
+      if (calls.length<(resumed?2:1)) return call('exec_command',{cmd:'employee pass',yield_time_ms:10_000});
+      assert.match(outputs.at(-1),/parent command accepted/);
+      done();
+    } catch (error) {
+      failure??=error;
+      res.writeHead(400,{'Content-Type':'application/json'}).end('{"error":{"message":"Offline fixture failed."}}');
+    }
+  });
+  endpoint.listen(0,'127.0.0.1');
+  await once(endpoint,'listening');
+  t.after(()=>{endpoint.closeAllConnections();return new Promise(resolve=>endpoint.close(resolve));});
+  const OfflineBedrock=offlineProvider(endpoint,workspace.socket);
+  for (const prompt of ['Begin','Resume']) {
+    parent=undefined;
+    const unbind=workspace.bindCompanyTools(async op=>{
+      calls.push(op);
+      return {message:'parent command accepted'};
+    },()=>parent);
+    try {
+      await session.run(context,AbortSignal.timeout(25_000),OfflineBedrock,{settings,
+        instructions:'Process the sample.',threadKey:'sample',input:prompt,onParentThread:id=>{parent=id;},
+        employeeWorkspace:{name:context.agent.name,email:'ada@employees.invalid',path:workspace.path,
+          socket:workspace.socket,companyTurn:unbind.binding}});
+    } catch (error) { throw failure??error; }
+    finally {await unbind();}
+    assert.ifError(failure);
+    resumed=true;
+  }
+  assert.deepEqual(calls,['pass','pass']);
 });

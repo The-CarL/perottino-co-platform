@@ -401,7 +401,7 @@ export function createEmployeeSession() {
         signal.throwIfAborted();
         meter.begin();
         try {
-          result=await observeNativeTurn(thread,prompt,{signal},protocol.onNativeActivity??(()=>{}),meter);
+          result=await observeNativeTurn(thread,prompt,{signal},protocol.onNativeActivity??(()=>{}),meter,protocol.onParentThread);
           signal.throwIfAborted();
           if (!result.usage) throw new Error('Native model stream ended before turn completion.');
           observeCommands(result);

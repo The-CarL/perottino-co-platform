@@ -137,6 +137,9 @@ export function makeCompanyJournal({ records, decisionChecks, now = Date.now }) 
         entry.lastAttempt = input.attemptId;
         entry.failures++;
         entry.retryAt = now() + Math.min(300_000, 2000 * 2 ** Math.min(8, entry.failures));
+        if (['mail','message','pulse'].includes(input.kind)) events.push(...eventRows('turn.interrupted',{
+          actor:id,employeeId:id,turnId:sk,status:'interrupted',reasonCode:entry.failures>=3 ? 'retry_limit' : 'retry_pending',
+        },[sk,input.attemptId]));
         if (entry.failures===3 && pending) events.push(...toolEvent(id,sk,entry.count-1,pending,'unknown'));
         if (entry.failures === 3 && ['plan','close','task','review','blocker'].includes(input.kind)) {
           const resource = ['plan','close'].includes(input.kind) ? 'goal' : 'task';

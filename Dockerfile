@@ -41,7 +41,7 @@ RUN ln -s /app/scripts/employee-inbox.mjs /usr/local/bin/employee-inbox \
     && ln -s /app/scripts/employee.mjs /usr/local/bin/employee
 COPY src/company-settings.mjs src/inference-settings.mjs src/resident-cadence.mjs src/workspace-checkpoint.mjs ./src/
 COPY src/workspace-runtime.mjs src/workspace-browser.mjs src/company-principles.mjs src/role-diagnostics.mjs src/project-git-review.mjs ./src/
-COPY src/employee-turn.mjs src/conversations.mjs src/reorg-direction.mjs src/inbox-health.mjs ./src/
+COPY src/employee-turn.mjs src/employee-reply.mjs src/conversations.mjs src/reorg-direction.mjs src/inbox-health.mjs ./src/
 COPY --from=dependencies /build/node_modules ./node_modules
 COPY src/browser-outcome.mjs src/telemetry.mjs src/company-worker.mjs src/company-capabilities.mjs src/mail-workspace.mjs src/file-limits.mjs src/payment-request-input.mjs src/project-source.mjs src/company-decisions.mjs src/company-governance.mjs src/company-agenda.mjs src/request-id.mjs src/company-work.mjs src/company-run.mjs src/company-notifications.mjs src/company-events.mjs src/foundation-records.mjs src/resident.mjs src/employee-store.mjs src/employee-identity.mjs src/headcount.mjs src/cloud-store.mjs src/agent.mjs src/aws-denials.mjs src/native-activity.mjs src/turn-meter.mjs src/codex-traces.mjs src/model-usage.mjs src/agentcore-browser.mjs src/browser.mjs src/renderer.mjs src/private-socket.mjs src/executive.mjs ./src/
 RUN chmod -R a+rX,go-w src scripts package.json reference \

@@ -6,6 +6,7 @@ const agendaSignalLabels = {
   repeated_failure: 'Repeated failures',
   missing_evidence: 'Missing completion evidence',
   overdue_check: 'Overdue check',
+  missing_reminder: 'Work has no reminder',
 };
 
 function agendaState(agenda,employee) {
@@ -15,11 +16,13 @@ function agendaState(agenda,employee) {
 
 function needsAttention(employee,agenda) {
   const {compute,chat,mail,unresolved} = employee.health || {};
-  return Boolean(agenda.lastDecision?.deferred || agenda.signals?.length || unresolved?.length ||
+  return Boolean(agenda.recoveries?.length || agenda.lastDecision?.deferred || agenda.signals?.length || unresolved?.length ||
     [compute,chat,mail].some(value=>['overdue','delayed','uncertain','stop_pending'].includes(value)));
 }
 
 function nextWakeReason(agenda) {
+  if (agenda.signals?.includes('missing_reminder')) return 'No reminder scheduled';
+  if (agenda.recoveries?.length) return 'Pending recovery';
   const personal=personalReminder(agenda);
   const check=agenda.waitingForDirection?.checkAt;
   if (check!=null && (personal==null || check<personal))
@@ -38,7 +41,13 @@ function agendaReference(agenda,entry) {
 
 function workSummary(agenda,full,employee) {
   const lines = [];
+  for (const {turnId,channel,failures,retryAt} of agenda.recoveries ?? []) {
+    const retry=failures>=3 ? 'Retry limit reached' : retryAt>Date.now() ? 'Retry after '+clockTime(retryAt) : 'Recovery pending';
+    lines.push(['Turn interrupted',el('a',{href:routeTo('activity',{turnId})},
+      ({mail:'Email',chat:'Chat',timer:'Reminder'})[channel]+' · '+failures+' of 3 attempts failed · '+retry)]);
+  }
   if (agenda.eventDriven) {
+    if (agenda.lastDecision?.reasonCode==='retry_limit') lines.push(['Retry limit','3 attempts failed. Review the recovery note.']);
     if (agenda.lastDecision) lines.push([agenda.lastDecision.deferred ? 'Deferred' : 'Last decision',
       agendaReference(agenda,agenda.lastDecision)]);
     if (agenda.lastEvidence) lines.push(['Employee evidence',agendaReference(agenda,agenda.lastEvidence)]);
@@ -129,11 +138,14 @@ function observedTurns(events,employeeId) {
     if (employeeId && employeeId!==actor) continue;
     const first = Date.parse(items.at(-1).at);
     const last = Date.parse(items[0].at);
-    const failures = items.some(event=>['failed','denied','unknown','rejected'].includes(event.status) ||
+    const interrupted=items.find(event=>['turn.interrupted','model.failed'].includes(event.kind));
+    const saved=items.find(event=>event.kind==='agenda.saved');
+    const failures = items.some(event=>event.kind!=='model.failed' && ['failed','denied','unknown','rejected'].includes(event.status) ||
       ['aws.denied','turn.deferred'].includes(event.kind));
     const result = items.some(event=>event.kind==='turn.deferred') ? 'Deferred'
-      : failures ? 'Check actions' : items.some(event=>event.kind==='agenda.saved') ? 'Agenda saved' : 'Observed';
-    turns.push({id,items,actor,first,last,result,failures});
+      : interrupted && (!saved || saved.at<interrupted.at) ? 'Interrupted'
+      : failures ? 'Check actions' : interrupted ? 'Recovered' : saved ? 'Agenda saved' : 'Observed';
+    turns.push({id,items,actor,first,last,result,failures:failures || result==='Interrupted'});
   }
   return turns;
 }

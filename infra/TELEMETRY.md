@@ -60,6 +60,8 @@ Filter Activity by `native.subagent` to see Codex helper operations under the pa
 
 A native callback consumes the pinned Codex SDK’s shell and file-change lifecycle events. It records an opaque item ID, observed state, and an exit code or file count when supplied. Simple commands may be labeled as tests, Git commits and pushes, or GitHub PR operations. A successful shell exit describes that command. A provider receipt establishes the state of the remote PR, deployment or email. An interrupted stream records an unknown outcome for an open item when possible. A start without a terminal record leaves the outcome unconfirmed. A recording outage emits a telemetry failure and the employee can continue its work.
 
+A direct failed model attempt records `model.failed` with its usage receipt. A delivery retry records `turn.interrupted` in the journal. Both can describe the same incident. Use the employee’s current agenda for pending recoveries and absent or overdue personal reminders. Successful recovery clears the current warning and preserves event history.
+
 Company tool starts and returns are committed with their employee journal entries. The timeline links an available trace ID and resource identifiers such as a chat thread, PR and SHA or file checksum and version. Messages, command lines, output, diffs and paths stay in their appropriate company records and employee workspace.
 
 ## Local development

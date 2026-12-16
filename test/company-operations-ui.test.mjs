@@ -5,7 +5,7 @@ import { chromium } from 'playwright-core';
 import { hashPassword } from '../src/auth.mjs';
 import { createCloudHandler } from '../src/cloud-api.mjs';
 import { createCompanyService } from '../src/company-service.mjs';
-import { eventRows } from '../src/company-events.mjs';
+import { eventRows, withEmployeeTurn } from '../src/company-events.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 
 async function ownerPortal(t,company) {
@@ -222,9 +222,59 @@ test('owner tracks the latest decision, separate evidence and reason for waking 
   await page.goto(origin+'/chat#dashboard');
   await button(/1 Needs attention/).click();
   await dev.getByText('Deferred',{exact:true}).waitFor();
+  await dev.getByText('3 attempts failed. Review the recovery note.').waitFor();
   await dev.getByText(/Reminder .* or an earlier message/).waitFor();
   await dev.getByRole('button',{name:/Smoke test/}).waitFor();
   assert.doesNotMatch(await dev.innerText(),/pending operation/);
+  await fits();
+  assert.deepEqual(errors,[]);
+});
+
+test('an interrupted delivery shows retry progress in the dashboard and clears on recovery',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const people=[
+    {id:'ceo',handle:'lee',name:'Lee Howard',role:'Founder liaison',desiredState:'active'},
+    {id:'dev',handle:'cam',name:'Cam Voss',role:'Product engineer',managerId:'ceo',desiredState:'active'},
+  ];
+  const store={listEmployees:()=>people,employee:id=>people.find(p=>p.id===id)};
+  const company=createCompanyService({records,store});
+  const run=(op,args)=>company.execute('dev',op,args);
+  const id='a'.repeat(64);
+  await run('journal.get',{id,expectedRevision:0,source:{channel:'timer'}});
+  const failure={id,kind:'pulse',attemptId:'private-id'};
+  const {entry}=await run('journal.fail',failure);
+  await run('journal.fail',failure);
+  const replacement=createCompanyService({records,store});
+  const summary=async actor=>(await replacement.execute(actor,'agenda.summaries',{employeeIds:['dev']})).agendas[0];
+  const pending=await summary('owner');
+  assert.deepEqual(pending.recoveries,[{turnId:id,channel:'timer',failures:1,retryAt:entry.retryAt}]);
+  assert.ok(!('recoveries' in await summary('ceo')));
+  const {events}=await company.execute('owner','activity.timeline',{kind:'turn.interrupted',turnId:id});
+  assert.equal(events.length,1);
+  assert.doesNotMatch(JSON.stringify([events,pending]),/private-id/);
+  const {origin,page,errors,button,fits}=await ownerPortal(t,replacement);
+  await page.goto(origin+'/chat#dashboard');
+  await button(/1 Needs attention/).click();
+  const row=page.locator('.agenda-summary');
+  await row.getByText('Turn interrupted',{exact:true}).waitFor();
+  await row.getByText(/1 of 3 attempts failed/).waitFor();
+  await row.getByText('Unresolved browser actions',{exact:true}).waitFor();
+  assert.doesNotMatch(await row.innerText(),/Quiet until/);
+  await page.setViewportSize({width:360,height:740});
+  await fits();
+  await row.getByRole('link',{name:'Cam Voss'}).click();
+  await page.locator('.agenda-detail').getByText(/1 of 3 attempts failed/).waitFor();
+  await page.getByRole('link',{name:'Turn timeline'}).click();
+  await button(/Cam Voss.*Interrupted/).waitFor();
+  await withEmployeeTurn('dev',id,()=>run('agenda.save',{requestId:'recovered',expectedRevision:0,focus:'Complete',goals:[],tasks:[],
+    state:'standby',eventDriven:true,nextWakeAt:null,reason:'Finished the work.',decision:'Complete'}));
+  assert.ok(!('recoveries' in await summary('owner')));
+  await page.reload();
+  await button(/Cam Voss.*Recovered/).waitFor();
+  await page.goto(origin+'/chat#dashboard');
+  await button(/0 Needs attention/).waitFor();
+  await page.getByText('Quiet until a message arrives').waitFor();
   await fits();
   assert.deepEqual(errors,[]);
 });
