@@ -122,6 +122,7 @@ try {
     const stats = fs.statSync(dir);
     if (!stats.isDirectory() || stats.uid !== process.getuid()) process.exit(1);
     fs.accessSync(dir,fs.constants.W_OK);
+    fs.accessSync(dir+'/checkpoint',fs.constants.W_OK);
   `]);
   // The broker persists the heartbeat before the worker receives its acknowledgement and logs it.
   const until=Date.now()+8_000;
@@ -135,6 +136,7 @@ try {
   const identity={service:'resident',scope:'11111111-1111-4111-8111-111111111111-example',agent_id:'ceo',ecsTaskId:'a'.repeat(32)};
   assert.deepEqual(events,[
     {...identity,operation:'resident.start',generation:1},
+    {...identity,operation:'resident.restore',generation:1,restored:0,skipped:0},
     {...identity,operation:'resident.heartbeat',status:'idle'},
   ],'An idle employee emits its lifecycle records without polling, model, or metric events');
   stop(idleEmployee);
