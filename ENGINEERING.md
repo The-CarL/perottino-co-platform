@@ -9,7 +9,7 @@ Carlo owns the AWS account, company mandate, spending authority and release deci
 
 Track open platform features and their next steps here. Keep the item numbers stable so we can refer to a feature by number.
 
-**Current focus** — Evaluate the opt-in Codex employee runtime (#8) before switching the hosted installation. Existing priorities include #1 GitHub review and merge, #2 production outbound email, and #5 CFO-approved prepaid Visa purchases. Mobile publishing (#3) and cross-service agent identity (#4) are deferred.
+**Current focus** — Evaluate the opt-in Codex employee runtime (#8) before switching the hosted installation. Existing priorities include #1 GitHub review and merge, #2 production outbound email, and #5 CFO-approved prepaid Visa purchases. Delegating ongoing operations (#9) is a high-priority gap in the company design. Mobile publishing (#3) and cross-service agent identity (#4) are deferred.
 
 1. [ ] **Independent GitHub review and merge.** The review tooling is built. Carlo’s next step is to install the reviewer App on the projects repository and enroll its credentials in Secrets Manager. On the next requested hosted run, a peer should test the submitted commit, approve it through the App, and merge the approved commit under branch protection. The CEO should report the merge SHA on that run’s founder thread. [Reviewer App setup](infra/PROJECTS.md#enroll-the-github-reviewer)
 2. [ ] **Production outbound email.** SES production access was confirmed in the assessment region. Evaluate a provider that permits lawful, automated first-contact business email. Plan for 50–100 external messages per day across the company. Each agent should send from its own address, and replies should follow the existing inbound SES route to the same dashboard thread. Verify that the outbox records delivery failures and complaints and honors opt-outs across agents. [Current email setup](infra/INBOUND-EMAIL.md)
@@ -26,6 +26,15 @@ Track open platform features and their next steps here. Keep the item numbers st
 8. [ ] **Let each employee work directly in a persistent Codex workspace.** Keep one dedicated Fargate task per employee. Replace repeated platform decisions with native multi-tool turns, resume related conversations and allow indefinite quiet when there is no work. [Design and implementation plan](infra/EMPLOYEE-RUNTIME.md)
 
    Implemented behind the [installation setting](infra/HOSTED.md#choosing-the-employee-runtime). Local checks cover one streamed CLI turn, a second delivery on the same thread, a delegated assignment, idle time, interrupted sends and configuration changes. The model endpoint is simulated. Hosted Bedrock validation, the three-way comparison and cutover remain open.
+
+9. [ ] **Delegate ongoing responsibility beyond launch.** When planning a launch, the CEO and managers should identify who will operate the product, assign or hire employees to own recurring responsibilities, and agree on which decisions each owner can make independently and when to escalate. Let the company choose its structure and staffing. Temporary Codex subagents can help with bounded work. Each employee retains their mandate, inbox and working history across turns.
+
+   **Acceptance scenario** — Ask the company to establish customer support for a live product. Engineering builds the support backend and queue. A designated employee owns customer communication and resolution. The founder can see who owns the queue and which issues are open.
+
+   After launch, let the support employee go idle. Submit two tickets through the customer channel without prompting the team. Verify that incoming work wakes the employee and that both tickets close with a visible history and no founder or CEO coordination.
+
+   - **Routine request.** Support answers the customer and closes the ticket independently.
+   - **Product defect.** Support engages engineering, tracks the fix, verifies it and follows up with the customer. Once the queue is clear, the employee can wait quietly for new work.
 
 ## Current delivery decisions
 
