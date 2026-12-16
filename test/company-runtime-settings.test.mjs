@@ -175,7 +175,7 @@ test('settings expose current defaults and bounds and reject malformed cadence o
   const config=await run('owner','settings.get',{});
   const defaults={pulseSeconds:15,emailPollSeconds:15,groupPollSeconds:15,configPollSeconds:30,
     initiativeSeconds:120,dependencySeconds:120,standbySeconds:900,sessionSeconds:1800,checkpointSeconds:60,
-    recentSteps:20,maxSteps:100,inactivitySeconds:300,autoContinue:true,inactivityRecovery:true,inboxAwareness:true,
+    recentSteps:20,maxSteps:500,inactivitySeconds:300,autoContinue:true,inactivityRecovery:true,inboxAwareness:true,
     reasoningEffort:'high',modelId:models[0]};
   const effective=(await run('ceo','settings.effective',{})).settings;
   for (const [k,v] of Object.entries(defaults)) {
@@ -183,6 +183,7 @@ test('settings expose current defaults and bounds and reject malformed cadence o
     assert.equal(effective[k],v,k);
   }
   assert.deepEqual(config.ranges.maxSteps,[1,500]);
+  await assert.rejects(publish('over-limit',{maxSteps:501},'employee','engineer'),{status:400});
   assert.deepEqual(config.modelIds,models);
   for(const [key,[min,max]] of Object.entries(config.ranges)) {
     for (const invalid of [min-1,max+1,min+0.1,String(min)]) {

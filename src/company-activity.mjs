@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { activeEmployeeTurn, eventRows, validGuidance } from './company-events.mjs';
 import { operationFailure } from './telemetry.mjs';
-import { nativeActionNames } from './native-activity.mjs';
+import { nativeActionNames, subagentActions } from './native-activity.mjs';
 import { validDenials } from './aws-denials.mjs';
 import { inCompanyRun } from './company-run.mjs';
 
@@ -30,12 +30,14 @@ export async function recordRoleDenial({records,actor,requestId,error}) {
 export async function recordNativeActivity({records,actor,input}) {
   if (actor==='owner') throw problem(403,'Only a bound employee can report native activity.');
   const {kind,itemId,turnId,status,exitCode,fileCount,action,guidance,denials}=input;
-  if (!hash.test(turnId??'') || !hash.test(itemId??'') || !['native.shell','native.file'].includes(kind) ||
+  if (typeof turnId!=='string' || !hash.test(turnId) || typeof itemId!=='string' || !hash.test(itemId) ||
+      !['native.shell','native.file','native.subagent'].includes(kind) ||
       !['started','succeeded','failed','unknown'].includes(status) ||
       Object.keys(input).some(k=>!['kind','itemId','turnId','status','exitCode','fileCount','action','guidance','denials'].includes(k)) ||
       (denials!==undefined && (kind!=='native.shell' || status==='started' || !validDenials(denials))) ||
       (guidance!==undefined && !validGuidance(guidance)) ||
-      (action!==undefined && (kind!=='native.shell' || !nativeActionNames.has(action))) ||
+      (kind==='native.subagent' ? !subagentActions.has(action) :
+        action!==undefined && (kind!=='native.shell' || !nativeActionNames.has(action))) ||
       (exitCode!==undefined && (kind!=='native.shell' || !Number.isInteger(exitCode) || Math.abs(exitCode)>255)) ||
       (fileCount!==undefined && (kind!=='native.file' || !Number.isSafeInteger(fileCount) || fileCount<0)))
     throw problem(400,'Invalid native activity metadata.');

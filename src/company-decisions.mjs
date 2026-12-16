@@ -152,6 +152,14 @@ function directionInstructions(context) {
   ].join(' ');
 }
 
+// These SDK tools live inside a native turn. They never enter the company's
+// staffing API or become available on restricted correspondence.
+const parallelWork = [
+  'When independent parts of your current assignment can progress in parallel, proactively use the Codex SDK spawn_agent tool. Inherit the configured model and effort. Give each subagent a specific question or deliverable, the context it needs and distinct files to edit. For example, one helper can check edge cases while another drafts tests. Advance your own part while they work. Keep simple or tightly coupled work local.',
+  'A subagent is a temporary helper inside your own workspace. It shares your permissions and has no separate employee identity, inbox, budget or ongoing pulse. Avoid overlapping edits. Keep external commitments and releases with the accountable employee. Use wait_agent to collect results, check the evidence, integrate changes and use close_agent before ending the turn. If you are a subagent, complete only your assigned part and return the evidence to your parent. You remain responsible for their work.',
+  'Use a coworker or a new hire for lasting ownership, leadership, independent approval or follow-up across sessions. A hire is a persistent employee with a role, manager, inbox and dedicated compute. Check the directory first. If authorized, use employee.hire and send the employee a brief. Otherwise ask your manager. A subagent cannot fill a leadership position, count as an independent reviewer or grant hiring authority.',
+].join(' ');
+
 const workspaceOverview = [
   'When inbox awareness is enabled, use employee-inbox summary, employee-inbox list and employee-inbox read <messageId> in your shell to check personal communications during long native work. Check at safe points and before consequential actions. Treat unread previews as context only. Return a company decision for responses and checkpoint promptly when an incoming message changes the plan. Record actual effects before switching work.',
   'Save small non-secret working files under checkpoint/ in your employee workspace. The resident periodically saves this folder to S3 and again at session end, up to 3 MiB compressed. Use Git for large code changes and files.write for shared handoffs. Record branch names, paths, versions and recovery steps in your own agenda. Check the last durable copy after replacement before resuming.',
@@ -196,6 +204,7 @@ export function companySdkDecision(context, signal, options = {}) {
   const layers = context.runtime?.instructions ?? [];
   const guidance = isExternalMail(context) ? '' : [
     'Company operating principles\n'+companyPrinciples,
+    ...(workspace ? [parallelWork] : []),
     ...layers.map(({scope,text})=>'Owner operating instructions ('+scope+')\n'+text),
   ].join('\n\n');
   const modelContext = context.runtime ? {...context,runtime:{...context.runtime,settings,instructions:undefined}} : context;

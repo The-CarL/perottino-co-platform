@@ -123,7 +123,7 @@ function modelUsagePanel(token) {
   }
   for (const control of [start,end,group]) control.onchange=()=>output.replaceChildren();
   return panel('Employee model usage',el('div',{class:'panel-pad usage-controls'},
-    el('p',{class:'section-note'},'Review this run’s token counts and provisional cost estimates. Leave dates blank for this month in UTC.'),
+    el('p',{class:'section-note'},'These estimates use employee SDK reports and can omit subagent usage. Leave dates blank for this month in UTC.'),
     el('div',{class:'resource-toolbar'},field('Group by',group),field('From (UTC)',start),field('Until (exclusive, UTC)',end),runButton),
     output));
 }

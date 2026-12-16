@@ -11,6 +11,7 @@ const commands = [
   ['github.pr.merge', /^gh pr merge(?: |$)/],
 ];
 export const nativeActionNames = new Set(commands.map(([name])=>name));
+export const subagentActions = new Set(['spawn_agent','send_input','wait','resume_agent','close_agent']);
 function shellAction(raw) {
   if (typeof raw!=='string' || raw.length>8192) return undefined;
   // Some SDKs render shell argv as a single quoted literal. Accept only this
@@ -37,20 +38,24 @@ export async function observeNativeTurn(thread,prompt,options,publish) {
       if (!['item.started','item.completed'].includes(event.type)) continue;
       const item=event.item;
       if (event.type==='item.completed' && item.type==='agent_message') finalResponse=item.text;
-      const kind=item.type==='command_execution' ? 'native.shell' : item.type==='file_change' ? 'native.file' : null;
-      if (!kind) continue;
-      const itemId=createHash('sha256').update(JSON.stringify([attempt,item.id])).digest('hex');
-      const action = kind==='native.shell' ? shellAction(item.command) : undefined;
+      // A collaboration item can contain prompts, child thread IDs and entire
+      // responses. Record only the SDK operation and its own lifecycle.
+      const subagent=item.type==='collab_tool_call' && subagentActions.has(item.tool);
+      const kind=subagent ? 'native.subagent' : item.type==='command_execution' ? 'native.shell' :
+        item.type==='file_change' ? 'native.file' : null;
+      if (!kind || typeof item.id!=='string' || !item.id) continue;
+      const itemId=createHash('sha256').update(JSON.stringify([attempt,kind,item.id])).digest('hex');
+      const action = subagent ? item.tool : kind==='native.shell' ? shellAction(item.command) : undefined;
       const activity = {kind,itemId,...(action && {action})};
       if (event.type==='item.started') {
         open.set(itemId,activity);
         await emit({...activity,status:'started'});
       } else {
         open.delete(itemId);
-        const exit=Number.isInteger(item.exit_code);
+        const exit=kind==='native.shell' && Number.isInteger(item.exit_code);
         const status=item.status==='failed' || (exit && item.exit_code!==0) ? 'failed' :
           item.status==='completed' ? 'succeeded' : 'unknown';
-        items.push({type:item.type,status:item.status,...(exit && {exit_code:item.exit_code})});
+        if (!subagent) items.push({type:item.type,status:item.status,...(exit && {exit_code:item.exit_code})});
         // Stack event queries can succeed while reporting a failed resource action.
         // Keep those observations separate from the exit status of the shell.
         const denials=kind==='native.shell' ? awsDenials(item.command,item.aggregated_output) : [];

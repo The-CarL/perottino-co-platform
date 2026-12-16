@@ -285,7 +285,7 @@ async function openThread(base, region, model, protocol, CodexImplementation) {
       model_providers: { 'amazon-bedrock-runtime': { aws: { region } } },
       ...(!employeeWork && { default_permissions: 'decision', permissions: { decision: { network: { enabled: false } } } }),
       web_search: 'disabled', shell_environment_policy: shellEnvironment,
-      features: { shell_tool: Boolean(employeeWork), unified_exec: Boolean(employeeWork), multi_agent: false, plugins: false, apps: false,
+      features: { shell_tool: Boolean(employeeWork), unified_exec: Boolean(employeeWork), multi_agent: Boolean(employeeWork), plugins: false, apps: false,
         view_image: false, goals: false },
     },
     // The legacy read-only mode permits reading all files. Restrict local tool reads

@@ -88,6 +88,7 @@ test('owner can trace work, inspect unread counts without claiming messages, and
   await fits();
   const field = name=>modal.getByLabel(name,{exact:true});
   assert.equal(await field('Maximum steps per pulse').getAttribute('max'),'500');
+  assert.equal(await field('Maximum steps per pulse').getAttribute('placeholder'),'Default · 500');
   for (const key of ['DM','Email','Group']) assert.equal(
     await field(key+' polling interval (seconds)').getAttribute('placeholder'),'Default · 15');
   await field('DM polling interval (seconds)').fill('10');

@@ -373,7 +373,7 @@ function eventList(events, audited = false, compact = false, links) {
     { class: 'rows' },
     events.map((event) => {
       const denial = event.kind==='aws.denied';
-      const title = ({'aws.denied':'AWS permission failure','native.shell':'Shell command','native.file':'File edit','tool.executed':'Tool call'})[event.kind] || label(event.kind);
+      const title = ({'aws.denied':'AWS permission failure','native.shell':'Shell command','native.file':'File edit','native.subagent':'SDK subagent','tool.executed':'Tool call'})[event.kind] || label(event.kind);
       const who = event.actor ? employeeName(event.actor) : '';
       const people = [who, event.employeeId && event.employeeId!==event.actor && employeeName(event.employeeId)].filter(Boolean).join(' → ');
       const details = [people, date(event.at || event.createdAt), event.status && label(event.status),
@@ -497,7 +497,7 @@ async function activityPage(token) {
   const filters = Object.fromEntries(['employeeId','kind','status','turnId','since','until']
     .map(key=>[key,routeOption(key)]).filter(([,value])=>value));
   const employee=optionSelect('employeeId',[['','All employees'],['owner','Owner'],...roster.map(a=>[a.id,a.name+' · '+a.role])],filters.employeeId,false);
-  const kinds=['turn.started','turn.deferred','aws.denied','native.shell','native.file','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved','browser.action','browser.resolved'];
+  const kinds=['turn.started','turn.deferred','aws.denied','native.shell','native.file','native.subagent','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved','browser.action','browser.resolved'];
   const kind=textControl('kind',filters.kind,{required:false,max:80});
   kind.setAttribute('list','activity-kinds');
   const statuses=['started','succeeded','rejected','failed','denied','unknown'];

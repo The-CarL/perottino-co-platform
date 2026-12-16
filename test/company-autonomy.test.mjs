@@ -100,7 +100,7 @@ function captureDecisions() {
         const context = JSON.parse(data);
         const agenda=choices.find(op=>op.properties.op.enum[0]==='agenda.save')?.properties.input;
         calls.set(context.agent.id,{guidance,operations,hire,agenda,owner:this.config.developer_instructions,
-          shell:this.config.features.shell_tool,context});
+          shell:this.config.features.shell_tool,multiAgent:this.config.features.multi_agent,context});
         return {finalResponse:JSON.stringify({decision:{op:'pass',input:{}}})};
       }};
     }
@@ -118,6 +118,8 @@ test('SDK guidance follows the current office, retains owner instructions and le
     const {guidance,operations,owner} = calls.get(actor.id);
     assert.match(owner,/Use our release checklist/);
     assert.ok(owner.includes(defaultCompanyPrinciples));
+    assert.equal(calls.get(actor.id).multiAgent,false);
+    assert.doesNotMatch(owner,/spawn_agent/);
     assert.match(guidance,/try another authorized approach/);
     assert.match(guidance,/stand by quietly/);
     for (const op of ['ask.manager','dm.send','mail.send','mail.reply']) assert.ok(operations.includes(op),op);
@@ -177,6 +179,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
     assert.equal(context.kind,'mail');
     assert.equal(context.trustedOwner,trustedOwner);
     assert.equal(shell,trustedOwner);
+    assert.equal(calls.get(chief.id).multiAgent,trustedOwner);
     if (!trustedOwner) {
       assert.equal(calls.get(chief.id).owner,undefined);
       assert.equal(context.nativeWorkspace,undefined);
@@ -210,7 +213,10 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
   assert.equal(await pulse(report,{mode:'bedrock',nativeWorkspace:true,decide}),'worked');
   const peer = calls.get(report.id);
   assert.equal(peer.shell,true);
-  for (const {guidance,owner,context} of [trustedBrief,peer]) {
+  for (const {guidance,owner,context,multiAgent} of [trustedBrief,peer]) {
+    assert.equal(multiAgent,true);
+    assert.match(owner,/Codex SDK spawn_agent.*inbox, budget or ongoing pulse/);
+    assert.match(owner,/persistent employee.*employee\.hire.*cannot fill a leadership position.*independent reviewer/);
     assert.match(owner,/Keep the reporting API private/);
     assert.match(owner,/Delegate each launch to a named lead\./);
     assert.ok(!owner.includes(defaultCompanyPrinciples));

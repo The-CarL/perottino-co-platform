@@ -31,7 +31,7 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
   if(!modelIds?.length) throw new Error('Missing Bedrock model configuration');
   const defaults={companyPrinciples:defaultCompanyPrinciples,modelId:modelIds[0],reasoningEffort:'high',xhighModelIds:[],
     pulseSeconds:15,emailPollSeconds:15,groupPollSeconds:15,configPollSeconds:30,initiativeSeconds:120,dependencySeconds:120,
-    standbySeconds:900,sessionSeconds:1800,checkpointSeconds:60,inactivitySeconds:300,maxSteps:100,recentSteps:20,
+    standbySeconds:900,sessionSeconds:1800,checkpointSeconds:60,inactivitySeconds:300,maxSteps:settingRanges.maxSteps[1],recentSteps:20,
     networkAccess:true,autoContinue:true,inboxAwareness:true,inactivityRecovery:true,
     mandate:'Stand by until you receive a brief or assignment. Then pursue the outcome independently, verify the result and report back.'};
   const isModel=v=>modelIds.includes(v);

@@ -76,7 +76,7 @@ test('idle polling honors independent DM, group, mail and configuration clocks w
   assert.deepEqual(polls,[[0,'dm','group','mail'],[10],[15,'dm'],[25],[30,'dm','group'],[40],[45,'dm','mail']]);
 });
 
-test('a 100-decision session reuses SDK state and keeps absolute receipts outside the three-step context',async t=>{
+test('the default 500-decision session reuses SDK state and keeps absolute receipts outside the three-step context',async t=>{
   const {pulse,exec}=fixture(t);
   await exec('owner','settings.update',{requestId:'narrow',settings:{recentSteps:3}});
   let calls=0, turnId, session, closed=0;
@@ -87,17 +87,18 @@ test('a 100-decision session reuses SDK state and keeps absolute receipts outsid
       session.close=()=>{closed++;};
     }
     assert.equal(options.session,session);
-    assert.equal(ctx.remainingDecisions,100-calls);
+    assert.equal(ctx.remainingDecisions,500-calls);
     assert.equal((ctx.stepOffset ?? 0)+ctx.steps.length,calls);
     assert.equal(ctx.steps.length,Math.min(calls,3));
     calls++;
-    return calls===100 ? choice('pass') : choice('conversations.list');
+    assert.equal(ctx.allowed.includes('conversations.list'),calls<500);
+    return calls===500 ? choice('pass') : choice('conversations.list');
   }),'worked');
-  assert.equal(calls,100);
+  assert.equal(calls,500);
   assert.equal(closed,1);
   const {entry}=await exec('ceo','journal.get',{id:turnId,recentSteps:3});
-  assert.equal(entry.count,100);
-  assert.equal(entry.offset,97);
+  assert.equal(entry.count,500);
+  assert.equal(entry.offset,497);
   assert.equal(entry.steps.at(-1).result.finished,true);
   const {entry:earlier}=await exec('ceo','journal.get',{id:turnId,recentSteps:2,offset:12});
   assert.equal(earlier.steps[0].decision.op,'conversations.list');

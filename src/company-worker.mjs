@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { roleDiagnostics } from './role-diagnostics.mjs';
 import { retirementTeam } from './headcount.mjs';
 import { isChiefExecutive } from './executive.mjs';
-import { inferenceSettings, inferenceActivity } from './inference-settings.mjs';
+import { inferenceSettings, inferenceActivity, settingRanges } from './company-settings.mjs';
 import { heartbeatMs, leaseMs, inboxClock, personalTime, reminders, watchTurn } from './resident-cadence.mjs';
 
 export { inferenceSettings };
@@ -353,7 +353,8 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
       // A one-step budget may take one action, then gets a terminal-only
       // decision with its result. Also finish interrupted turns when the owner
       // lowered the allowance after the previous tool was already dispatched.
-      const limit=Math.max(2,settings.maxSteps ?? 100,Math.min(500,stepCount(entry)+1));
+      const maxSteps=settings.maxSteps ?? settingRanges.maxSteps[1];
+      const limit=Math.max(2,maxSteps,Math.min(settingRanges.maxSteps[1],stepCount(entry)+1));
       let yieldReason, sawUnread=false;
       for (let index=Math.max(0,stepCount(entry)-1);index<limit;index++) {
         let staged=stepAt(entry,index);
@@ -399,7 +400,7 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
             ...(trusted && {remainingMs:remainingMs()})};
           // A reserved closing call after the action budget can only checkpoint
           // or communicate the result. Do not grant another native execution.
-          if (index >= (settings.maxSteps ?? 100) || remainingMs()<15_000) delete modelContext.nativeWorkspace;
+          if (index >= maxSteps || remainingMs()<15_000) delete modelContext.nativeWorkspace;
           // Native commands may run inside decide(), before journal.stage.
           // Recheck the owner's settings and SOUL at every SDK boundary.
           if (monitor.stale() || (await execute('journal.guidance',turn)).stale) {

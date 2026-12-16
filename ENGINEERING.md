@@ -37,7 +37,7 @@ Every resident runs its own loop. The owner can publish changes at company, role
 | Configuration | 30 s | Check for new guidance during work. |
 | Initiative and dependency | 120 s each | Personal reminder and follow-up on an external dependency. |
 | Standby | 900 s | Ceiling for progressive idle backoff. Explicit reminders can set another time. |
-| Steps and duration | 100, 30 min | Up to 500 decisions and four hours per session. A step may execute multiple native commands. |
+| Steps and duration | 500, 30 min | Up to 500 decisions and four hours per session. A step may execute multiple native commands. |
 | Recent receipts | 20 | Latest journal entries supplied to the model, also bounded by bytes. Older entries are paginated. |
 | Workspace checkpoint | 60 s | Save changed selected files to private storage during native work and on exit from a turn. |
 | Inactivity | 300 s | Interrupt a silent model and retry from the journal. An active command may run to the session deadline. |
@@ -45,6 +45,8 @@ Every resident runs its own loop. The owner can publish changes at company, role
 Automatic continuation, inbox awareness and inactivity recovery default to enabled. A running model can check its inbox with the resident command. The watcher supplies metadata at the next decision and lets personal work yield for deliveries. An in-flight provider call or shell command can delay a reply beyond the poll interval. Reading a message never completes it. Long turns renew leases while the employee owns the delivery. Restricted external mail runs in isolation.
 
 Native decisions share one SDK thread within a session for up to 20 steps. A model, effort or instruction change, a failed decision or a session boundary starts a fresh thread. Durable decisions, receipts and the personal agenda remain available. File recovery covers only the [checkpoint directory](infra/RESIDENT-TOOLS.md#resume-selected-work-files). Git and the corporate drive hold larger deliverables.
+
+Every trusted native workspace receives the same Codex subagent guidance, including executives and individual contributors. A resident may split independent work within a single SDK invocation. The parent integrates the results and remains accountable. Subagents share the workspace and permissions, use model tokens, do not increase headcount and cannot act as independent approvers. Choose an employee for ongoing ownership or cross-session work. Restricted correspondence has no native workspace or subagent tools.
 
 The initial reasoning effort is high. Activity routing covers strategy, engineering, review, communication and classification. Within one scope activity settings take precedence over source settings. More specific owner settings take priority. Enable extra high only for a verified deployment profile. Removing its opt-in downgrades that effort to high. Usage shows the requested model and effort, alongside provider token counts when available.
 

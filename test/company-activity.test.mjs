@@ -6,6 +6,7 @@ import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { observeNativeTurn } from '../src/native-activity.mjs';
 import { awsDenials, iamDenial } from '../src/aws-denials.mjs';
 import { runCompanyPulse } from '../src/company-worker.mjs';
+import { watchTurn } from '../src/resident-cadence.mjs';
 
 const turnId='a'.repeat(64);
 function fixture(t,adapters={}) {
@@ -215,4 +216,62 @@ test('only active, network-enabled employees can request roles and provider deni
   assert.equal(events[0].resourceId,denial.resourceId);
   assert.doesNotMatch(JSON.stringify(events),/arn:aws|111111111111|private|Synthetic/);
   await assert.rejects(fixture(t).command('application.role',params),{status:503});
+});
+
+test('SDK subagent operations reach the parent turn timeline once without child identities, work or output',async t=>{
+  const {command,query,employee}=fixture(t);
+  const event=(type,id,tool,status)=>({type,item:{
+    type:'collab_tool_call',id:'private-item-'+id,tool,status,prompt:'private-task',
+    sender_thread_id:'private-parent',receiver_thread_ids:['private-child'],
+    agents_states:{'private-child':{status:'errored',message:'private-output'}},exit_code:3,
+  }});
+  let turn;
+  const observed=[];
+  const state=await runCompanyPulse({actor:employee,workerId:'test-worker',execute:command,mode:'local',nativeWorkspace:true,
+    decide:async (ctx,signal,{onNativeActivity})=>{
+      turn=ctx.turnId;
+      const result=await observeNativeTurn(stream([
+        event('item.started',1,'spawn_agent','in_progress'),event('item.completed',1,'spawn_agent','completed'),
+        event('item.completed',2,'wait','failed'),event('item.completed',3,'send_input','private-status'),
+        event('item.completed',4,'private-tool','completed'),
+      ]),'',{},async item=>{
+        observed.push(item);
+        await onNativeActivity(item);
+        await onNativeActivity(item);
+      });
+      assert.deepEqual(result.items,[]);
+      return {op:'pass',input:{}};
+    }});
+  assert.equal(state,'worked');
+  assert.deepEqual(observed.map(e=>[e.action,e.status]),[
+    ['spawn_agent','started'],['spawn_agent','succeeded'],['wait','failed'],['send_input','unknown']]);
+  assert.ok(observed.every(e=>Object.keys(e).sort().join(',')==='action,itemId,kind,status' && /^[a-f0-9]{64}$/.test(e.itemId)));
+  assert.equal(observed[0].itemId,observed[1].itemId);
+  const {events}=await query({turnId:turn,kind:'native.subagent'});
+  assert.equal(events.length,4);
+  assert.ok(events.every(e=>e.actor===employee.id && e.turnId===turn && e.kind==='native.subagent'));
+  assert.doesNotMatch(JSON.stringify({events,observed}),/private-|receiver_thread_ids|agents_states|prompt|exitCode/);
+  const record={turnId:turn,...observed[0]};
+  for (const invalid of [{action:'private-tool'},{prompt:'private-task'},{receiver_thread_ids:[]},{agents_states:{}},
+      {action:undefined},{status:'private-status'},{kind:'native.shell'},{action:'git.push'},{exitCode:1},{fileCount:1}])
+    await assert.rejects(command('activity.record',{...record,...invalid}),{status:400});
+});
+
+test('a subagent wait signals progress without disabling the inactivity deadline',async()=>{
+  let now=0,tick,aborted;
+  const monitor=watchTurn({actor:{id:'chief'},turn:{id:turnId,source:{channel:'timer'}},
+    signal:new AbortController().signal,abort:error=>{aborted=error;},settings:{inactivitySeconds:30},now:()=>now,
+    wait:()=>new Promise(resolve=>{tick=resolve;})});
+  const advance=async ms=>{now+=ms;tick();await new Promise(setImmediate);};
+  monitor.progress({kind:'native.shell',itemId:'command',status:'started'});
+  await advance(30000);
+  assert.equal(aborted,undefined);
+  monitor.progress({kind:'native.shell',itemId:'command',status:'succeeded'});
+  await advance(15000);
+  monitor.progress({kind:'native.subagent',itemId:'wait',action:'wait',status:'started'});
+  await advance(15000);
+  assert.equal(aborted,undefined);
+  await advance(15000);
+  assert.equal(aborted?.name,'TimeoutError');
+  await monitor.close('test');
 });

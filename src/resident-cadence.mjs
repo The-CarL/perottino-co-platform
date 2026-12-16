@@ -150,8 +150,10 @@ export function watchTurn({actor,workerId,turn,command,signal,abort,settings,now
     stale:()=>stale,
     progress(event) {
       lastProgress=now();
-      if (event?.status==='started') activeCommands.add(event.itemId);
-      else if (event) activeCommands.delete(event.itemId);
+      // Only a live shell command can suspend inactivity recovery.
+      if (event?.kind!=='native.shell') return;
+      if (event.status==='started') activeCommands.add(event.itemId);
+      else activeCommands.delete(event.itemId);
     },
     async close(reason) {
       stop.abort();
