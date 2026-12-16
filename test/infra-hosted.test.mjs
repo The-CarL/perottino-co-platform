@@ -241,6 +241,22 @@ test('the resident task runs at the configured size with no incoming network con
   assert.deepEqual(props(r, 'WorkerSecurityGroup').SecurityGroupEgress.map(e => e.ToPort), [80, 443]);
 });
 
+test('the employee runtime switch changes only the dedicated task environment', t => {
+  const { employeeRuntime, ...config } = sample();
+  assert.equal(employeeRuntime, 'legacy');
+  const current = render(t, config).template.Resources;
+  assert.deepEqual(render(t, sample()).template.Resources, current);
+  const next = render(t, { ...config, employeeRuntime: 'codex' }).template.Resources;
+  const [worker] = props(next, 'WorkerTask').ContainerDefinitions;
+  const flag = worker.Environment.find(({ Name }) => Name === 'PEROTTINO_EMPLOYEE_RUNTIME');
+  assert.equal(flag.Value, 'codex');
+  worker.Environment = worker.Environment.filter(v => v !== flag);
+  assert.deepEqual(next, current);
+  for (const value of ['native', '', true, null]) {
+    assert.throws(() => render(t, { ...config, employeeRuntime: value }), /employeeRuntime/);
+  }
+});
+
 test('employees can inspect stack policies only for project stacks, with no stack policy writes', t => {
   const provenance = fixture('example-provenance.json');
   provenance.tags['factory:environment'] = 'dev';

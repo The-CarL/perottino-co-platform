@@ -233,7 +233,10 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
     if (op.startsWith('employee.') && /^(hire|fire|pause|resume)$/.test(op.slice(9))) {
       uniqueRequest(input.requestId);
       if (op === 'employee.pause' || op === 'employee.resume') requireOwner(actor);
-      const perform=permit=>control(actor,op,input,permit);
+      // The assignment is part of the governed hire receipt and its first DM.
+      // Keep it out of the older lifecycle API, which can create a legacy goal.
+      const {assignment,...hireInput}=input;
+      const perform=permit=>control(actor,op,op==='employee.hire' ? hireInput : input,permit);
       const { employee: affected } = op==='employee.hire' ? await governance.hire(actor,input,perform) :
         op==='employee.fire' ? await governance.fire(actor,input,perform) : await perform();
       if(op==='employee.hire' && files) await files.ensureSoul(await employee(affected.id));

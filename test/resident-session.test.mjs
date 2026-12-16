@@ -65,7 +65,7 @@ test('native inbox commands inspect only pending personal messages and never ack
     ]};
     if (op==='mail.get') {
       assert.deepEqual(input,{threadId:'a',throughMessageId:'email',limit:1});
-      return {messages:[{id:'email',subject:'Brief',text:'Question',to:'hidden',attachments:['hidden']}]};
+      return {messages:[{id:'email',direction:'internal',subject:'Brief',text:'Question',to:'hidden',attachments:['hidden']}]};
     }
     if (op==='messages.get') {
       assert.deepEqual(input,{conversationId:'b',messageId:'chat'});

@@ -8,12 +8,19 @@ const read = file => readFileSync(new URL('../' + file,import.meta.url),'utf8');
 test('employee image includes local module dependencies and the documented workspace tools',() => {
   // The resident deliberately receives only a subset of src/. Validate the
   // explicit COPY lists including modules imported lazily during a live turn.
-  const copy = read('Dockerfile').split('\n').filter(line => /^COPY (src|scripts|infra)\//.test(line));
+  const copy = read('Dockerfile').split('\n')
+    .map(line=>line.replace(/^COPY --chmod=\d+ /,'COPY '))
+    .filter(line => /^COPY (src|scripts|infra)\//.test(line));
   const sources = new Set(copy.flatMap(line => line.split(/\s+/).slice(1,-1)));
   const context = read('.dockerignore').split('\n');
   for (const file of ['src/resident.mjs','src/company-worker.mjs','src/workspace-runtime.mjs',
-    'scripts/workspace.mjs','scripts/publish-site.mjs','infra/WORKSPACE.md','infra/RESIDENT-TOOLS.md']) {
+    'scripts/workspace.mjs','scripts/employee.mjs','scripts/employee-inbox.mjs',
+    'scripts/publish-site.mjs','infra/WORKSPACE.md','infra/RESIDENT-TOOLS.md']) {
     assert.ok(sources.has(file),'Missing employee image file ' + file);
+  }
+  for (const cli of ['employee','employee-inbox']) {
+    assert.ok(read('Dockerfile').includes('ln -s /app/scripts/'+cli+'.mjs /usr/local/bin/'+cli));
+    assert.ok(read('scripts/'+cli+'.mjs').startsWith('#!/usr/bin/env node\n'));
   }
   for (const file of sources) {
     const source = read(file);

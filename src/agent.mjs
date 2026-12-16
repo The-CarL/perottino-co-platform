@@ -2,11 +2,12 @@ import { reasoningEfforts } from './inference-settings.mjs';
 import http from 'node:http';
 import { observeNativeTurn } from './native-activity.mjs';
 import { openTurnMeter } from './turn-meter.mjs';
+import { openCodexTraces } from './codex-traces.mjs';
 import { publishModelUsage } from './model-usage.mjs';
 import { spanAttributes, withSpan } from './telemetry.mjs';
 import { listenPrivateSocket, listenServer } from './private-socket.mjs';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, opendir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -212,24 +213,27 @@ export async function runTurn(job, { mode = process.env.PEROTTINO_AGENT_MODE || 
   }
 }
 
-// A resident employee has one working directory throughout its container lifetime.
+function modelFor(protocol, requested) {
+  const configured=process.env.PEROTTINO_BEDROCK_MODEL||'us.openai.gpt-6-sol';
+  const model=requested??protocol.settings?.modelId??configured;
+  const supported=new Set([configured,...(process.env.PEROTTINO_BEDROCK_MODELS||'').split(',').filter(Boolean)]);
+  if(!supported.has(model))throw new Error('Model is outside the allowed deployment configuration.');
+  if (!/^(?:us|global)\.openai\.[a-z0-9.-]+$/.test(model)) throw new Error('Invalid Bedrock inference profile.');
+  const effort=protocol.settings?.reasoningEffort;
+  if(effort&&!reasoningEfforts.includes(effort))throw new Error('Invalid model effort.');
+  return model;
+}
+
 export async function sdkDecision(context, signal, CodexImplementation, protocol = {
   instructions, schema: decisionSchema, validate: checkDecision,
 }) {
-  const configured=process.env.PEROTTINO_BEDROCK_MODEL||'us.openai.gpt-6-sol';
-  const model=protocol.settings?.modelId??configured;
-  const supported=new Set([configured,...(process.env.PEROTTINO_BEDROCK_MODELS||'').split(',').filter(Boolean)]);
-  if(!supported.has(model))throw new Error('Model is outside the allowed deployment configuration.');
-  const effort=protocol.settings?.reasoningEffort;
-  if(effort&&!reasoningEfforts.includes(effort))throw new Error('Invalid model effort.');
-  return withSpan('model.decision', { model, reasoningEffort:effort, inferenceActivity:protocol.settings?.inferenceActivity }, () => nativeDecision(context, signal, CodexImplementation, protocol, model));
+  const model=modelFor(protocol);
+  return withSpan('model.decision', { model, reasoningEffort:protocol.settings?.reasoningEffort, inferenceActivity:protocol.settings?.inferenceActivity }, () => nativeDecision(context, signal, CodexImplementation, protocol, model));
 }
 
-// A thread belongs to one native work session. Never carry it into unrelated
-// mail, another employee's work, or a new configuration. The resident closes
-// the session at the pulse boundary, including cancellation and failures.
+// The compatibility decision path keeps a thread only within one pulse.
 const threads = new WeakMap();
-async function openThread(base, region, model, protocol, CodexImplementation, meter) {
+async function openClient(base, region, model, protocol, CodexImplementation, meter, resident=false) {
   const Codex = CodexImplementation ?? (await import('@openai/codex-sdk')).Codex;
   const employeeWork = protocol.employeeWorkspace;
   const workspace = employeeWork?.path ?? path.join(base, 'work');
@@ -237,10 +241,10 @@ async function openThread(base, region, model, protocol, CodexImplementation, me
   await Promise.all([mkdir(workspace, { recursive: true }), mkdir(codexHome)]);
   // The native CLI derives some tool definitions (including apply_patch) from its
   // model catalog, independently of the shell feature and filesystem permissions.
-  const catalog = path.join(codexHome, 'decision-model.json');
+  const catalog = path.join(codexHome, resident ? 'employee-model.json' : 'decision-model.json');
   await writeFile(catalog, JSON.stringify({ models: [{
     slug: model, display_name: model, supported_in_api: true, visibility: 'list', priority: 1,
-    base_instructions: 'Return the employee decision requested by the application.',
+    base_instructions: resident ? protocol.instructions : 'Return the employee decision requested by the application.',
     supported_reasoning_levels: protocol.settings ? reasoningEfforts.filter(e=>e!=='xhigh'||protocol.settings.reasoningEffort==='xhigh').map(effort=>({effort,description:effort})) : [], support_verbosity: false,
     shell_type: employeeWork ? 'unified_exec' : 'disabled',
     apply_patch_tool_type: employeeWork ? 'freeform' : null, experimental_supported_tools: [],
@@ -264,6 +268,16 @@ async function openThread(base, region, model, protocol, CodexImplementation, me
       ...(process.env.GH_TOKEN && { GH_TOKEN: process.env.GH_TOKEN }),
     });
     for (const key of projectEnv) if (process.env[key]) env[key] = process.env[key];
+    if (resident) {
+      // The image and a local checkout expose the same commands.
+      const bin=path.join(base,'bin');
+      await mkdir(bin);
+      for (const name of ['employee','employee-inbox'])
+        await symlink(new URL('../scripts/'+name+'.mjs',import.meta.url),path.join(bin,name));
+      env.PATH=bin+path.delimiter+env.PATH;
+      if (employeeWork.socket) env.PEROTTINO_WORKSPACE_SOCKET=employeeWork.socket;
+      projectEnv.push('PEROTTINO_COMPANY_TURN');
+    }
     // Native Git and AWS clients use only the writer token and Fargate's expiring
     // task credentials. Keep operator profiles, static keys and broker secrets out.
     shellEnvironment = { inherit: 'all', ignore_default_excludes: true,
@@ -279,6 +293,8 @@ async function openThread(base, region, model, protocol, CodexImplementation, me
     env, config: {
       model_provider: 'amazon-bedrock-runtime', model, model_catalog_json: catalog,
       ...(meter?.config && {otel:meter.config}),
+      // Login profiles can replace PATH and hide the local employee CLIs.
+      ...(resident && {allow_login_shell:false}),
       ...(protocol.operatingInstructions && {developer_instructions:protocol.operatingInstructions}),
       // Native workspaces use Codex's standard project instruction discovery.
       // Conversation-only turns have no project or local instructions to load.
@@ -294,14 +310,139 @@ async function openThread(base, region, model, protocol, CodexImplementation, me
     // to this empty workdir, excluding other runs, process environments and the IPC volume.
     ...(!employeeWork && { configOverrides: ['permissions.decision.filesystem={":root"="deny",":workspace_roots"="read"}'] }),
   });
-  return client.startThread({ workingDirectory: workspace, skipGitRepoCheck: true,
+  const options={ workingDirectory: workspace, skipGitRepoCheck: true,
     ...(employeeWork && { sandboxMode: 'danger-full-access' }),
-    approvalPolicy: 'never', webSearchMode: 'disabled', ...(protocol.settings?.reasoningEffort&&{modelReasoningEffort:protocol.settings.reasoningEffort}) });
+    approvalPolicy: 'never', webSearchMode: 'disabled', ...(protocol.settings?.reasoningEffort&&{modelReasoningEffort:protocol.settings.reasoningEffort}) };
+  return {env,startThread:()=>client.startThread(options)};
+}
+
+function observeCommands(result) {
+  const commands = result.items?.filter(item => item.type === 'command_execution') ?? [];
+  // Command strings, output, file paths and diffs may contain private data.
+  spanAttributes({ shellCommands: commands.length,
+    failedShellCommands: commands.filter(item => item.status === 'failed' || (item.exit_code ?? 0) !== 0).length,
+    fileEdits: result.items?.filter(item => item.type === 'file_change' && item.status === 'completed').length ?? 0 });
+}
+
+// Never interrupt work to evict a thread. Between turns cap the private CLI
+// transcript cache, including old helpers that no longer have a JS handle.
+// The workspace, durable agenda and delivery receipts are outside this home.
+const recentConversations=8;
+async function oversizedHistory(base) {
+  let bytes=0, entries=0;
+  try {
+    const sessions=await opendir(path.join(base,'codex','sessions'),{recursive:true});
+    for await (const entry of sessions) {
+      if (++entries>2048) return true;
+      if (entry.isFile()) bytes+=(await lstat(path.join(entry.parentPath,entry.name))).size;
+      if (bytes>64*1024*1024) return true;
+    }
+    return false;
+  } catch (error) {
+    if (error.code==='ENOENT') return false;
+    throw error;
+  }
+}
+
+// The SDK resumes a thread from CODEX_HOME on each streamed invocation. Keep
+// one private home and one OTLP listener per resident. Each conversation needs
+// an independent cumulative usage baseline, even if a different DM intervenes.
+export function createEmployeeSession() {
+  let state, running, stopping;
+  async function dispose() {
+    const prior=state;
+    state=undefined;
+    if (!prior) return;
+    try { await prior.traces?.close(); }
+    finally { await rm(prior.base,{recursive:true,force:true}); }
+  }
+  async function invoke(context,signal,CodexImplementation,protocol,requested) {
+    try {
+      signal.throwIfAborted();
+      const {employeeWorkspace:workspace,threadKey,input,settings={},instructions:baseInstructions}=protocol;
+      if (!context.agent?.id || !workspace?.path || !path.isAbsolute(workspace.path) ||
+          context.nativeWorkspace===false || context.runtime?.settings?.networkAccess===false ||
+          (context.kind==='mail' && context.externalMail!==false && context.trustedOwner!==true))
+        throw new Error('Trusted employee workspace required.');
+      if (typeof threadKey!=='string' || !threadKey.trim() || typeof input!=='string' || !input.trim() ||
+          typeof baseInstructions!=='string' || !baseInstructions.trim())
+        throw new Error('Missing employee assignment, instructions or input.');
+      const model=modelFor(protocol,requested);
+      const region=process.env.AWS_REGION || 'us-east-1';
+      const {reasoningEffort,inferenceActivity}=settings;
+      const identity=createHash('sha256').update(JSON.stringify([
+        context.agent.id,context.agent.generation,workspace.path,workspace.name,workspace.email,workspace.socket,
+        region,model,reasoningEffort,baseInstructions,protocol.operatingInstructions,
+        context.runtime?.version,context.runtime?.ownerVersion,context.soul?.version,
+      ])).digest('hex');
+      if (state && (state.identity!==identity || await oversizedHistory(state.base))) await dispose();
+      signal.throwIfAborted();
+      if (!state) {
+        state={identity,base:await mkdtemp(path.join(tmpdir(),'perottino-employee-')),conversations:new Map()};
+        state.traces=await openCodexTraces();
+        state.client=await openClient(state.base,region,model,protocol,CodexImplementation,state.traces,true);
+      }
+      const {client,conversations,traces}=state;
+      let conversation=conversations.get(threadKey);
+      const prompt=conversation ? input : JSON.stringify(context)+'\n\n'+input;
+      if (!conversation) {
+        conversation={thread:client.startThread(),meter:await openTurnMeter(traces)};
+        if (conversations.size>=recentConversations) conversations.delete(conversations.keys().next().value);
+      }
+      conversations.delete(threadKey);
+      conversations.set(threadKey,conversation);
+      const {thread,meter}=conversation;
+      // The pinned SDK copies this environment into a new CLI process at
+      // invocation time. Never reuse a previous turn's local tool binding.
+      if (workspace.companyTurn) client.env.PEROTTINO_COMPANY_TURN=workspace.companyTurn;
+      else delete client.env.PEROTTINO_COMPANY_TURN;
+      return await withSpan('model.decision',{model,reasoningEffort,inferenceActivity},async()=>{
+        let result,completed=false;
+        signal.throwIfAborted();
+        meter.begin();
+        try {
+          result=await observeNativeTurn(thread,prompt,{signal},protocol.onNativeActivity??(()=>{}),meter);
+          signal.throwIfAborted();
+          if (!result.usage) throw new Error('Native model stream ended before turn completion.');
+          observeCommands(result);
+          if (protocol.isHandled?.()===false)
+            throw new Error('Native model finished without handling the delivery.');
+          completed=true;
+        } finally {
+          delete client.env.PEROTTINO_COMPANY_TURN;
+          const measured=await meter.finish(thread.id,result?.usage);
+          await publishModelUsage(protocol.onModelUsage,{model,reasoningEffort,inferenceActivity,
+            context,result,measured,succeeded:completed});
+        }
+      });
+    } catch (error) {
+      await dispose();
+      throw error;
+    }
+  }
+  return {
+    async run(context,signal,CodexImplementation,protocol,model) {
+      if (running || stopping) throw new Error('Employee session already active or stopping.');
+      const controller=new AbortController();
+      const live=signal ? AbortSignal.any([signal,controller.signal]) : controller.signal;
+      const done=invoke(context,live,CodexImplementation,protocol,model);
+      running={controller,done};
+      try { return await done; }
+      finally { running=undefined; }
+    },
+    close() {
+      if (!stopping) stopping=(async()=>{
+        running?.controller.abort();
+        await running?.done.catch(()=>{});
+        await dispose();
+      })().finally(()=>{stopping=undefined;});
+      return stopping;
+    },
+  };
 }
 
 async function nativeDecision(context, signal, CodexImplementation, protocol, model) {
   const region = process.env.AWS_REGION || 'us-east-1';
-  if (!/^(?:us|global)\.openai\.[a-z0-9.-]+$/.test(model)) throw new Error('Invalid Bedrock inference profile.');
   const employeeWork = protocol.employeeWorkspace;
   const session = employeeWork && protocol.session;
   const {reasoningEffort,inferenceActivity} = protocol.settings ?? {};
@@ -318,7 +459,7 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
   let attempted = false, result, decision, thread, meter;
   try {
     meter=state?.meter ?? (employeeWork ? await openTurnMeter() : undefined);
-    thread=state?.thread ?? await openThread(base,region,model,protocol,CodexImplementation,meter);
+    thread=state?.thread ?? (await openClient(base,region,model,protocol,CodexImplementation,meter)).startThread();
     if (session) {
       if (!state) {
         state = {thread,base,identity,meter,steps:0};
@@ -343,13 +484,7 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, mo
     result = employeeWork && typeof thread.runStreamed==='function'
       ? await observeNativeTurn(thread,prompt,turnOptions,protocol.onNativeActivity??(()=>{}),meter)
       : await thread.run(prompt,turnOptions);
-    if (employeeWork) {
-      const commands = result.items?.filter(item => item.type === 'command_execution') ?? [];
-      // Command strings, output, file paths and diffs may contain private data.
-      spanAttributes({ shellCommands: commands.length,
-        failedShellCommands: commands.filter(item => item.status === 'failed' || (item.exit_code ?? 0) !== 0).length,
-        fileEdits: result.items?.filter(item => item.type === 'file_change' && item.status === 'completed').length ?? 0 });
-    }
+    if (employeeWork) observeCommands(result);
     let parsed;
     try { parsed = JSON.parse(result.finalResponse); }
     catch (error) {

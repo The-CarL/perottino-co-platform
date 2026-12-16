@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {Codex} from '@openai/codex-sdk';
+import {createEmployeeSession} from '../src/agent.mjs';
 import {companySdkDecision} from '../src/company-decisions.mjs';
 import {createCompanyCosts} from '../src/company-costs.mjs';
 import {makeSqliteRecords} from '../src/foundation-records.mjs';
@@ -25,7 +26,8 @@ function respond(res,model,number,child,item) {
     'event: '+event.type+'\ndata: '+JSON.stringify({...event,sequence_number})+'\n\n').join(''));
 }
 
-test('the native SDK meters two concurrent helpers and a resumed decision once each against local Bedrock', {timeout:60_000},async t=>{
+for (const mode of ['decision','employee'])
+test('the native SDK meters two concurrent helpers and a resumed '+mode+' turn once each against local Bedrock', {timeout:60_000},async t=>{
   const workspace=await mkdtemp(path.join(tmpdir(),'employee-parallel-'));
   t.after(()=>rm(workspace,{recursive:true,force:true}));
   for (const [key,value] of Object.entries({PEROTTINO_WORKSPACE:workspace,AGENT_ID:'ada'})) {
@@ -40,6 +42,7 @@ test('the native SDK meters two concurrent helpers and a resumed decision once e
   const prompts=['Check sample alpha','Check sample beta'];
   const findings=['Alpha confirmed 4871','Beta confirmed 5678'];
   const decision={op:'pass',input:{}};
+  const answer=mode==='employee' ? 'Samples checked.' : JSON.stringify({decision});
   const running=new Set(),both=Promise.withResolvers();
   const threads=new Set();
   let requests=0,joined=false,resumed=false,failure;
@@ -58,6 +61,11 @@ test('the native SDK meters two concurrent helpers and a resumed decision once e
       const tools=body.tools.flatMap(tool=>tool.type==='namespace' ? tool.tools.map(t=>({...t,namespace:tool.name})) : [tool]);
       assert.ok(tools.some(tool=>tool.name==='exec_command'));
       const child=prompts.findIndex(prompt=>body.input.some(m=>m.role==='user' && JSON.stringify(m.content).includes(prompt)));
+      if (mode==='employee' && child<0) {
+        assert.ok(body.input.some(m=>['system','developer'].includes(m.role)
+          && JSON.stringify(m.content).includes('Check independent samples in parallel')));
+        assert.equal(body.text?.format?.schema,undefined);
+      }
       const thread=req.headers['thread-id'];
       assert.ok(thread);
       threads.add(thread);
@@ -71,7 +79,7 @@ test('the native SDK meters two concurrent helpers and a resumed decision once e
         content:[{type:'output_text',text,annotations:[]}]});
       if (resumed) {
         assert.equal(child,-1);
-        return reply(JSON.stringify({decision}));
+        return reply(answer);
       }
       if (child>=0) {
         assert.ok(!tools.some(tool=>tool.name==='spawn_agent'),'A helper cannot recursively fan out.');
@@ -90,7 +98,7 @@ test('the native SDK meters two concurrent helpers and a resumed decision once e
       const pending=ids.filter((id,i)=>!outputs.some(result=>result.status?.[id]?.completed===findings[i]));
       if (pending.length) return call('wait_agent',{targets:pending,timeout_ms:10_000});
       joined=true;
-      reply(JSON.stringify({decision}));
+      reply(answer);
     } catch (error) {
       failure??=error;
       both.resolve();
@@ -112,14 +120,20 @@ test('the native SDK meters two concurrent helpers and a resumed decision once e
       super(options);
     }
   }
-  const activity=[],usage=[],session={};
+  const activity=[],usage=[],session=mode==='employee' ? createEmployeeSession() : {};
   t.after(()=>session.close?.());
   const decide=async()=>{
+    const hooks={onNativeActivity:event=>activity.push(event),onModelUsage:row=>usage.push(row)};
+    const signal=AbortSignal.timeout(25_000);
     try {
-      assert.deepEqual(await companySdkDecision(context,AbortSignal.timeout(25_000),{
-        session,CodexImplementation:OfflineBedrock,onNativeActivity:event=>activity.push(event),
-        onModelUsage:row=>usage.push(row),
-      }),decision);
+      if (mode==='employee') {
+        await session.run(context,signal,OfflineBedrock,{...hooks,settings,
+          instructions:'Check independent samples in parallel.',operatingInstructions:companyPrinciples,
+          threadKey:'samples',input:resumed ? 'Confirm the results.' : 'Begin work.',
+          employeeWorkspace:{name:context.agent.name,email:'ada@employees.invalid',path:path.join(workspace,'ada')}});
+      } else {
+        assert.deepEqual(await companySdkDecision(context,signal,{...hooks,session,CodexImplementation:OfflineBedrock}),decision);
+      }
     } catch (error) { throw failure??error; }
   };
   await decide();

@@ -64,7 +64,7 @@ function reportFailure() {
   operationFailure('tool.execute',{command:'cost.record',reason:'service_unavailable'});
 }
 
-export async function publishModelUsage(publish, {model,reasoningEffort,inferenceActivity,context,result,decision,measured}) {
+export async function publishModelUsage(publish, {model,reasoningEffort,inferenceActivity,context,result,decision,measured,succeeded=Boolean(decision)}) {
   try {
     const trigger = context.kind === 'pulse' && context.timer ? 'timer' : triggers.has(context.kind) ? context.kind : 'other';
     const projectId = projectOf(context,decision);
@@ -72,7 +72,7 @@ export async function publishModelUsage(publish, {model,reasoningEffort,inferenc
       ...(inferenceActivities.includes(inferenceActivity) && {inferenceActivity}),...(projectId && {projectId})};
     const parent=measured?.parent;
     const direct={...common,usageKind:'direct',callId:parent?.callId??randomUUID(),
-      model:parent?.model??(knownModel(model)?model:'unknown'),status:decision?'succeeded':'failed',
+      model:parent?.model??(knownModel(model)?model:'unknown'),status:succeeded?'succeeded':'failed',
       ...(reasoningEfforts.includes(reasoningEffort) && {reasoningEffort}),...counters(parent ? parent.usage : result?.usage)};
     const children=measured?.children??[];
     let partial=measured?.partial??false;

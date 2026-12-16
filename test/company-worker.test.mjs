@@ -944,3 +944,204 @@ test('replaying a staged dismissal cannot expand the team after a later hire',as
   }}),'worked');
   assert.deepEqual(attempted,['lead','report']);
 });
+
+function nativeRuntime(t,act,overrides={}) {
+  return {nativeWorkspace:true,signal:t.signal,mode:'bedrock',
+    workspace:{path:join(tmpdir(),'ceo'),bindCompanyTools(){return async()=>{};}},
+    employeeSession:{run:(context,signal,_sdk,protocol)=>act(protocol.tool,JSON.parse(protocol.input),context,protocol)},
+    ...overrides};
+}
+
+test('a quiet resident spends no turns in 24 hours, then processes one explicit reminder exactly once',async t=>{
+  const {advance}=syntheticClock(t);
+  const {exec,pulse,send}=fixture(t);
+  let turns=0;
+  const options=nativeRuntime(t,async(tool,event)=>{
+    turns++;
+    if (event.kind==='message') {
+      assert.ok((await tool('worker.pulse',{})).error);
+      assert.ok((await tool('employee.hire',{role:'Analyst'})).error);
+      assert.ok((await tool('agenda.save',{state:'working',nextAction:'Check',focus:'Test',tasks:[],goals:[],
+        decision:'Check once',reason:'Change expected'})).error);
+      const closing=await tool('agenda.save',{state:'working',nextAction:'Check',focus:'Test',tasks:[],goals:[],
+        decision:'Check once',reason:'Change expected',nextWakeAt:Date.now()+120000});
+      assert.ok(closing.finished);
+      assert.ok((await tool('dm.send',{peerId:'owner',text:'Too late'})).error);
+    } else {
+      assert.equal(event.timer,'personal');
+      assert.match((await tool('pass')).error,/active work/);
+      assert.ok((await tool('agenda.save',{state:'standby',focus:'Done',tasks:[],goals:[],
+        evidence:['test complete'],decision:'Verified',reason:'No further action'})).finished);
+    }
+  });
+  const run=()=>pulse('ceo',undefined,options);
+  assert.equal(await run(),'idle');
+  await advance(86400000);
+  assert.equal(await run(),'idle');
+  assert.equal(turns,0);
+  await send('Check once.');
+  assert.equal(await run(),'worked');
+  await advance(119000);
+  assert.equal(await run(),'idle');
+  await advance(1000);
+  assert.equal(await run(),'worked');
+  assert.equal((await exec('ceo','agenda.get',{})).agenda.nextWakeAt,null);
+  await advance(86400000);
+  assert.equal(await run(),'idle');
+  assert.equal(turns,2);
+});
+
+test('native recovery reconciles a committed DM with a lost result, then closes the original delivery once',async t=>{
+  const {advance}=syntheticClock(t);
+  const {exec,pulse,send}=fixture(t);
+  const dm=await send('Send an update.');
+  let lost=false;
+  const requests=[];
+  const opts=nativeRuntime(t,async(tool,event)=>{
+    const result=await tool('dm.send',{peerId:'owner',text:'The build passed.'});
+    assert.ok(result.messageId);
+    assert.ok(event.recovery);
+    assert.equal(event.confirmed[0].messageId,result.messageId);
+    assert.ok((await tool('pass')).finished);
+  },{execute:async(op,input)=>{
+    const result=await exec('ceo',op,input);
+    if (op==='messages.post') {
+      requests.push(input.requestId);
+      if (!lost) {lost=true;throw new Error('Dropped receipt');}
+    }
+    return result;
+  }});
+  await assert.rejects(pulse('ceo',undefined,opts),/Dropped receipt/);
+  await advance(61000);
+  assert.equal(await pulse('ceo',undefined,opts),'worked');
+  assert.equal(requests.length,2);
+  assert.equal(new Set(requests).size,1);
+  assert.equal((await exec('owner','messages.list',{conversationId:dm.id})).messages.length,2);
+  assert.equal(await pulse('ceo',undefined,opts),'idle');
+});
+
+test('missing a terminal command never invents success or a self-renewing timer',async t=>{
+  const {advance}=syntheticClock(t);
+  const {exec,pulse,send}=fixture(t);
+  await send('This should remain unfinished.');
+  let calls=0;
+  const opts=nativeRuntime(t,async tool=>{
+    calls++;
+    await tool('conversations.list');
+    return 'Done';
+  });
+  for (let i=0;i<2;++i) {
+    await assert.rejects(pulse('ceo',undefined,opts),/did not close/);
+    await advance(60000);
+  }
+  assert.equal(await pulse('ceo',undefined,opts),'deferred');
+  const {entries}=await exec('ceo','agenda.history',{});
+  assert.equal(entries[0].deferral.reasonCode,'retry_limit');
+  await advance(86400000);
+  assert.equal(await pulse('ceo',undefined,opts),'idle');
+  assert.equal(calls,3);
+});
+
+test('an owner revision during native work rejects stale sends and retries from the new instructions',async t=>{
+  const {exec,pulse,send}=fixture(t);
+  const dm=await send('Use the current direction.');
+  let attempts=0;
+  const opts=nativeRuntime(t,async(tool,event,context,protocol)=>{
+    if (++attempts===1) {
+      await exec('owner','settings.update',{requestId:'revision',settings:{instructions:'New direction.'}});
+      await tool('reply',{text:'Stale output'});
+    } else {
+      assert.match(protocol.operatingInstructions,/New direction/);
+      assert.ok((await tool('reply',{text:'Current output'})).finished);
+    }
+  });
+  assert.equal(await pulse('ceo',undefined,opts),'idle');
+  assert.equal(await pulse('ceo',undefined,opts),'worked');
+  assert.deepEqual((await exec('owner','messages.list',{conversationId:dm.id})).messages.map(m=>m.text),
+    ['Use the current direction.','Current output']);
+});
+
+test('ordinary external mail uses a separate restricted turn and cannot rearm a quiet employee',async t=>{
+  const {advance}=syntheticClock(t);
+  const {records,staff,pulse,send}=fixture(t);
+  const mail=createCompanyMail({records,store:{employee:id=>staff.get(id),listEmployees:()=>[...staff.values()]}});
+  const external=await mail.receive({providerId:'external-1',employeeId:'ceo',from:'reader@example.org',to:'ceo@company.invalid',
+    subject:'Outside message',text:'Untrusted body.'});
+  const opts=nativeRuntime(t,async(tool,event,context)=>{
+    assert.doesNotMatch(JSON.stringify({event,context}),/Untrusted body/);
+    const result=await tool('mail.get',{threadId:external.threadId});
+    assert.deepEqual(result.messages,[]);
+    assert.doesNotMatch(JSON.stringify([result,await tool('mail.list')]),/Outside message/);
+    const feed=await tool('communications.list',{channel:'email'});
+    assert.doesNotMatch(JSON.stringify(feed),/Untrusted body/);
+    await tool('pass');
+  });
+  assert.equal(await pulse('ceo',ctx=>{
+    assert.equal(ctx.nativeWorkspace,undefined);
+    assert.deepEqual(ctx.allowed,['pass']); // outbound delivery is disabled
+    assert.equal(ctx.message.text,'Untrusted body.');
+    return choice('pass');
+  },opts),'worked');
+  await advance(86400000);
+  assert.equal(await pulse('ceo',undefined,opts),'idle');
+  await send('Review trusted notes.');
+  assert.equal(await pulse('ceo',undefined,opts),'worked');
+});
+
+test('native directory lookup, repeated command and silent manager wait keep one copy of each request',async t=>{
+  const {advance}=syntheticClock(t);
+  const {exec,pulse,send}=fixture(t);
+  const conversation=await send('Prepare an estimate.');
+  let count=0;
+  const options=nativeRuntime(t,async(tool,event)=>{
+    if (++count===1) {
+      assert.equal((await tool('directory.list',{query:'@mara'})).employees[0].id,'ceo');
+      const notice={peerId:'owner',text:'Quote received.',informational:true};
+      const posted=await tool('dm.send',notice);
+      assert.ok(posted.messageId);
+      assert.equal((await tool('dm.send',notice)).messageId,posted.messageId);
+      assert.ok((await tool('ask.manager',{question:'Approve the first quote?'})).finished);
+    } else {
+      assert.equal(event.message.text,'Yes.');
+      assert.ok((await tool('pass',{directionResolved:true})).finished);
+    }
+  });
+  const run=()=>pulse('ceo',undefined,options);
+  assert.equal(await run(),'worked');
+  const {messages}=await exec('owner','messages.list',{conversationId:conversation.id});
+  assert.deepEqual(messages.map(x=>x.text),['Prepare an estimate.','Quote received.','Approve the first quote?']);
+  await advance(86400000);
+  assert.equal(await run(),'idle');
+  await send('Yes.');
+  assert.equal(await run(),'worked');
+  assert.equal((await exec('ceo','agenda.get',{})).agenda.waitingForDirection,null);
+  await advance(86400000);
+  assert.equal(await run(),'idle');
+  assert.equal(count,2);
+});
+
+test('a follow-up can cancel a personal reminder without dropping it on an unrelated DM',async t=>{
+  const {advance}=syntheticClock(t);
+  const {pulse,exec,send}=fixture(t);
+  const nextWakeAt=Date.now()+120000;
+  const plan={goals:[],tasks:[],focus:'Delivery',decision:'Progress recorded',reason:'Customer requested it'};
+  const options=nativeRuntime(t,async(tool,{message})=>{
+    if (message.text==='Build') {
+      assert.ok((await tool('agenda.save',{...plan,state:'working',nextWakeAt,nextAction:'Verify delivery'})).finished);
+    } else if (message.text==='Unrelated') {
+      assert.ok((await tool('pass')).finished);
+    } else {
+      const completed={...plan,state:'standby',cancelReminder:true};
+      assert.ok((await tool('agenda.save',{...completed,nextWakeAt})).error);
+      assert.ok((await tool('agenda.save',completed)).finished);
+    }
+  });
+  const run=()=>pulse('ceo',undefined,options);
+  for (const text of ['Build','Unrelated','Cancel']) {
+    await send(text);
+    assert.equal(await run(),'worked');
+    assert.equal((await exec('ceo','agenda.get',{})).agenda.nextWakeAt,text==='Cancel' ? null : nextWakeAt);
+  }
+  await advance(120000);
+  assert.equal(await run(),'idle');
+});

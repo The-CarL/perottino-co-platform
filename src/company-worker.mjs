@@ -10,7 +10,9 @@ import { roleDiagnostics } from './role-diagnostics.mjs';
 import { retirementTeam } from './headcount.mjs';
 import { isChiefExecutive } from './executive.mjs';
 import { inferenceSettings, inferenceActivity, settingRanges } from './company-settings.mjs';
-import { heartbeatMs, leaseMs, inboxClock, personalTime, reminders, watchTurn } from './resident-cadence.mjs';
+import { heartbeatMs, leaseMs, inboxClock, personalTime, reminders, nativePulseDue, nativeReminders, watchTurn } from './resident-cadence.mjs';
+import { earliestWake } from './company-agenda.mjs';
+import { runEmployeeTurn } from './employee-turn.mjs';
 
 export { inferenceSettings };
 
@@ -45,6 +47,7 @@ function rosterContext(actor,directory) {
 function permitted(ctx) {
   if (ctx.kind === 'mail' && ctx.externalMail && !ctx.trustedOwner) return ctx.message.canReply ? ['reply','pass'] : ['pass'];
   let ops = ['agenda.save','pass','dm.send','conversations.list','group.create','group.send','browse',...capabilitiesFor(ctx)];
+  if (ctx.eventDriven && ctx.nativeWorkspace) ops.push('directory.list');
   if (ctx.agent.managerId || ctx.agent.isCeo) ops.push('ask.manager');
   if (ctx.kind === 'message') ops.push('reply','memory.save','memory.list');
   if (ctx.kind === 'mail' && ctx.message.canReply) ops.push('reply');
@@ -72,6 +75,7 @@ async function contextFor(actor,unit,execute,nativeWorkspace) {
     execute('soul.get',{}).catch(error => { if (error.code !== 'FILES_NOT_CONFIGURED') throw error; }),
   ]);
   const ctx = {kind:unit.kind,...rosterContext(actor,directory),
+    ...(unit.eventDriven && {eventDriven:true}),
     runtime:unit.runtime,canReadAwsCosts:directory.canReadAwsCosts === true,agenda:unit.agenda,...(unit.timer && {timer:unit.timer}),
     recentDecisions:history.entries,memories:memory.memories.map(m=>({...pick(m,['id','pinned']),text:m.text.slice(0,800)})),
     ...(soul && {soul:{version:soul.file.version,text:soul.file.text}}),
@@ -127,14 +131,17 @@ async function checkpoint(unit,execute,id,decision,extra={}) {
   const checking=unit.timer==='direction' || unit.directionDue;
   const managerCheckMs=(unit.runtime.settings.dependencySeconds ?? 120)*1000;
   const personalWakeAt=unit.timer==='direction' && decision.nextCheckAt===undefined ? personalTime(unit.agenda) : decision.nextWakeAt;
+  const eventDriven=unit.eventDriven || decision.eventDriven;
   const waitingForDirection=resolved && !extra.waitingForDirection ? null : direction && {...direction,
-    checkAt:checking && direction.messageId===wait?.messageId ? decision.nextCheckAt ?? decision.nextWakeAt :
+    checkAt:eventDriven ? decision.nextCheckAt ?? null :
+      checking && direction.messageId===wait?.messageId ? decision.nextCheckAt ?? decision.nextWakeAt :
       direction.checkAt ?? direction.askedAt+managerCheckMs};
-  const nextWakeAt=waitingForDirection ? Math.min(personalWakeAt ?? Infinity,waitingForDirection.checkAt) : personalWakeAt;
+  const nextWakeAt=earliestWake(personalWakeAt,waitingForDirection);
   if (reply && (!delivery || (unit.kind === 'mail' && !unit.mail.canReply))) throw Object.assign(new Error('No reply route on this pulse.'),{status:400});
   const note = op === 'reply' ? 'Replied to the incoming message.' : delivery ? 'Read the incoming message.' : 'Checked the personal agenda.';
   const reason = op === 'reply' ? 'The message called for a response.' : 'No further action selected this turn.';
   const {agenda} = await execute('agenda.save',{requestId:id,expectedRevision:unit.agenda.revision,
+    ...(eventDriven && {eventDriven:true}),
     ...(decision.terminal && {terminal:decision.terminal}),
     focus:state.focus,goals:state.goals,tasks:state.tasks,nextWakeAt,personalWakeAt,decision:input.decision ?? note,
     ...(op==='agenda.save' && pick(input,stateFields)),
@@ -152,6 +159,11 @@ async function askManager(unit,execute,id,decision) {
   // distinct clarification in the same DM, including an unthreaded owner reply.
   const responding=wait?.managerId===managerId && isManagerResponse(unit,wait);
   let alreadyAsked=wait?.managerId===managerId;
+  if (alreadyAsked && unit.eventDriven && !responding) {
+    const {message}=await execute('messages.get',{conversationId:wait.conversationId,messageId:wait.messageId});
+    if (message.text!==decision.input.question.trim())
+      return {error:'A different question is still open. Use dm.send for a separate decision or wait for the original answer.'};
+  }
   if (responding) {
     const {message}=await execute('messages.get',{conversationId:wait.conversationId,messageId:wait.messageId});
     alreadyAsked=(unit.kind==='message' && unit.message.seq <= message.seq) || message.text===decision.input.question.trim();
@@ -183,6 +195,15 @@ async function applyTool(unit,ctx,execute,browse,signal,requestId,{op,input}) {
     return {url:page.url,title:String(page.title??'').slice(0,300),text:String(page.text??'').slice(0,4000)};
   }
   if (op==='employee.hire'||op==='employee.fire') return {employee:employee((await call(op,input)).employee)};
+  if (op==='directory.list') {
+    const query=(input.query ?? '').trim().toLowerCase().replace(/^@/,'');
+    const {directory}=rosterContext(ctx.agent,await execute(op,{}));
+    const matches=directory.filter(p=>(!input.after || p.id>input.after) &&
+      [p.id,p.name,p.role,p.handle].some(v=>v?.toLowerCase().includes(query)))
+      .sort((a,b)=>a.id<b.id ? -1 : a.id>b.id ? 1 : 0);
+    const employees=matches.slice(0,12);
+    return {employees,...(matches.length>employees.length && {nextAfter:employees.at(-1).id})};
+  }
   if (op==='conversations.list') {
     const page=await execute(op,{limit:30,...(input.after && {after:input.after})});
     return {conversations:page.conversations.map(row=>pick(row,['id','title','type'])),...(page.next && {next:page.next})};
@@ -197,10 +218,9 @@ async function applyTool(unit,ctx,execute,browse,signal,requestId,{op,input}) {
     const group=op==='group.create';
     const {conversation}=group ? await call('conversations.group',{title:input.title,members:input.members})
       : await execute('conversations.dm',{peerId:input.peerId});
-    // A DM always appears in the recipient’s inbox. The recipient decides
-    // whether it needs a response. A group can address particular members.
-    const responders=group ? input.responders : input.peerId!=='owner' ? [input.peerId] : [];
-    const {message}=await call('messages.post',{conversationId:conversation.id,text:input.text,responders});
+    const responders=input.informational ? [] : group ? input.responders : input.peerId!=='owner' ? [input.peerId] : [];
+    const {message}=await call('messages.post',{conversationId:conversation.id,text:input.text,responders,
+      ...(input.informational && {informational:true})});
     return {conversationId:conversation.id,messageId:message.id};
   }
   if (op==='memory.save') {
@@ -236,6 +256,9 @@ async function deferFailedTurn(unit,entry,execute,id,{reason='retry_limit'}={}) 
   const nextWakeAt = unit.kind!=='pulse' && personalTime(unit.agenda)!=null
     ? Math.min(personalTime(unit.agenda),wakeAt) : wakeAt;
   const decision = {op:'pass',input:{directionResolved:false},nextWakeAt};
+  // An exhausted recovery is a visible failure. Keep any unrelated reminder,
+  // but do not turn a failed timer into a perpetual new assignment.
+  if (unit.eventDriven) Object.assign(decision,nativeReminders(unit,decision,entry.retryAt));
   const saved=await checkpoint(unit,execute,digest(id,'defer'),decision,{
     tasks,deferral:{turnId:id,reasonCode:reason},
     decision:'Deferred '+source+(guidanceChanged ? ' because operating guidance changed.' :
@@ -259,7 +282,7 @@ async function adoptSettings(runtime,execute) {
 
 export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal:parentSignal,
   mode='bedrock',workerId=actor.id,now=Date.now,onSettings=()=>{},onWakeAt=()=>{},nativeWorkspace=false,
-  channels,onInbox,onCheckpoint,maintenanceWait,pollClock}) {
+  channels,onInbox,onCheckpoint,maintenanceWait,pollClock,employeeSession,workspace}) {
   if (!['local','bedrock'].includes(mode)) throw new Error('Invalid company worker mode.');
   decide ??= mode === 'local' ? localCompanyDecision : companySdkDecision;
   const lifetime=new AbortController();
@@ -277,7 +300,7 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
   }
   const execute=(op,input)=>{signal.throwIfAborted();return command(op,input,signal);};
   const {agenda,runtimeSettings:polled,...inboxes}=await execute('worker.pulse',{workerId,leaseMs,...(channels && {channels})});
-  const unit={...inputFor(inboxes),agenda};
+  const unit={...inputFor(inboxes),agenda,eventDriven:Boolean(employeeSession),workspaceBase:workspace?.base};
   const source=unit.message?.id ?? unit.mail?.messageId ?? agenda.revision;
   const id=inboxes.turnId ?? digest('employee-turn-v2',actor.id,unit.kind,source);
   const processTurn=fn=>withEmployeeTurn(actor.id,id,()=>withSpan('work.process',{
@@ -298,12 +321,15 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
     }
     unit.runtime=runtimeSettings;
     if (unit.kind === 'pulse') {
-      if (!inboxes.resume && agenda.nextWakeAt > now()) {
-        onWakeAt(Math.min(agenda.nextWakeAt,inboxes.retryAt ?? Infinity));
+      const due=unit.eventDriven ? nativePulseDue(agenda,now()) : !(agenda.nextWakeAt > now());
+      if (!inboxes.resume && !due) {
+        const next=Math.min(agenda.nextWakeAt ?? Infinity,inboxes.retryAt ?? Infinity);
+        if (Number.isFinite(next)) onWakeAt(next);
         return 'idle';
       }
-      unit.timer=agenda.waitingForDirection?.checkAt < (personalTime(agenda) ?? Infinity) ? 'direction' : 'personal';
-      unit.directionDue=agenda.waitingForDirection?.checkAt<=now();
+      const checkAt=agenda.waitingForDirection?.checkAt ?? Infinity;
+      unit.timer=checkAt < (personalTime(agenda) ?? Infinity) ? 'direction' : 'personal';
+      unit.directionDue=checkAt<=now();
     }
     ({entry}=await execute('journal.get',{id,expectedRevision:agenda.revision,source:sourceDelivery(unit) ?? {channel:'timer'},
       recentSteps:runtimeSettings.settings.recentSteps ?? 20}));
@@ -348,89 +374,24 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
       const guidance={ownerVersion:runtimeSettings.ownerVersion,soulVersion:ctx.soul?.version ?? null};
       turn.guidance=guidance;
       if (mode==='bedrock' && !settings.modelId) throw new Error('Missing model configuration.');
-      // Only the most recent receipt can be pending. Its absolute index is
-      // stable even when older steps have left the bounded model context.
-      // A one-step budget may take one action, then gets a terminal-only
-      // decision with its result. Also finish interrupted turns when the owner
-      // lowered the allowance after the previous tool was already dispatched.
+      // The legacy model-decision budget and storage's receipt limit are
+      // independent. A native turn can run many shell tools without a receipt.
       const maxSteps=settings.maxSteps ?? settingRanges.maxSteps[1];
-      const limit=Math.max(2,maxSteps,Math.min(settingRanges.maxSteps[1],stepCount(entry)+1));
-      let yieldReason, sawUnread=false;
-      for (let index=Math.max(0,stepCount(entry)-1);index<limit;index++) {
-        let staged=stepAt(entry,index);
-        let choiceToStage;
-        // The delivery is still open, so a staged agenda/reply transaction
-        // never committed. A separate post may have. Keep its verified receipt
-        // and ask for a fresh decision against the latest agenda.
-        if (staged && !staged.result && (staged.agendaRevision ?? inboxes.originalRevision ?? agenda.revision)!==agenda.revision) {
-          const receipt=inboxes.postReceipt?.index===index ? inboxes.postReceipt : null;
-          if (!receipt && !['agenda.save','pass','reply'].includes(staged.decision.op)) {
-            const saved=await deferFailedTurn(unit,entry,execute,id,{reason:'agenda_changed'});
-            onWakeAt(saved.nextWakeAt);
-            return 'deferred';
+      const limit=employeeSession && usableWorkspace ? settingRanges.maxSteps[1] : Math.max(2,maxSteps,Math.min(settingRanges.maxSteps[1],stepCount(entry)+1));
+      const hooks={
+        onModelUsage:input=>command('cost.record',input,AbortSignal.timeout(2000)),
+        onNativeActivity:event=>{
+          monitor.progress(event);
+          for (const denial of event.denials ?? []) {
+            operationFailure('aws.denied',{agent_id:actor.id,work_id:id,status:'denied',awsAction:denial.action,
+              awsResource:denial.resourceId,reason:denial.reasonCode});
           }
-          const result=receipt ?? {superseded:true,error:'Agenda changed. Reconsider this uncommitted decision using the current plan.'};
-          entry=(await execute('journal.confirm',{id,index,result,recentSteps})).entry;
-          continue;
+          return command('activity.record',{...event,turnId:id,guidance},AbortSignal.timeout(5000));
         }
-        if (!staged) {
-          const inbox=monitor.currentInbox();
-          const unread=inbox && Object.values(inbox.unread).some(count=>count>0);
-          // A timer can yield without acknowledging an inbound delivery. A
-          // claimed message instead keeps its token until a closing decision.
-          if (unit.kind==='pulse' && index>0) {
-            if (inbox?.urgent || (sawUnread && unread)) yieldReason='inbox';
-            else if (remainingMs()<15_000) yieldReason='session';
-            if (yieldReason) break;
-          }
-          sawUnread=unread;
-          if (unit.kind!=='pulse' && index>0 && remainingMs()<15_000) {
-            // Release the lease, not the pinned turn. The next pulse resumes
-            // this same input with its receipts and a fresh execution window.
-            await release(unit,execute);
-            operationEvent('resident.yield',{agent_id:actor.id,work_id:id,reason:'session'});
-            onWakeAt(now()+1000);
-            return 'idle';
-          }
-          const remaining=limit-index;
-          const allowed=remaining===1 ? ctx.allowed.filter(op=>terminal.includes(op)) : ctx.allowed;
-          const steps=entry.steps.map(s=>({op:s.decision.op,input:s.decision.input,result:s.result}));
-          const modelContext={...ctx,allowed,steps,remainingDecisions:remaining,now:now(),
-            ...(inbox && {inbox}),...(stepOffset(entry) && {stepOffset:stepOffset(entry)}),
-            ...(trusted && {remainingMs:remainingMs()})};
-          // A reserved closing call after the action budget can only checkpoint
-          // or communicate the result. Do not grant another native execution.
-          if (index >= maxSteps || remainingMs()<15_000) delete modelContext.nativeWorkspace;
-          // Native commands may run inside decide(), before journal.stage.
-          // Recheck the owner's settings and SOUL at every SDK boundary.
-          if (monitor.stale() || (await execute('journal.guidance',turn)).stale) {
-            await release(unit,execute);
-            onWakeAt(now()+1000);
-            return 'idle';
-          }
-          const choice=checkCompanyDecision(await decide(modelContext,signal,{
-            settings:inferenceSettings(runtimeSettings,ctx.kind,inferenceActivity(modelContext)),
-            session,currentInbox:monitor.currentInbox,remainingMs,
-            onModelUsage:input=>command('cost.record',input,AbortSignal.timeout(2000)),
-            onNativeActivity:event=>{
-              monitor.progress(event);
-              for (const denial of event.denials ?? []) {
-                operationFailure('aws.denied',{agent_id:actor.id,work_id:id,status:'denied',awsAction:denial.action,
-                  awsResource:denial.resourceId,reason:denial.reasonCode});
-              }
-              return command('activity.record',{...event,turnId:id,guidance},AbortSignal.timeout(5000));
-            }}));
-          monitor.progress();
-          if (!allowed.includes(choice.op) || (choice.op==='agenda.save' && choice.input.reply && !ctx.allowed.includes('reply'))) throw new Error('Model selected an unavailable operation.');
-          // Bind a proposed dismissal to the tree the manager actually saw.
-          // A replacement process must never expand it to a newly hired team.
-          if (choice.op==='employee.fire')
-            choice.input.expectedEmployeeIds=retirementTeam(ctx.directory,choice.input.agentId).sort();
-          const chosenAt=now();
-          const askingManager=choice.op==='ask.manager';
-          choiceToStage={...choice,...reminders(unit,choice,chosenAt),continueAt:chosenAt+settings.pulseSeconds*1000,
-            ...(askingManager && {managerId:ctx.agent.isCeo ? 'owner' : ctx.agent.managerId})};
-        }
+      };
+      // The legacy protocol and the employee CLI share the same effects.
+      // Keep exactly one outstanding write and its original request identity.
+      async function perform(index,staged,choiceToStage) {
         const earlier=entry.steps;
         if (!staged?.result) {
           // Rechecking a pending step is idempotent. The broker verifies the
@@ -441,7 +402,7 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
             // next pulse, keeping receipts and the native-work resume flag.
             await release(unit,execute);
             onWakeAt(now()+1000);
-            return 'idle';
+            return {state:'idle'};
           }
           if (!stage.stale) entry=stage.entry;
           staged=stepAt(entry,index);
@@ -452,7 +413,7 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
               staged.guidance?.soulVersion!==guidance.soulVersion)) {
             const saved=await deferFailedTurn(unit,entry,execute,id,{reason:'guidance_changed'});
             onWakeAt(saved.nextWakeAt);
-            return 'deferred';
+            return {state:'deferred'};
           }
         }
         if (!staged.result) {
@@ -500,7 +461,7 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
             }
           });
           // The agenda transaction already confirmed the terminal step.
-          if (terminal.includes(decision.op) && result.finished) {onWakeAt(result.nextWakeAt);return 'worked';}
+          if (terminal.includes(decision.op) && result.finished) return {result};
           entry=(await execute('journal.confirm',{id,index,result,recentSteps})).entry;
           monitor.progress();
           staged=stepAt(entry,index);
@@ -511,7 +472,128 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
             ctx.allowed=permitted(ctx);
           }
         }
-        if (staged.result.finished) {onWakeAt(staged.result.nextWakeAt);return 'worked';}
+        return {result:staged.result};
+      }
+      function prepare(choice) {
+        if (choice.op==='employee.fire')
+          choice.input.expectedEmployeeIds=retirementTeam(ctx.directory,choice.input.agentId).sort();
+        const chosenAt=now();
+        const schedule=unit.eventDriven ? nativeReminders(unit,choice,chosenAt) : reminders(unit,choice,chosenAt);
+        return {...choice,...schedule,...(unit.eventDriven && {eventDriven:true}),
+          continueAt:chosenAt+settings.pulseSeconds*1000,
+          ...(choice.op==='ask.manager' && {managerId:ctx.agent.isCeo ? 'owner' : ctx.agent.managerId})};
+      }
+      const native=usableWorkspace && employeeSession;
+      async function nativeTurn() {
+        // Read older receipts only on recovery. A dropped socket response must
+        // not post the same message or hire a second employee on resumption.
+        const receipts=[];
+        while (receipts.length<stepOffset(entry)) {
+          const {entry:page}=await execute('journal.get',{id,offset:receipts.length,recentSteps});
+          if (!page.steps.length) throw new Error('Missing recovery receipts.');
+          receipts.push(...page.steps.slice(0,stepOffset(entry)-receipts.length));
+        }
+        receipts.push(...entry.steps);
+        let interrupted;
+        try {
+          const result=await runEmployeeTurn({session:employeeSession,workspace,signal,ctx,now,receipts,
+            options:{...hooks,remainingMs,settings:inferenceSettings(runtimeSettings,ctx.kind,inferenceActivity(ctx))},
+            remaining:()=>settingRanges.maxSteps[1]-stepCount(entry),
+            async dispatch(choice) {
+              const {state,result}=await perform(stepCount(entry),undefined,prepare(choice));
+              if (state) {
+                interrupted=state;
+                lifetime.abort();
+                signal.throwIfAborted();
+              }
+              return result;
+            }});
+          onWakeAt(result.nextWakeAt);
+          return 'worked';
+        } catch (error) {
+          if (interrupted) return interrupted;
+          throw error;
+        }
+      }
+      // Resolve the sole outstanding effect before granting a new model turn.
+      // The same recovery works across a release or a rollback.
+      const lastIndex=stepCount(entry)-1;
+      const staged=stepAt(entry,lastIndex);
+      if (staged?.result?.finished) {onWakeAt(staged.result.nextWakeAt);return 'worked';}
+      if (staged && !staged.result) {
+        const index=lastIndex;
+        // The delivery is still open, so a staged agenda/reply transaction
+        // never committed. A separate post may have. Keep its verified receipt
+        // and ask for a fresh decision against the latest agenda.
+        if ((staged.agendaRevision ?? inboxes.originalRevision ?? agenda.revision)!==agenda.revision) {
+          const receipt=inboxes.postReceipt?.index===index ? inboxes.postReceipt : null;
+          if (!receipt && !['agenda.save','pass','reply'].includes(staged.decision.op)) {
+            const saved=await deferFailedTurn(unit,entry,execute,id,{reason:'agenda_changed'});
+            onWakeAt(saved.nextWakeAt);
+            return 'deferred';
+          }
+          const result=receipt ?? {superseded:true,error:'Agenda changed. Reconsider this uncommitted decision using the current plan.'};
+          entry=(await execute('journal.confirm',{id,index,result,recentSteps})).entry;
+        } else {
+          const {state,result}=await perform(index,staged);
+          if (state) return state;
+          if (result.finished) {onWakeAt(result.nextWakeAt);return 'worked';}
+        }
+      }
+      async function staleGuidance() {
+        if (!monitor.stale() && !(await execute('journal.guidance',turn)).stale) return false;
+        await release(unit,execute);
+        onWakeAt(now()+1000);
+        return true;
+      }
+      if (native) {
+        if (await staleGuidance()) return 'idle';
+        return await nativeTurn();
+      }
+
+      // Restricted correspondence and installations on the prior runtime
+      // still use the closed decision schema.
+      let yieldReason, sawUnread=false;
+      for (let index=stepCount(entry);index<limit;index++) {
+        const inbox=monitor.currentInbox();
+        const unread=inbox && Object.values(inbox.unread).some(count=>count>0);
+        // A timer can yield without acknowledging an inbound delivery. A
+        // claimed message instead keeps its token until a closing decision.
+        if (unit.kind==='pulse' && index>0) {
+          if (inbox?.urgent || (sawUnread && unread)) yieldReason='inbox';
+          else if (remainingMs()<15_000) yieldReason='session';
+          if (yieldReason) break;
+        }
+        sawUnread=unread;
+        if (unit.kind!=='pulse' && index>0 && remainingMs()<15_000) {
+          // Release the lease, not the pinned turn. The next pulse resumes
+          // this same input with its receipts and a fresh execution window.
+          await release(unit,execute);
+          operationEvent('resident.yield',{agent_id:actor.id,work_id:id,reason:'session'});
+          onWakeAt(now()+1000);
+          return 'idle';
+        }
+        const remaining=limit-index;
+        const allowed=remaining===1 ? ctx.allowed.filter(op=>terminal.includes(op)) : ctx.allowed;
+        const steps=entry.steps.map(s=>({op:s.decision.op,input:s.decision.input,result:s.result}));
+        const modelContext={...ctx,allowed,steps,remainingDecisions:remaining,now:now(),
+          ...(inbox && {inbox}),...(stepOffset(entry) && {stepOffset:stepOffset(entry)}),
+          ...(trusted && {remainingMs:remainingMs()})};
+        // A reserved closing call after the action budget can only checkpoint
+        // or communicate the result. Do not grant another native execution.
+        if (index >= maxSteps || remainingMs()<15_000) delete modelContext.nativeWorkspace;
+        // Native commands may run inside decide(), before journal.stage.
+        // Recheck the owner's settings and SOUL at every SDK boundary.
+        if (await staleGuidance()) return 'idle';
+        const choice=checkCompanyDecision(await decide(modelContext,signal,{
+          settings:inferenceSettings(runtimeSettings,ctx.kind,inferenceActivity(modelContext)),
+          session,currentInbox:monitor.currentInbox,remainingMs,
+          ...hooks}));
+        monitor.progress();
+        if (!allowed.includes(choice.op) || (choice.op==='agenda.save' && choice.input.reply && !ctx.allowed.includes('reply'))) throw new Error('Model selected an unavailable operation.');
+        const {state,result}=await perform(index,undefined,prepare(choice));
+        if (state) return state;
+        if (result.finished) {onWakeAt(result.nextWakeAt);return 'worked';}
       }
       // A declined terminal action can exhaust the allowance. Preserve the
       // source and confirmed receipts so the next initiative can continue.
@@ -550,7 +632,7 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
   });
 }
 
-export async function runCompanyResident({ actor, execute:command, workerId, browse, signal, now = Date.now, onWorkspaceAccess,
+export async function runCompanyResident({ actor, execute:command, workerId, browse, signal, now = Date.now, onWorkspaceAccess,employeeSession,workspace,
   wait = (ms,s) => sleep(ms,undefined,{signal:s}), reportFailure = () => {}, onInbox,onCheckpoint,maintenanceWait }) {
   // A busy turn can lose its binding before the next nominal pulse.
   const execute = async (op,input,abortSignal) => {
@@ -573,8 +655,8 @@ export async function runCompanyResident({ actor, execute:command, workerId, bro
       let nextWakeAt;
       const started=now(), channels=clock.due(started,cadence);
       clock.checked(channels,started);
-      const state = await runCompanyPulse({ actor,execute,workerId,browse,signal,now,channels,onInbox,onCheckpoint,maintenanceWait,pollClock:clock,
-        nativeWorkspace:Boolean(process.env.PEROTTINO_WORKSPACE),
+      const state = await runCompanyPulse({ actor,execute,workerId,browse,signal,now,channels,onInbox,onCheckpoint,maintenanceWait,pollClock:clock,employeeSession,workspace,
+        nativeWorkspace:Boolean(workspace || process.env.PEROTTINO_WORKSPACE),
         onWakeAt:value=>{nextWakeAt=value;},
         onSettings:runtime=>{
           if (runtime?.settings) cadence=runtime.settings;

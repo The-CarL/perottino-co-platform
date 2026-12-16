@@ -37,6 +37,7 @@ function requireField(condition, key) {
 function validate(c) {
   const { account, region, ownerSecretArn, bedrockModel } = c;
   requireField(c.bootstrapCeo===undefined || typeof c.bootstrapCeo==='boolean', 'boolean bootstrapCeo');
+  requireField(c.employeeRuntime === undefined || ['legacy', 'codex'].includes(c.employeeRuntime), 'employeeRuntime (legacy, codex)');
   const employeeLimit = c.employeeLimit ?? maxCompanyEmployees;
   requireField(isValidEmployeeLimit(employeeLimit), `employeeLimit (1 to ${maxCompanyEmployees})`);
   requireField(Object.hasOwn(workerSizes, c.workerSize ?? 'small'), 'workerSize (small, medium, large)');
@@ -212,6 +213,7 @@ export function synthHosted(config, provenance, outdir) {
       Essential: true, StopTimeout: 30, LinuxParameters: { InitProcessEnabled: false, Capabilities: { Drop: ['ALL'] } },
       Environment: Object.entries({ NODE_ENV: 'production', ...telemetryEnv, PEROTTINO_SERVICE: 'resident', PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1',
         PEROTTINO_FACTORY_MANAGER_ARN: functionArn('ManagerFn'), PEROTTINO_BEDROCK_MODEL: config.bedrockModel,
+        ...(config.employeeRuntime === 'codex' && { PEROTTINO_EMPLOYEE_RUNTIME: 'codex' }),
         PEROTTINO_WORKSPACE: '/work', PEROTTINO_PROJECTS_REPOSITORY: projectsRepo,
         PEROTTINO_PROJECT_AWS_PREFIX: projects.prefix, PEROTTINO_PROJECT_AWS_SCOPE: scope,
         ...dns.env, ...customerAuthEnvironment(config.customerAuth,region,dns.domain,config.projectDns?.sites),

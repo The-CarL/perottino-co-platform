@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getAgendaEntry } from '../src/company-agenda.mjs';
+import { createAgenda, earliestWake, getAgendaEntry } from '../src/company-agenda.mjs';
+import { nativePulseDue, nativeReminders } from '../src/resident-cadence.mjs';
 import { createCompanyService } from '../src/company-service.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 
@@ -286,4 +287,124 @@ test('pre-upgrade plans expose a state without rewriting stored agenda revisions
   assert.equal(agenda.nextAction,'Recheck the URL');
   assert.equal(agenda.revision,2);
   assert.equal((await records.get('agenda#engineer','current')).state,undefined);
+});
+
+test('a native dependency can wait for a delivery indefinitely across replacement',async t=>{
+  const {run,save,pulse,post,reconnect}=fixture(t);
+  const input={...turn('wait'),eventDriven:true,state:'waiting',waitOwner:'ceo',waitReason:'Needs approval',
+    waitEvidence:'preview:42',nextAction:'Publish the approved preview.'};
+  for (const change of [{eventDriven:'true'},{waitOwner:''},{waitReason:null},{waitEvidence:''},{nextAction:''}])
+    await assert.rejects(save('engineer',{...input,...change}),status(400));
+  const {agenda:first}=await save('engineer',input);
+  assert.equal(first.nextWakeAt,null);
+  assert.equal(first.eventDriven,true);
+  assert.deepEqual((await reconnect()('engineer','worker.pulse',{workerId:'replacement'})).agenda,first);
+  assert.equal(nativePulseDue(first,Date.now()+86_400_000),false);
+  const note=await post('ceo','engineer');
+  const incoming=await pulse('engineer');
+  assert.equal(incoming.inbox.message.id,note.id);
+  await save('engineer',{...turn('read',1),delivery:chatDelivery(incoming),eventDriven:true});
+  const {agenda}=await run('engineer','agenda.get');
+  assert.equal(agenda.state,'waiting');
+  assert.equal(agenda.waitEvidence,'preview:42');
+  assert.equal(agenda.nextWakeAt,null);
+});
+
+test('an outstanding native question wakes on an answer and survives unrelated personal deadlines',async t=>{
+  const {save,run,pulse,reconnect}=fixture(t);
+  for (const [actor,managerId] of [['ceo','owner'],['engineer','ceo']]) {
+    const {conversation}=await run(actor,'conversations.dm',{peerId:managerId});
+    const {message}=await run(actor,'messages.post',{conversationId:conversation.id,text:'Which region?',
+      requestId:'region',responders:managerId==='owner' ? [] : [managerId]});
+    const question={managerId,conversationId:conversation.id,messageId:message.id,askedAt:Date.parse(message.createdAt)};
+    const first={...turn('asked'),eventDriven:true,waitingForDirection:question};
+    const {agenda}=await save(actor,first);
+    assert.deepEqual(agenda.waitingForDirection,{...question,checkAt:null});
+    assert.equal(agenda.state,'waiting');
+    assert.equal(agenda.nextWakeAt,null);
+    assert.deepEqual(await save(actor,first),{agenda});
+    const due=Date.now()+220_000;
+    const {agenda:scheduled}=await save(actor,{...turn('separate',1),eventDriven:true,nextWakeAt:due});
+    assert.equal(scheduled.waitingForDirection.checkAt,null);
+    assert.equal(scheduled.nextWakeAt,due);
+    assert.equal(scheduled.personalWakeAt,due);
+    const {message:answer}=await run(managerId,'messages.post',{conversationId:conversation.id,
+      replyTo:message.id,text:'East.',requestId:'answer'});
+    const incoming=await reconnect()(actor,'worker.pulse',{workerId:'replacement'});
+    assert.equal(incoming.inbox.message.id,answer.id);
+    const {agenda:done}=await save(actor,{...turn('answered',2),eventDriven:true,nextWakeAt:due,
+      waitingForDirection:null,delivery:chatDelivery(incoming)});
+    assert.equal(done.waitingForDirection,null);
+    assert.equal(done.personalWakeAt,due);
+    assert.equal((await pulse(actor)).agenda.nextWakeAt,due);
+  }
+});
+
+test('native deadlines are one-shot and an incoming message never consumes either timer',()=>{
+  const now=100_000;
+  const noop={op:'pass',input:{}};
+  const agenda={personalWakeAt:now+5_000,waitingForDirection:{checkAt:now},nextWakeAt:now};
+  assert.equal(nativePulseDue(agenda,now-1),false);
+  assert.equal(nativePulseDue(agenda,now),true);
+  assert.deepEqual(nativeReminders({agenda},noop,now+1),{nextWakeAt:now+5_000,nextCheckAt:now});
+  const first=nativeReminders({agenda,timer:'direction'},noop,now);
+  assert.deepEqual(first,{nextWakeAt:now+5_000,nextCheckAt:null});
+  const wait={checkAt:first.nextCheckAt};
+  const after={personalWakeAt:first.nextWakeAt,waitingForDirection:wait,nextWakeAt:earliestWake(first.nextWakeAt,wait)};
+  assert.equal(nativePulseDue(after,now),false);
+  assert.equal(nativePulseDue(after,now+5_000),true);
+  assert.deepEqual(nativeReminders({agenda:after,timer:'personal'},noop,now+5_000),{nextWakeAt:null,nextCheckAt:null});
+  const ask={op:'ask.manager',input:{question:'Where?',nextWakeAt:now+80_000}};
+  assert.deepEqual(nativeReminders({agenda,timer:'direction'},ask,now),{nextWakeAt:now+5_000,nextCheckAt:now+80_000});
+  const clarify={op:'ask.manager',input:{question:'Does that include the API?'}};
+  assert.deepEqual(nativeReminders({agenda},clarify,now-1),{nextWakeAt:now+5_000,nextCheckAt:null});
+  assert.equal(earliestWake(null,{checkAt:now}),now);
+  assert.equal(earliestWake(null,{checkAt:null}),null);
+  assert.equal(earliestWake(now+1,{checkAt:now}),now);
+});
+
+test('switching back to the legacy worker restores the original manager check policy',async t=>{
+  const {save}=fixture(t);
+  const wait={managerId:'ceo',askedAt:Date.now(),conversationId:'dm',messageId:'original'};
+  const {agenda:first}=await save('engineer',{...turn('native'),eventDriven:true,waitingForDirection:wait});
+  assert.equal(first.waitingForDirection.checkAt,null);
+  const {agenda:legacy}=await save('engineer',turn('legacy',1));
+  assert.deepEqual(legacy.waitingForDirection,{...wait,checkAt:wait.askedAt+120_000});
+  assert.equal(legacy.nextWakeAt,wait.askedAt+120_000);
+  assert.equal(legacy.eventDriven,undefined);
+});
+
+test('a legacy standby deadline is honored once without periodic native inference',async t=>{
+  const {save,pulse}=fixture(t);
+  const standby={state:'standby',goals:[],tasks:[]};
+  const now=Date.now();
+  await save('engineer',{...turn('legacy'),...standby,nextWakeAt:now});
+  const {agenda}=await pulse('engineer');
+  assert.equal(nativePulseDue(agenda,now),true);
+  const unit={agenda,timer:'personal'};
+  const finish={op:'agenda.save',input:standby};
+  const {nextWakeAt}=nativeReminders(unit,finish,now);
+  const {agenda:quiet}=await save('engineer',{...turn('quiet',1),...standby,eventDriven:true,nextWakeAt});
+  for (let at=now;at<=now+86_400_000;at+=15_000) assert.equal(nativePulseDue(quiet,at),false);
+  for (const invalid of [now,now-1,Infinity,'later',now+0.5])
+    assert.throws(()=>nativeReminders(unit,{...finish,input:{...standby,nextWakeAt:invalid}},now),status(400));
+});
+
+test('parking a lost manager post keeps the native wait silent until an answer arrives',async t=>{
+  const {records,staff}=fixture(t);
+  const store=createAgenda({records,employee:id=>staff.get(id)});
+  const turnId='d'.repeat(64);
+  const record={employeeId:'engineer',revision:1,nextWakeAt:null,state:'standby',focus:'',goals:[],tasks:[],
+    activeTurnId:turnId,activeRevision:1,activeTurn:{channel:'mail',deliveryId:'mail'}};
+  const decision={op:'ask.manager',eventDriven:true,nextCheckAt:null,input:{question:'Which branch?'}};
+  await records.transact([
+    {pk:'agenda#engineer',sk:'current',expect:null,value:record},
+    {pk:'JOURNAL#engineer',sk:turnId,expect:null,value:{entry:{steps:[{decision,agendaRevision:1}]}}},
+  ]);
+  const receipt={managerId:'ceo',messageId:'question',conversationId:'dm',askedAt:Date.now()};
+  assert.equal(await store.park('engineer',(await store.state('engineer')).row,Date.now()+30_000,async()=>receipt),true);
+  const {agenda}=await store.state('engineer');
+  assert.deepEqual(agenda.waitingForDirection,{...receipt,checkAt:null});
+  assert.equal(agenda.nextWakeAt,null);
+  assert.equal(agenda.eventDriven,true);
 });

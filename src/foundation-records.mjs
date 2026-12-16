@@ -253,7 +253,12 @@ function dynamoWrite(tableName, { pk, sk, expect, data, checkOnly }) {
 }
 
 export function dynamoRecordWrites(tableName, changes) {
-  return writes(changes).map(change => dynamoWrite(tableName, change));
+  const rows = writes(changes);
+  const first = enqueues(rows);
+  if (rows.length + first.size > 100) throw new RangeError('Invalid indexed transaction size.');
+  // An inline hiring transaction cannot retry a late queue insert separately.
+  // Invalidate prior reader positions on the touched shard in the same commit.
+  return [...rows.map(change => dynamoWrite(tableName, change)), ...enqueueGuards(tableName,first,first)];
 }
 
 function transactionGuards(tableName, conditions) {

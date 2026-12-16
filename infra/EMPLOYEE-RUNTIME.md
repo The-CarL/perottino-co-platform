@@ -1,8 +1,10 @@
 # One Codex workspace per employee
 
-**Perottino & Co. · [Feature 8](../ENGINEERING.md#feature-backlog) · Design proposal · 16 December 2026**
+**Perottino & Co. · [Feature 8](../ENGINEERING.md#feature-backlog) · Design and rollout · 16 December 2026**
 
-**Recommendation** — Keep one dedicated, long-running Fargate task per employee. Let Codex work directly inside it. The resident listens for changes, keeps the workspace recoverable and checks that the employee is still authorized. The employee decides what to do next.
+**Implementation status** — An [opt-in runtime](HOSTED.md#choosing-the-employee-runtime) now supports trusted multi-tool turns in the existing employee task. The [CLI test](../test/employee-codex-integration.test.mjs) uses a local model endpoint. [Communication tests](../test/employee-communications.test.mjs) exercise hiring and delegation. [Worker tests](../test/company-worker.test.mjs) exercise quiet operation and recovery. No hosted cost or product quality claim follows from these checks. The legacy path stays available for comparison and rollback.
+
+**Design** — Keep one dedicated, long-running Fargate task per employee. Let Codex work directly inside it. The resident listens for changes, keeps the workspace recoverable and checks that the employee is still authorized. The employee decides what to do next.
 
 The owner should be able to email an outcome, see something useful shipped, contact anyone involved and come back later for a change. When work is complete, the entire company can be quiet for a week. The next message still reaches the right person.
 
@@ -27,13 +29,13 @@ Every hire gets the same template, an individual identity, inbox, manager, role,
 
 ### What changes in practice
 
-| Today | Proposed |
+| Legacy runtime | Codex employee runtime |
 | --- | --- |
 | The platform repeatedly asks Codex to select one company operation. | Codex can read a request, edit, test, share a file and contact a colleague in one turn. |
 | A session ends its local conversation. Standby creates another deadline. | Related work resumes a local conversation. Quiet employees have no model deadline. |
 | The dashboard can show many completed actions during an unsuccessful delivery. | Show the last verified customer outcome, what changed since then and what still needs proof. |
 
-This proposal leaves the [current runtime](../ENGINEERING.md#employee-sessions) and employee instructions unchanged.
+The [installation setting](../ENGINEERING.md#employee-sessions) selects the runtime. The new defaults encourage quiet waits and evidence-based updates. Existing owner-authored instructions are preserved. Before cutover, check any saved instructions for requirements to send routine reports or schedule automatic follow-ups.
 
 ## What one employee actually runs
 
@@ -46,9 +48,9 @@ This proposal leaves the [current runtime](../ENGINEERING.md#employee-sessions) 
 | Assignment | Resume the same trusted Codex thread for related work, including a colleague’s answer after a wait. Switch threads for unrelated work. Replace incompatible context after changes in trust, instructions or model. |
 | Turn | Pass the new event and relevant changes to Codex. It can make many model calls and use many tools before returning control. A turn ends on completion, an explicit wait, interruption or failure. |
 
-### Why the current worker feels different
+### How the legacy worker works
 
-The [worker](../src/company-worker.mjs) assembles directory, instructions, memory, agenda, history and receipts. Its [decision protocol](../src/company-decisions.mjs) asks for one structured company action at a time. Native shell commands can already run together. The [SDK wrapper](../src/agent.mjs) rotates the conversation after 20 decisions or a context change and deletes its local session on pulse close. A long-lived container therefore gives us less continuity than expected.
+The legacy path in the [worker](../src/company-worker.mjs) assembles directory, instructions, memory, agenda, history and receipts. Its [decision protocol](../src/company-decisions.mjs) asks for one structured company action at a time. Native shell commands can already run together. The [SDK wrapper](../src/agent.mjs) rotates the conversation after 20 decisions or a context change and deletes its local session on pulse close. A long-lived container therefore gives us less continuity than expected.
 
 With the [pinned SDK](../package.json) at 0.163.0, each streamed turn launches a Codex CLI process. A resumed thread uses local history. Keeping a client object alive alone preserves neither the process nor the history. Keep a private task-local Codex home, store a local thread reference with its work context and send deltas. Start fresh from a concise handoff if context grows stale or too large.
 
@@ -181,4 +183,4 @@ Use isolated fresh environments, the same time and spend envelope and equivalent
 
 If B trails A materially, simplify the resident before growing the team. If C costs more without a measurable improvement, keep solo execution as the default for that class of work. A benchmark is an engineering check. It does not impose a staffing policy on the company.
 
-**Next step** — Begin with increment 1. Defer a hosted comparison, its budget and any rollout until the local path demonstrates a complete multi-tool turn. No live run is part of this proposal.
+**Next step** — Agree on the cost envelope and clean environment for a hosted check of one multi-tool turn with the pinned Bedrock profile. Verify replacement, rollback and per-employee usage before comparing trials A, B and C. Keep live work suspended until a run is requested.

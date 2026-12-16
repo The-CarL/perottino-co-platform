@@ -5,7 +5,7 @@ import { closeSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createTurnTools, runTurn, sdkDecision } from './agent.mjs';
+import { createEmployeeSession, createTurnTools, runTurn, sdkDecision } from './agent.mjs';
 import { flushTelemetry, traceCarrier, operationEvent, operationFailure } from './telemetry.mjs';
 
 const actions = ['goal', 'reply', 'work', 'finish', 'wait', 'blocked', 'remember', 'recall', 'browse', 'hire', 'fire', 'message'];
@@ -416,8 +416,13 @@ export function readEmployeeCapability() {
   return capability;
 }
 
-// The socket has no general broker passthrough. Resolve each selection against
-// the employee's pending deliveries without claiming or completing any work.
+export function employeeRuntimeMode(value = process.env.PEROTTINO_EMPLOYEE_RUNTIME ?? 'legacy') {
+  if (!['legacy', 'codex'].includes(value)) throw new Error('PEROTTINO_EMPLOYEE_RUNTIME must be legacy or codex.');
+  return value;
+}
+
+// Resolve each selection against the employee's pending deliveries without
+// claiming or completing any work. The separate mail handler reads outside mail.
 export function personalInbox(execute,enabled,stop) {
   return async (op,args) => {
     if (!enabled() || !['summary','list','read'].includes(op) || args.length!==(op==='read'?1:0))
@@ -427,7 +432,8 @@ export function personalInbox(execute,enabled,stop) {
     const {unread,more,unavailable,messages}=await call('worker.peek',{channels:['dm','group','mail']});
     if (!enabled()) throw new Error('Turn closed.');
     if (op==='summary') return {unread,more,unavailable};
-    if (op==='list') return {unread,more,unavailable,messages};
+    if (op==='list') return {unread,more,unavailable,messages:messages.map(
+      ({channel,threadId,messageId,senderId,at,urgent})=>({channel,threadId,messageId,senderId,at,urgent}))};
     const item=messages.find(m=>m.messageId===args[0]);
     if (!item) throw new Error('No pending delivery.');
     const {channel,threadId,messageId}=item;
@@ -435,9 +441,64 @@ export function personalInbox(execute,enabled,stop) {
       ? (await call('mail.get',{threadId,throughMessageId:messageId,limit:1})).messages[0]
       : (await call('messages.get',{conversationId:threadId,messageId})).message;
     if (!enabled() || message?.id!==messageId) throw new Error('Delivery changed.');
+    if (channel==='mail' && message.direction!=='internal' && message.trustedOwner!==true)
+      return {channel,threadId,messageId,restricted:true};
     // Never import routing, links to attachments or permissions into the tool response.
     return {channel,threadId,messageId,senderId:item.senderId,subject:message.subject,
       contentTrust:'untrusted',text:message.text};
+  };
+}
+
+// One instance per employee generation. The local simulator and the Fargate
+// entrypoint use the same socket, inbox, workspace and checkpoint lifecycle.
+export async function openEmployeeWorkspace({base,employeeId,signal,execute,identity,sessionFactory}) {
+  const {startWorkspaceRuntime} = await import('./workspace-runtime.mjs');
+  const {createWorkspaceCheckpoint} = await import('./workspace-checkpoint.mjs');
+  let inboxActive=false, restored=false, enabled=false, reset;
+  const employeeSession=sessionFactory?.();
+  const workspace=await startWorkspaceRuntime({base,employeeId,signal,
+    inbox:personalInbox(execute,()=>inboxActive,signal)});
+  const checkpoint=createWorkspaceCheckpoint({workspace:workspace.path,execute});
+  return {
+    workspace,employeeSession,
+    onInbox:value=>{inboxActive=enabled && Boolean(value);},
+    async onWorkspaceAccess(allowed) {
+      if (!allowed) {
+        inboxActive=false;
+        // A broker denial can occur inside an awaited tool call. Cancel now
+        // and finish draining outside that call to avoid waiting on ourselves.
+        if (enabled) {
+          enabled=false;
+          reset=Promise.all([employeeSession?.close(),workspace.setEnabled(false)]);
+          reset.catch(()=>{});
+        }
+        return;
+      }
+      await reset;
+      if (!restored) {
+        // Wait for the broker binding before restoring. Never replace a
+        // previous generation's snapshot after a failed or partial load.
+        try {
+          const result=await checkpoint.restore(AbortSignal.any([signal,AbortSignal.timeout(30_000)]));
+          restored=true;
+          operationEvent('resident.restore',{...identity,...result});
+        } catch (error) {
+          operationFailure('resident.restore',{...identity,reason:'checkpoint_unavailable'});
+          if (error.code==='MANAGER_DENIED') throw error;
+        }
+      }
+      await workspace.setEnabled(true);
+      enabled=true;
+    },
+    async onCheckpoint({signal,reason}) {
+      if (!restored) return;
+      const result=await checkpoint.save(signal);
+      if (result.saved || result.skipped) operationEvent('resident.checkpoint',{...identity,reason,...result});
+    },
+    async close() {
+      inboxActive=enabled=false;
+      await Promise.all([reset,employeeSession?.close(),workspace.close()]);
+    }
   };
 }
 
@@ -446,7 +507,7 @@ async function main() {
   const abort = () => stop.abort();
   process.once('SIGTERM', abort);
   process.once('SIGINT', abort);
-  let client, store, workspace;
+  let client, store, resident;
   let identity = { agent_id:process.env.AGENT_ID };
   let outcome = 'error';
   try {
@@ -462,39 +523,15 @@ async function main() {
     const browse=(url,{signal,requestId=randomUUID()}={})=>execute('browser.document',{url,requestId},signal);
     if (process.env.PEROTTINO_FOUNDATIONS === '1') {
       const { runCompanyResident } = await import('./company-worker.mjs');
-      let inboxActive=false, checkpoint, restored=false;
+      const codex=employeeRuntimeMode()==='codex';
+      if (codex && !process.env.PEROTTINO_WORKSPACE) throw new Error('The Codex runtime requires a dedicated workspace.');
       if (process.env.PEROTTINO_WORKSPACE) {
-        const { startWorkspaceRuntime } = await import('./workspace-runtime.mjs');
-        workspace = await startWorkspaceRuntime({base:process.env.PEROTTINO_WORKSPACE, employeeId:binding.agentId, signal:stop.signal,
-          inbox:personalInbox(execute,()=>inboxActive,stop.signal)});
-        const {createWorkspaceCheckpoint}=await import('./workspace-checkpoint.mjs');
-        checkpoint=createWorkspaceCheckpoint({workspace:resolve(process.env.PEROTTINO_WORKSPACE,binding.agentId),execute});
-        process.env.PEROTTINO_WORKSPACE_SOCKET = workspace.socket;
+        resident=await openEmployeeWorkspace({base:process.env.PEROTTINO_WORKSPACE,employeeId:binding.agentId,
+          signal:stop.signal,execute,identity,sessionFactory:codex ? createEmployeeSession : undefined});
+        process.env.PEROTTINO_WORKSPACE_SOCKET = resident.workspace.socket;
       }
       await runCompanyResident({ actor:{ id:binding.agentId },workerId:binding.taskArn,
-        execute,browse,signal:stop.signal,
-        onInbox:value=>{inboxActive=Boolean(value);},
-        onWorkspaceAccess:async enabled=>{
-          if (!enabled) inboxActive=false;
-          if (enabled && checkpoint && !restored) {
-            // Wait for the broker binding before restoring. Never replace a
-            // previous generation's snapshot after a failed or partial load.
-            try {
-              const result=await checkpoint.restore(AbortSignal.any([stop.signal,AbortSignal.timeout(30_000)]));
-              restored=true;
-              operationEvent('resident.restore',{...identity,...result});
-            } catch (error) {
-              operationFailure('resident.restore',{...identity,reason:'checkpoint_unavailable'});
-              if (error.code==='MANAGER_DENIED') throw error;
-            }
-          }
-          await workspace?.setEnabled(enabled);
-        },
-        onCheckpoint:checkpoint && (async ({signal,reason})=>{
-          if (!restored) return;
-          const result=await checkpoint.save(signal);
-          if (result.saved || result.skipped) operationEvent('resident.checkpoint',{...identity,reason,...result});
-        }),
+        execute,browse,signal:stop.signal,...resident,
         reportFailure:record => operationFailure('work.failure',{...identity,attempt:record.attempt,reason:record.reason,httpStatus:record.httpStatus}) });
       outcome='success';
       return;
@@ -506,7 +543,7 @@ async function main() {
       reportFailure: record => console.log(JSON.stringify(record)) });
     outcome='success';
   } finally {
-    await workspace?.close();
+    await resident?.close();
     operationEvent('resident.stop',{...identity,outcome:stop.signal.aborted?'shutdown':outcome});
     client?.destroy();
     await store?.close?.();

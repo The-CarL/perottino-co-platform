@@ -45,7 +45,10 @@ function open(row) {
 
 function settle(entry,result) {
   entry.steps[0].result=result;
-  entry.failures=entry.retryAt=0;
+  // Reads and intermediate actions in a streamed turn are not evidence that
+  // the employee recovered and finished the delivery. Keep its retry budget.
+  entry.retryAt=0;
+  if (result.finished || !entry.steps[0].decision.eventDriven) entry.failures=0;
   if (result.finished) entry.finished=true;
 }
 
@@ -160,7 +163,8 @@ export function makeCompanyJournal({ records, decisionChecks, now = Date.now }) 
           }
           if (!input.decision || typeof input.decision.op !== 'string' || Buffer.byteLength(JSON.stringify(input.decision)) > 20_000) throw bad('Invalid decision.');
           const {op:action,input:details}=input.decision;
-          const decision=action.startsWith('payment.') ? {op:action,input:paymentDecisionInput(action,details)} : input.decision;
+          const decision=action.startsWith('payment.') ? {op:action,input:paymentDecisionInput(action,details),
+            ...(input.decision.eventDriven && {eventDriven:true})} : input.decision;
           const step={decision,agendaRevision:input.expectedRevision,guidance:{ownerVersion,soulVersion}};
           entry.steps.push(step);
           entry.count++;

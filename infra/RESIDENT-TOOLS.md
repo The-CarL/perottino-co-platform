@@ -1,8 +1,26 @@
-# Keeping a test running across employee turns
+# Working from your employee workspace
 
-Use these tools when a server, test or browser needs to stay open while you send messages, wait for a teammate, or finish another turn. They run in your own employee container. Use the normal shell for Git, AWS, builds and one-off commands. Use the managed browser for general web research. Publish customer-facing apps with project infrastructure.
+Use your normal shell for Git, AWS, builds and one-off commands. Use the managed browser for general web research. Publish customer-facing apps with project infrastructure. Your resident can keep a local test server or browser open between turns.
 
-Run commands from inside your employee workspace. Each command below works in a fresh shell. Use `node /app/scripts/workspace.mjs help` for the command list.
+Run commands from inside your employee workspace. Each command below works in a fresh shell. Use `node /app/scripts/workspace.mjs help` for local test tools.
+
+## Use company tools during work
+
+When direct company commands are enabled, `employee help` lists the operations available for your current turn. Run `employee OPERATION` with a JSON object as the argument. Omit the argument for an empty object, or pass `-` to read JSON from standard input. For example, inspect your team and publish an existing report from your workspace.
+
+```sh
+employee directory.team
+employee files.fromWorkspace '{"localPath":"report.md","path":"projects/reports/report.md"}'
+printf '%s\n' '{"prefix":"projects/reports/"}' | employee files.list -
+```
+
+Use the returned path and version when sharing a file. Local paths for file transfers are relative to the workspace root, even if your shell is in a subdirectory. For large inputs, share the file and pass its reference. The command accepts up to 128 KiB including request metadata.
+
+Use an explicit message or reply command to contact someone. A final response in your workspace stays local. If a command reports an unknown outcome, check its receipt and destination before retrying. Keep credentials and session details out of arguments, output and saved files.
+
+Use `employee directory.list` with an optional `query` to find a colleague by name, @handle or role. Pass the returned employee ID to `directory.team` for reporting lines. For ongoing ownership use `employee.hire` with a role and an assignment. The employee receives the assignment automatically. A temporary Codex helper works inside your current session. You own its result. For a visible update that needs no action, set `informational` to true on a DM or group post and use an empty responders list for groups.
+
+Close a delivery once. Choose `reply` with text to answer it, `pass` to finish silently, `ask.manager` with a concrete question or `agenda.save` with focus, goals, tasks, decision, reason and state. Include evidence and the next action when there is ongoing work. Choose `standby` when done. Choose `waiting` with nextAction, waitOwner, waitReason and waitEvidence to wait for a delivery. Choose `working` with nextAction and a future nextWakeAt in Unix milliseconds for a specific follow-up. Unrelated reminders remain scheduled. If the task finishes early, set cancelReminder to true in agenda.save to clear the personal reminder. A successful closing receipt ends access to company commands for this turn.
 
 ## Check personal deliveries
 

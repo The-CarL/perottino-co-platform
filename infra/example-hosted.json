@@ -17,5 +17,6 @@
   "publicSubnetIds": [
     "subnet-abcdef01234567890"
   ],
-  "employeeLimit": 100
+  "employeeLimit": 100,
+  "employeeRuntime": "legacy"
 }

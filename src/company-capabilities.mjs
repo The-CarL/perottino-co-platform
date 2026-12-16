@@ -119,7 +119,7 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   }
   if (op === 'files.fromWorkspace' || op === 'files.toWorkspace') {
     if (!capabilitiesFor(ctx).includes(op)) throw new Error('This turn has no native employee workspace.');
-    return small(await transferWorkspaceFile(op,input,{execute,call,workspace:process.env.PEROTTINO_WORKSPACE,actorId:ctx.agent.id}));
+    return small(await transferWorkspaceFile(op,input,{execute,call,workspace:unit?.workspaceBase ?? process.env.PEROTTINO_WORKSPACE,actorId:ctx.agent.id}));
   }
   if (op === 'browser.list') {
     const {holds,...rest}=await call(op,input);
@@ -308,7 +308,7 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   }
   if (op === 'communications.list') {
     const page=await execute(op,{...input,limit:6});
-    const messages=page.messages.map(({channel,id,conversationId,threadId,at,senderId,members,title,subject,from,to,text})=>({
+    const messages=page.messages.filter(row=>!unit?.eventDriven || row.direction!=='inbound').map(({channel,id,conversationId,threadId,at,senderId,members,title,subject,from,to,text})=>({
       channel,threadId:conversationId ?? threadId,messageId:id,at,senderId,members:members.slice(0,8),memberCount:members.length,
       ...(title && {title}),...(subject && {subject}),...(from && {from,to}),excerpt:Array.from(text).slice(0,180).join(''),
     }));
@@ -317,14 +317,24 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   if (op === 'communications.read') {
     const {offset=0,...selector}=input;
     const {message}=await execute(op,selector);
+    if (unit?.eventDriven && message.direction==='inbound') return {error:'Inbound correspondence is handled in its own mailbox.'};
     const {text,...metadata}=message;
     const chunk=textChunk(text,offset);
     if (chunk.error) return chunk;
     return {message:{...small(metadata),text:chunk.text},...(chunk.nextOffset && {next:{...selector,offset:chunk.nextOffset}})};
   }
+  // An external subject is also message content. Show mailbox routing
+  // metadata separately from bodies admitted to the trusted session.
+  const threadInfo=thread=>unit?.eventDriven && thread?.contact
+    ? {id:thread.id,members:thread.members,contact:thread.contact,updatedAt:thread.updatedAt} : thread;
+  if(op==='mail.list' && unit?.eventDriven) {
+    const result=await execute(op,input);
+    return small({...result,threads:result.threads.map(threadInfo)});
+  }
   if(op==='mail.get') {
     const result=await execute(op,input);
-    return small({thread:result.thread,messages:result.messages?.map(({id,subject,text,from,createdAt,attachments,status,processingStatus})=>({id,subject,from,createdAt,status,processingStatus,...(attachments?.length && {attachments}),text}))});
+    const messages=result.messages?.filter(row=>!unit?.eventDriven || row.direction!=='inbound' || row.trustedOwner===true);
+    return small({thread:threadInfo(result.thread),messages:messages?.map(({id,subject,text,from,createdAt,attachments,status,processingStatus})=>({id,subject,from,createdAt,status,processingStatus,...(attachments?.length && {attachments}),text}))});
   }
   // SOUL is also a versioned text file. Continue a long tool response with
   // files.read so the next portion stays pinned to the same revision.

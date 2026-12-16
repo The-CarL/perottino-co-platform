@@ -8,6 +8,31 @@ import { createCompanyService } from '../src/company-service.mjs';
 import { eventRows } from '../src/company-events.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 
+async function ownerPortal(t,company) {
+  const origin='https://owner.example.test';
+  const password='local synthetic owner';
+  const passwordHash=await hashPassword(password);
+  const handle=createCloudHandler({company,publicOrigin:origin,readOwner:async()=>({username:'owner',passwordHash})});
+  const browser=await chromium.launch({executablePath:process.env.PEROTTINO_CHROMIUM_PATH || undefined});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({locale:'en-US',viewport:{width:1250,height:840},
+    extraHTTPHeaders:{authorization:'Basic '+Buffer.from('owner:'+password).toString('base64')}});
+  page.setDefaultTimeout(7500);
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if (url.origin!==origin) return route.abort();
+    const result=await handle({version:'2.0',rawPath:url.pathname,rawQueryString:url.search.slice(1),body:req.postData(),
+      headers:{...await req.allHeaders(),host:url.hostname},requestContext:{domainName:url.hostname,http:{method:req.method(),sourceIp:'192.0.2.1'}}});
+    await route.fulfill({status:result.statusCode,headers:result.headers,body:result.body});
+  });
+  const button = name=>page.getByRole('button',{name,exact:typeof name==='string'});
+  const fits = async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth &&
+    ![...document.querySelectorAll('dialog[open]')].some(dialog=>dialog.scrollWidth>dialog.clientWidth)));
+  return {origin,page,errors,button,fits};
+}
+
 test('owner can trace work, inspect unread counts without claiming messages, and publish scoped work settings',async t=>{
   const records = makeSqliteRecords({filename:':memory:'});
   t.after(()=>records.close());
@@ -36,27 +61,7 @@ test('owner can trace work, inspect unread counts without claiming messages, and
     {actor:'ceo',kind:'turn.deferred',turnId:another,reasonCode:'retry_limit',status:'failed'},
   ].entries()) assert.ok(await records.transact(eventRows(event.kind,event,i+1,Date.now()-60_000+i*6000)));
 
-  const origin='https://owner.example.test';
-  const password='local synthetic owner';
-  const passwordHash=await hashPassword(password);
-  const handle=createCloudHandler({company,publicOrigin:origin,readOwner:async()=>({username:'owner',passwordHash})});
-  const browser=await chromium.launch({executablePath:process.env.PEROTTINO_CHROMIUM_PATH || undefined});
-  t.after(()=>browser.close());
-  const page=await browser.newPage({locale:'en-US',viewport:{width:1250,height:840},
-    extraHTTPHeaders:{authorization:'Basic '+Buffer.from('owner:'+password).toString('base64')}});
-  page.setDefaultTimeout(7500);
-  const errors=[];
-  page.on('pageerror',error=>errors.push(error.message));
-  await page.route('**/*',async route=>{
-    const req=route.request(),url=new URL(req.url());
-    if (url.origin!==origin) return route.abort();
-    const result=await handle({version:'2.0',rawPath:url.pathname,rawQueryString:url.search.slice(1),body:req.postData(),
-      headers:{...await req.allHeaders(),host:url.hostname},requestContext:{domainName:url.hostname,http:{method:req.method(),sourceIp:'192.0.2.1'}}});
-    await route.fulfill({status:result.statusCode,headers:result.headers,body:result.body});
-  });
-  const button = name=>page.getByRole('button',{name,exact:typeof name==='string'});
-  const fits = async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth &&
-    ![...document.querySelectorAll('dialog[open]')].some(dialog=>dialog.scrollWidth>dialog.clientWidth)));
+  const {origin,page,errors,button,fits}=await ownerPortal(t,company);
   await page.goto(origin+'/chat#dashboard');
   await button(/1 Needs attention/).click();
   assert.equal(await page.locator('.agenda-summary').count(),1);
@@ -154,6 +159,72 @@ test('owner can trace work, inspect unread counts without claiming messages, and
   await report.getByText('Coverage and provisional rates').click();
   await report.getByText('Input tokens',{exact:true}).waitFor();
   assert.ok(await report.evaluate(node=>node.scrollWidth<=node.clientWidth));
+  await fits();
+  assert.deepEqual(errors,[]);
+});
+
+test('owner tracks the latest decision, separate evidence and reason for waking native employees',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const people=[
+    {id:'ceo',handle:'lee',name:'Lee Howard',role:'Founder liaison',desiredState:'active'},
+    {id:'dev',handle:'cam',name:'Cam Voss',role:'Product engineer',managerId:'ceo',desiredState:'active'},
+  ];
+  const store={listEmployees:()=>people,employee:id=>people.find(p=>p.id===id)};
+  const company=createCompanyService({records,store});
+  const save=(id,revision,input)=>company.execute(id,'agenda.save',{
+    requestId:id+'-observation-'+revision,expectedRevision:revision,eventDriven:true,focus:'Storefront',goals:[],tasks:[],
+    nextWakeAt:null,reason:'Review the build.',...input,
+  });
+  const {agenda:first}=await save('dev',0,{decision:'Checked guest access.',state:'standby',
+    evidence:['Smoke test '+ 'x'.repeat(220),'customers.md']});
+  const question={managerId:'ceo',messageId:'question',conversationId:'dm',askedAt:Date.now()};
+  const {agenda:second}=await save('dev',1,{decision:'Asked about the launch date.',
+    waitingForDirection:question,evidence:['dm','question']});
+  await save('ceo',0,{decision:'Released the preview.',state:'standby'});
+  const replacement=createCompanyService({records,store});
+  const report=async actor=>(await replacement.execute(actor,'agenda.summaries',{employeeIds:['dev']})).agendas[0];
+  const summary=await report('owner');
+  assert.equal(summary.eventDriven,true);
+  assert.equal(summary.lastDecision.at,second.updatedAt);
+  assert.equal(summary.lastEvidence.at,first.updatedAt);
+  assert.equal(summary.lastEvidence.revision,1);
+  assert.equal(summary.lastEvidence.count,2);
+  assert.ok(summary.lastEvidence.preview.length<=140);
+  const manager=await report('ceo');
+  for(const key of ['lastDecision','lastEvidence','eventDriven','waitingForDirection']) assert.ok(!(key in manager));
+  assert.doesNotMatch(JSON.stringify(manager),/Smoke test|customers\.md|launch date/);
+  const {origin,page,errors,button,fits}=await ownerPortal(t,replacement);
+  await page.goto(origin+'/chat#dashboard');
+  const dev=page.locator('.agenda-summary').filter({hasText:'Cam Voss'});
+  const chief=page.locator('.agenda-summary').filter({hasText:'Lee Howard',hasNotText:'Cam Voss'});
+  await chief.getByText('Quiet until a message arrives').waitFor();
+  assert.doesNotMatch(await chief.innerText(),/evidence|verified/i);
+  await dev.getByText('Last decision').waitFor();
+  await dev.getByText('On reply or a new message').waitFor();
+  await dev.getByText('Waiting for direction from Lee Howard').waitFor();
+  await dev.getByText('Employee evidence').waitFor();
+  assert.doesNotMatch(await dev.innerText(),/verified|Next initiative|Next check/i);
+  await page.setViewportSize({width:360,height:740});
+  await fits();
+  await button(/Smoke test/).click();
+  await page.locator('#dialog').getByText('customers.md').waitFor();
+  await page.locator('#dialog').getByText('Checked guest access.').waitFor();
+  await fits();
+  await page.locator('#dialog-close').click();
+  await dev.getByRole('link',{name:'Cam Voss'}).click();
+  const focus=page.locator('.agenda-detail');
+  await focus.getByText('Event-driven').waitFor();
+  await focus.getByText('On reply or a new message').waitFor();
+  await fits();
+  await save('dev',2,{decision:'Confirm the deployment before retrying.',waitingForDirection:null,
+    deferral:{turnId:'e'.repeat(64),reasonCode:'retry_limit'},evidence:['pending operation'],nextWakeAt:Date.now()+60_000});
+  await page.goto(origin+'/chat#dashboard');
+  await button(/1 Needs attention/).click();
+  await dev.getByText('Deferred',{exact:true}).waitFor();
+  await dev.getByText(/Reminder .* or an earlier message/).waitFor();
+  await dev.getByRole('button',{name:/Smoke test/}).waitFor();
+  assert.doesNotMatch(await dev.innerText(),/pending operation/);
   await fits();
   assert.deepEqual(errors,[]);
 });

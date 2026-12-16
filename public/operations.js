@@ -15,12 +15,35 @@ function agendaState(agenda,employee) {
 
 function needsAttention(employee,agenda) {
   const {compute,chat,mail,unresolved} = employee.health || {};
-  return Boolean(agenda.signals?.length || unresolved?.length ||
+  return Boolean(agenda.lastDecision?.deferred || agenda.signals?.length || unresolved?.length ||
     [compute,chat,mail].some(value=>['overdue','delayed','uncertain','stop_pending'].includes(value)));
 }
 
-function workSummary(agenda,full=false) {
+function nextWakeReason(agenda) {
+  const personal=personalReminder(agenda);
+  const check=agenda.waitingForDirection?.checkAt;
+  if (check!=null && (personal==null || check<personal))
+    return 'On reply or at the next direction check'+(personal==null ? '' : ' · Personal reminder '+date(personal));
+  if (personal!=null) return 'Reminder ' + date(personal) + ' or an earlier message';
+  if (agenda.waitingForDirection) return 'On reply or a new message';
+  if (agenda.state==='standby') return 'Quiet until a message arrives';
+  return 'On a new message';
+}
+
+function agendaReference(agenda,entry) {
+  return btn([entry.preview,entry.count>1 ? ' (+'+(entry.count-1)+' more)' : '',
+    el('small',{class:'sub'},' · '+date(entry.at))],
+    ()=>showAgendaEntry(agenda.employeeId,entry.revision),{class:'link'});
+}
+
+function workSummary(agenda,full,employee) {
   const lines = [];
+  if (agenda.eventDriven) {
+    if (agenda.lastDecision) lines.push([agenda.lastDecision.deferred ? 'Deferred' : 'Last decision',
+      agendaReference(agenda,agenda.lastDecision)]);
+    if (agenda.lastEvidence) lines.push(['Employee evidence',agendaReference(agenda,agenda.lastEvidence)]);
+    if (employee.desiredState==='active') lines.push(['Next wake',nextWakeReason(agenda)]);
+  }
   const task = agenda.tasks?.indexOf(agenda.nextAction) ?? -1;
   if (agenda.nextAction) lines.push(['Next action',task<0 ? agenda.nextAction : 'Task '+(task+1)]);
   if (agenda.waitReason && agenda.waitEvidence!==agenda.waitingForDirection?.messageId) {
@@ -28,7 +51,7 @@ function workSummary(agenda,full=false) {
     if (agenda.waitOwner) lines.push(['Responsible',nameOf(agenda.waitOwner)]);
     if (agenda.waitEvidence) lines.push(['Evidence',agenda.waitEvidence]);
   }
-  if (agenda.waitReason && agenda.nextWakeAt && agenda.nextWakeAt!==personalReminder(agenda))
+  if (!agenda.eventDriven && agenda.waitReason && agenda.nextWakeAt && agenda.nextWakeAt!==personalReminder(agenda))
     lines.push(['Recheck',date(agenda.nextWakeAt)]);
   if (agenda.nextActivity) lines.push(['Next activity',label(agenda.nextActivity)]);
   if (agenda.acceptanceCriteria?.length) lines.push(['Acceptance criteria',full

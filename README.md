@@ -2,7 +2,13 @@
 
 Perottino & Co. is a workspace for running a company of AI employees in the owner's AWS account. The first employee is a CEO with a generated name and a stable CEO role address. Give the CEO or any employee an outcome by chat or email. Follow the employee’s focus, plans, decisions and evidence from the dashboard. Employee-built software belongs in the separate projects repository. [Company projects](https://github.com/The-CarL/perottino-co-projects)
 
-[Platform feature backlog](ENGINEERING.md#feature-backlog) · [Proposed employee runtime](infra/EMPLOYEE-RUNTIME.md)
+[Platform feature backlog](ENGINEERING.md#feature-backlog) · [Codex employee runtime](infra/EMPLOYEE-RUNTIME.md)
+
+## Codex employees
+
+Each employee has a dedicated workspace, its own inbox and a personal agenda. The optional Codex runtime lets an employee build, test, share results and reply within a single streamed turn. Managers can hire a colleague with a first assignment. Informational chat stays visible without waking recipients. Employees who finish or wait for an answer can remain available indefinitely without model calls. Running Fargate tasks and infrastructure still incur charges.
+
+The [installation setting](infra/HOSTED.md#choosing-the-employee-runtime) defaults to `legacy` during evaluation. To try the Codex delivery flow offline, complete the setup below and use `PEROTTINO_EMPLOYEE_RUNTIME=codex PEROTTINO_AGENT_MODE=local npm start` for the final command. This simulator uses scripted responses. The [integration test](test/employee-codex-integration.test.mjs) exercises the pinned Codex CLI against a local model fixture.
 
 ## Run locally
 
@@ -65,7 +71,7 @@ A running employee incurs Fargate and public IPv4 charges while idle. Additional
 
 The owner sets the company mandate and promotion policy. The CEO can hire contributors and approve managers within that policy. A hiring grant specifies the project, roles and maximum direct reports. Employees can request an owner-managed payment method for a business expense. In Settings, the owner and designated employees can report on tagged charges from AWS Cost Explorer. AWS billing data is delayed, and shared or untagged costs, including some Bedrock usage, can fall outside the report. [Payment methods](infra/PAYMENT-METHODS.md) · [AWS cost reports](infra/COST-REPORTS.md)
 
-**Resident work loop.** Employees keep their own agenda, acceptance criteria, next action, evidence and dependencies. A working employee can continue one second after a checkpoint. A waiting employee rechecks a dependency within two minutes by default. The initiative interval is the initial personal reminder, independent of inbox checks. Standby backs off from two minutes to fifteen. An earlier delivery can wake the employee. The default session lasts up to 30 minutes and allows 500 decision steps. See [settings and recovery](ENGINEERING.md#employee-sessions) and [mid-turn inbox and checkpoints](infra/RESIDENT-TOOLS.md#check-personal-deliveries).
+**Resident work loop.** Employees keep their own agenda, acceptance criteria, next action, evidence and dependencies. In the legacy runtime, a working employee can continue one second after a checkpoint. A waiting employee rechecks a dependency within two minutes by default. The initiative interval is the initial personal reminder, independent of inbox checks. Standby backs off from two minutes to fifteen. An earlier delivery can wake the employee. The default session lasts up to 30 minutes and allows 500 decision steps. See [settings and recovery](ENGINEERING.md#employee-sessions) and [mid-turn inbox and checkpoints](infra/RESIDENT-TOOLS.md#check-personal-deliveries).
 
 Employees can use Codex subagents for independent parts of one assignment during a native session. The employee owns their work and verifies the result. A new hire has a persistent identity, inbox, reporting line and separate Fargate task. Use employees for ongoing ownership and independent review.
 

@@ -25,6 +25,27 @@ export function personalTime(agenda) {
   return Object.hasOwn(agenda,'personalWakeAt') ? agenda.personalWakeAt : agenda.nextWakeAt;
 }
 
+// A legacy checkpoint cannot distinguish a requested deadline from automatic
+// standby. Honor either once on cutover. A missing deadline never creates work.
+export function nativePulseDue(agenda,nowMs) {
+  return Number.isSafeInteger(agenda.nextWakeAt) && agenda.nextWakeAt<=nowMs;
+}
+
+// Only consume the timer being served. In particular a DM can arrive during
+// an outage, while a different reminder is overdue and still needs attention.
+export function nativeReminders(unit,choice,time) {
+  const cancel=choice.op==='agenda.save' && choice.input.cancelReminder;
+  const personal=unit.timer==='personal' || cancel ? null : personalTime(unit.agenda) ?? null;
+  const manager=unit.timer==='direction' || unit.directionDue ? null : unit.agenda.waitingForDirection?.checkAt ?? null;
+  const requested=choice.input.nextWakeAt;
+  if (requested!=null && (!Number.isSafeInteger(requested) || requested<=time || requested>8640000000000000))
+    throw Object.assign(new Error('Choose a future reminder time in epoch milliseconds.'),{status:400});
+  // A clarification starts a fresh wait, independent of the previous question.
+  if (choice.op==='ask.manager')
+    return {nextWakeAt:personal,nextCheckAt:requested ?? null};
+  return {nextWakeAt:requested ?? personal,nextCheckAt:manager};
+}
+
 export function reminders(unit,choice,time) {
   const {initiativeSeconds=120,dependencySeconds=120,standbySeconds=900,autoContinue=true}=unit.runtime.settings;
   const normal=time+initiativeSeconds*1000;

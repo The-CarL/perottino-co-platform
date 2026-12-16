@@ -3,6 +3,7 @@ import { getAgendaEntry } from './company-agenda.mjs';
 import { eventRows, activeEmployeeTurn } from './company-events.mjs';
 import { createWork } from './company-work.mjs';
 import { maxCompanyEmployees } from './headcount.mjs';
+import { firstAssignmentWrites } from './conversations.mjs';
 
 const policyKey = ['governance:policy','company'];
 const grantKey = id => ['governance:grants',id];
@@ -352,6 +353,8 @@ export function createGovernance({records,store}) {
   }
   async function employment(actor,op,input,perform) {
     const chiefId = await ceoId();
+    const assignment = op === 'employee.hire' && input.assignment !== undefined
+      ? text(input.assignment,16_000) : undefined;
     if (op==='employee.fire') requireThat(input.agentId!==chiefId,409,'Use workforce retirement to replace the chief executive.');
     const managerId = actor === 'owner' ? chiefId : actor;
     if (op === 'employee.hire' || actor !== 'owner') {
@@ -404,7 +407,8 @@ export function createGovernance({records,store}) {
           write(grantKey(employeeId),null,{...delegated,employeeId}),
           ...eventRows('grant.delegated',{...audit,actor,employeeId,grantId:delegated.grantId},input.requestId),
         ] : [];
-        return [...changes,...grantWrites,...receipt.resultWrites({employeeId,...(op==='employee.fire' && affected && {affected})},employeeId,audit)];
+        const brief = assignment ? firstAssignmentWrites(actor,employeeId,chiefId,input.requestId,assignment) : [];
+        return [...changes,...grantWrites,...brief,...receipt.resultWrites({employeeId,...(op==='employee.fire' && affected && {affected})},employeeId,audit)];
       }});
       try {
         const result = await perform(permit);

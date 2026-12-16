@@ -49,6 +49,49 @@ function cursor(value, pattern) {
   if (value !== undefined && (typeof value !== 'string' || !pattern.test(value))) throw error(400, 'Invalid cursor.');
   return value;
 }
+
+// Keep the initial message and the new conversation in one transaction. Each
+// index key may appear only once, including when both members share a bucket.
+function conversationWrites(row, first) {
+  const { id, members, createdBy:actor } = row;
+  const indexes = [...new Set(members.map(bucket))].map(pk => insert(pk, indexKey(id),
+    first && members.includes(owner) && pk === bucket(owner)
+      ? { ...row, lastMessageAt:first.createdAt, lastSenderId:actor, lastSeq:first.seq } : row));
+  return [insert(catalog, indexKey(id), { ...row, lastSeq:first?.seq ?? 0,
+    ...(first && {lastAt:Date.parse(first.createdAt)}) }), ...indexes,
+    ...eventRows('conversation.created', { actor, conversationId: id }, 'conversation-' + id)];
+}
+
+function messageWrites(conv, msg) {
+  const { id, seq, senderId:actor, responders } = msg;
+  const pk = stream(conv.id);
+  const traceparent = traceCarrier()?.traceparent;
+  const recipients = new Map();
+  for (const id of responders) {
+    const pk = queue(id);
+    if (!recipients.has(pk)) recipients.set(pk, []);
+    recipients.get(pk).push(id);
+  }
+  return [insert(pk, sequence(seq), msg), insert(pk, messageIndex(id), { seq }),
+    ...Array.from(recipients, ([pk, pendingFor]) => insert(pk, queued(msg), {
+      conversationId: conv.id, messageId: id, pendingFor, channel:conv.type, senderId:actor, at:msg.createdAt,
+      ...(conv.runId && {runId:conv.runId}), ...(traceparent && {traceparent}),
+    })), ...eventRows('message.posted', {actor, conversationId:conv.id, messageId:id}, 'post-' + id)];
+}
+
+// Only the hiring transaction knows the new ID. Insert the delivery before
+// the factory can start the employee, using the authenticated hiring actor.
+export function firstAssignmentWrites(actor, employeeId, runId, requestId, text) {
+  const members = participants([actor, employeeId], 'DM participants');
+  if (members.length !== 2 || employeeId === owner) throw error(400, 'Invalid assignment recipient.');
+  const id = dmId(members);
+  const createdAt = new Date().toISOString();
+  const conv = {id, type:'dm', members, title:'', createdBy:actor, createdAt, runId};
+  const msg = {id:'m-' + hash('hire', id, actor, requestId).slice(0,40), conversationId:id,
+    senderId:actor, seq:1, text, responders:[employeeId], createdAt};
+  return [...conversationWrites(conv,msg), ...messageWrites(conv,msg)];
+}
+
 async function retry(action) {
   for (let i = 0; i < 12; i++) {
     const result = await action();
@@ -173,11 +216,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       }
       await Promise.all(members.map(available));
       const row = { id, type, members, title, createdBy: actor, createdAt: new Date(now()).toISOString(), ...(run && {runId:run.id}) };
-      // Index small sets of participants together to keep an all-company group within
-      // a single DynamoDB transaction. Only exact members pass the read filter.
-      const indexes = [...new Set(members.map(bucket))].map(pk => insert(pk, indexKey(id), row));
-      if (await records.transact([insert(catalog, indexKey(id), { ...row, lastSeq: 0 }), ...indexes,
-        ...eventRows('conversation.created', { actor, conversationId: id }, 'conversation-' + id)])) return { conversation: publicConversation(row) };
+      if (await records.transact(conversationWrites(row))) return { conversation: publicConversation(row) };
     });
   }
   async function listConversations(actor, input, admin) {
@@ -240,30 +279,19 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     // A post receipt records when the broker persisted the message.
     const receipts = await Promise.all(page.messages.map(async row => ({
       messageId:row.id, senderId:row.senderId, postedAt:row.createdAt,
+      ...(row.informational && {informational:true}),
       ...(expected !== undefined && { textMatches:row.text === expected }),
       ...(row.senderId===actor && row.responders.length && {deliveries:await deliveryOutcomes(row)}),
     })));
     return { conversationId:id, receipts, ...(page.previousBeforeSeq && { previousBeforeSeq:page.previousBeforeSeq }) };
   }
-  async function buildMessage(conv, actor, id, text, responders, replyTo) {
+  async function buildMessage(conv, actor, id, text, responders, replyTo, informational) {
     const seq = conv.lastSeq + 1;
     const at = Math.max(now(), conv.lastAt ?? 0);
     const msg = { id, conversationId: conv.id, senderId: actor, seq, text, responders,
-      createdAt: new Date(at).toISOString(), ...(replyTo && { replyTo }) };
-    const pk = stream(conv.id);
-    const traceparent = traceCarrier()?.traceparent;
-    const recipients = new Map();
-    for (const id of responders) {
-      const pk = queue(id);
-      if (!recipients.has(pk)) recipients.set(pk, []);
-      recipients.get(pk).push(id);
-    }
+      createdAt: new Date(at).toISOString(), ...(replyTo && { replyTo }), ...(informational && {informational:true}) };
     const changes = [update(conv, { ...strip(conv), lastSeq: seq, lastAt: at }),
-      insert(pk, sequence(seq), msg), insert(pk, messageIndex(id), { seq }),
-      ...Array.from(recipients, ([pk, pendingFor]) => insert(pk, queued(msg), {
-        conversationId: conv.id, messageId: id, pendingFor, channel:conv.type, senderId:actor, at:msg.createdAt,
-        ...(conv.runId && {runId:conv.runId}), ...(traceparent && { traceparent }),
-      })), ...eventRows('message.posted', { actor, conversationId: conv.id, messageId: id }, 'post-' + id)];
+      ...messageWrites(conv,msg)];
     // Owner inbox refresh can order by new activity, independently of DM ID.
     if (conv.members.includes(owner)) {
       const index = await records.get(bucket(owner),indexKey(conv.id));
@@ -274,12 +302,15 @@ export function createConversations({ records, employee, getRun, now = Date.now 
   async function post(actor, input) {
     const text = string(input.text, 16_000, 'message'), requestId = string(input.requestId, 160, 'request ID');
     if ('senderId' in input || 'author' in input) throw error(400, 'Message sender is assigned by the service.');
+    const {informational = false} = input;
+    if (typeof informational !== 'boolean') throw error(400, 'Invalid informational flag.');
     return retry(async () => {
       const conv = await conversation(actor, input.conversationId);
       const replyTo = input.replyTo === undefined ? undefined : reference(input.replyTo, 'm');
       const responders = input.responders === undefined
-        ? (conv.type === 'dm' ? conv.members.filter(id => id !== actor && id !== owner) : [])
+        ? (conv.type === 'dm' && !informational ? conv.members.filter(id => id !== actor && id !== owner) : [])
         : participants(input.responders, 'responders');
+      if (informational && (responders.length || input.requestReply)) throw error(400, 'Informational messages cannot request a response.');
       if (responders.some(id => id === actor || id === owner || !conv.members.includes(id))) throw error(400, 'Invalid responder.');
       const id = 'm-' + hash('post', conv.id, actor, requestId).slice(0, 40);
       const existing = await records.get(stream(conv.id), messageIndex(id));
@@ -288,7 +319,8 @@ export function createConversations({ records, employee, getRun, now = Date.now 
         // Earlier clients could omit responders on a threaded DM and get no
         // delivery. Replaying that exact post keeps its original recipients.
         const legacyDefault=input.responders===undefined && conv.type==='dm' && replyTo && prior.responders.length===0;
-        if (prior.text !== text || prior.replyTo !== replyTo || (!legacyDefault && JSON.stringify(prior.responders) !== JSON.stringify(responders))) {
+        if (prior.text !== text || prior.replyTo !== replyTo || Boolean(prior.informational) !== informational ||
+            (!legacyDefault && JSON.stringify(prior.responders) !== JSON.stringify(responders))) {
           throw error(409, 'Request ID already used for a different message.');
         }
         return { message: prior };
@@ -296,7 +328,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       const guard = responders.length && await retirementGuard(records);
       await Promise.all(responders.map(available));
       if (replyTo) await message(conv, replyTo);
-      const { msg, changes } = await buildMessage(conv, actor, id, text, responders, replyTo);
+      const { msg, changes } = await buildMessage(conv, actor, id, text, responders, replyTo, informational);
       if (guard) changes.push(guard);
       if (await records.transact(changes)) return { message: msg };
     });
@@ -489,6 +521,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     if (!inCompanyRun(run,msg.createdAt)) return null;
     return {channel:'chat',id:msg.id,at:event.at ?? msg.createdAt,text:msg.text,senderId:msg.senderId,
       members:thread.members,conversationId:thread.id,conversationType:thread.type,title:thread.title,
+      ...(msg.informational && {informational:true}),
       ...(admin && msg.responders.length && {deliveries:await deliveryOutcomes(msg)})};
   }
   // Recover a committed post by the stable key of its original tool step.

@@ -31,7 +31,8 @@ export function agendaProgress(input) {
   if (state!=='standby') update.nextAction=text(nextAction,500,'next action');
   else if (nextAction!=null) throw problem(400,'A standby employee cannot have a pending next action.');
   if (state==='waiting') {
-    if (!Number.isSafeInteger(input.nextWakeAt) || input.nextWakeAt<=0 || input.nextWakeAt>8640000000000000)
+    const eventOnly=input.eventDriven===true && input.nextWakeAt==null;
+    if (!eventOnly && (!Number.isSafeInteger(input.nextWakeAt) || input.nextWakeAt<=0 || input.nextWakeAt>8640000000000000))
       throw problem(400,'A dependency needs a check time.');
     for (const key of waitFields) update[key]=text(input[key],500,key);
   } else if (waiting) throw problem(400,'Only waiting employees can record a dependency.');
@@ -61,12 +62,27 @@ function carryPlan(row,agenda) {
   }
 }
 
+// Keep a small owner-only projection next to the employee's private progress
+// counters. Dashboard polls need no extra history reads, even after a restart.
+function preview(value) {
+  const chars=Array.from(value.replace(/\s+/gu,' '));
+  return chars.length>140 ? chars.slice(0,139).join('')+'…' : chars.join('');
+}
+
 // Only compare this employee's own timer decisions. Incoming correspondence
 // and routine heartbeat checks are not attempts at advancing the plan.
 function progressFor(row,agenda,entry,timer) {
   const state=agenda.state;
   const previous=row?.progress ?? {};
   const progress={...previous};
+  if (agenda.eventDriven) {
+    const ref={revision:agenda.revision,at:agenda.updatedAt};
+    progress.lastDecision={...ref,preview:preview(entry.decision),deferred:Boolean(entry.deferral)};
+    // Direction requests and recovery receipts carry internal references.
+    // Neither one replaces the employee's most recent reported evidence.
+    if (entry.evidence.length && !entry.deferral && !entry.requestedDirection)
+      progress.lastEvidence={...ref,count:entry.evidence.length,preview:preview(entry.evidence[0])};
+  }
   if (state!==row?.state || state==='standby') {
     delete progress.fingerprint;
     progress.repeats=0;
@@ -98,12 +114,17 @@ function visible(agenda,person,time) {
     return {...agenda,signals:[...(agenda.signals ?? []),'overdue_check']};
   return agenda;
 }
-function directionWait(value) {
+export function earliestWake(personalWakeAt,waitingForDirection) {
+  const checkAt=waitingForDirection?.checkAt;
+  if (checkAt==null) return personalWakeAt ?? null;
+  return personalWakeAt==null ? checkAt : Math.min(personalWakeAt,checkAt);
+}
+function directionWait(value,eventDriven=false) {
   if (value === undefined || value === null) return value;
   if (!Number.isSafeInteger(value.askedAt) || value.askedAt < 0 || value.askedAt > 8640000000000000)
     throw problem(400,'Invalid direction request time.');
-  const checkAt=value.checkAt ?? value.askedAt+120_000;
-  if (!Number.isSafeInteger(checkAt) || checkAt < 0 || checkAt > 8640000000000000)
+  const checkAt=value.checkAt ?? (eventDriven ? null : value.askedAt+120_000);
+  if (checkAt!==null && (!Number.isSafeInteger(checkAt) || checkAt < 0 || checkAt > 8640000000000000))
     throw problem(400,'Invalid direction check time.');
   return {managerId:text(value.managerId,160,'manager ID'),conversationId:text(value.conversationId,160,'conversation ID'),
     messageId:text(value.messageId,160,'message ID'),askedAt:value.askedAt,checkAt};
@@ -207,9 +228,11 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     // actual message, even if the worker never got the post response.
     if (receipt?.managerId && (last.agendaRevision ?? parked.revision)===row.revision &&
         next.waitingForDirection?.messageId!==receipt.messageId) {
-      next.waitingForDirection=directionWait(receipt);
+      const eventDriven=last.decision.eventDriven===true;
+      if (eventDriven) next.eventDriven=true;
+      next.waitingForDirection=directionWait(eventDriven ? {...receipt,checkAt:last.decision.nextCheckAt} : receipt,eventDriven);
       next.personalWakeAt=Object.hasOwn(row,'personalWakeAt') ? row.personalWakeAt : row.nextWakeAt;
-      next.nextWakeAt=Math.min(next.personalWakeAt ?? Infinity,next.waitingForDirection.checkAt);
+      next.nextWakeAt=earliestWake(next.personalWakeAt,next.waitingForDirection);
     }
     next.parkedTurns={...next.parkedTurns,[source.channel]:parked};
     return records.transact([write(actor,row,next),
@@ -249,7 +272,15 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     }
     throw problem(409,'The agenda changed concurrently.');
   }
-  async function get(id) { return current(await records.get('agenda#'+id,'current'),id); }
+  async function get(id,actor) {
+    const row=await records.get('agenda#'+id,'current');
+    const result=current(row,id);
+    if (actor==='owner' && result.eventDriven) {
+      if (row.progress?.lastDecision) result.lastDecision=row.progress.lastDecision;
+      if (row.progress?.lastEvidence) result.lastEvidence=row.progress.lastEvidence;
+    }
+    return result;
+  }
   async function save(actor,input) {
     if (actor === 'owner') throw problem(403,'Only the employee can write its agenda.');
     if (input.employeeId !== undefined && input.employeeId !== actor) throw problem(403,'This agenda belongs to another employee.');
@@ -259,9 +290,10 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
       throw problem(400,'Invalid expected agenda revision.');
     if ([nextWakeAt,personalWakeAt].some(time=>time!==null && (!Number.isSafeInteger(time) || time<0 || time>8640000000000000)))
       throw problem(400,'Invalid next wake time.');
-    const snapshot = {...agendaProgress(input),focus:text(input.focus,2000,'focus',true), goals:list(input.goals,40,'goals'),
+    const eventDriven=input.eventDriven===true;
+    const snapshot = {...(eventDriven && {eventDriven}),...agendaProgress(input),focus:text(input.focus,2000,'focus',true), goals:list(input.goals,40,'goals'),
       tasks:list(input.tasks,80,'tasks'), nextWakeAt,...(input.personalWakeAt!==undefined && {personalWakeAt}),
-      ...(input.waitingForDirection !== undefined && {waitingForDirection:directionWait(input.waitingForDirection)})};
+      ...(input.waitingForDirection !== undefined && {waitingForDirection:directionWait(input.waitingForDirection,eventDriven)})};
     const entry = {decision:text(input.decision,2000,'decision'), reason:text(input.reason,2000,'reason'),
       evidence:list(input.evidence ?? [],16,'evidence')};
     if (snapshot.waitingForDirection) entry.requestedDirection=true;
@@ -302,13 +334,13 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
       throw problem(409,'Finish the active agenda turn before changing its source.');
     const revision = expectedRevision+1;
     const at = new Date(now()).toISOString();
-    const agenda = {employeeId:actor,revision,...(row?.waitingForDirection!==undefined && {waitingForDirection:directionWait(row.waitingForDirection)}),
+    const agenda = {employeeId:actor,revision,...(row?.waitingForDirection!==undefined && {waitingForDirection:directionWait(row.waitingForDirection,eventDriven)}),
       ...snapshot,personalWakeAt,updatedAt:at};
     carryPlan(row,agenda);
     // nextWakeAt remains the earliest timer for older residents and the owner
     // dashboard. Keep its two independent deadlines in the same checkpoint.
-    agenda.nextWakeAt=agenda.waitingForDirection ? Math.min(personalWakeAt ?? Infinity,agenda.waitingForDirection.checkAt) : personalWakeAt;
-    if (agenda.state==='waiting' && !agenda.nextWakeAt) throw problem(400,'A dependency needs a check time.');
+    agenda.nextWakeAt=earliestWake(personalWakeAt,agenda.waitingForDirection);
+    if (agenda.state==='waiting' && !agenda.nextWakeAt && !eventDriven) throw problem(400,'A dependency needs a check time.');
     const progress=progressFor(row,agenda,entry,!delivery);
     // Advance the private cursor only when the turn and any delivery commit together.
     const pollOrder = {
@@ -348,11 +380,12 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
       if (actor!=='owner' && (!person || person.managerId!==actor || person.desiredState==='fired'))
         throw problem(403,'Only a direct manager can inspect an employee summary.');
       if (!person) return null;
-      const {employeeId,revision,focus,goals,tasks,nextWakeAt,personalWakeAt,updatedAt,waitingForDirection,
+      const {employeeId,revision,focus,goals,tasks,nextWakeAt,personalWakeAt,updatedAt,waitingForDirection,eventDriven,lastDecision,lastEvidence,
         state,nextAction,nextActivity,acceptanceCriteria,waitReason,waitOwner,waitEvidence,signals} =
-        visible(await get(id),person,now());
+        visible(await get(id,actor),person,now());
       return {employeeId,revision,focus,goalCount:goals.length,taskCount:tasks.length,nextWakeAt,personalWakeAt,updatedAt,
         state,nextAction,nextActivity,acceptanceCriteria,waitReason,waitOwner,waitEvidence,signals,
+        ...(actor==='owner' && eventDriven && {eventDriven,lastDecision,lastEvidence}),
         ...(actor==='owner' && waitingForDirection && {waitingForDirection})};
     }));
     return {agendas:results.filter(Boolean)};
@@ -361,7 +394,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     if (op === 'agenda.save') return save(actor,input);
     if (op === 'agenda.summaries') return summaries(actor,input);
     const id = await target(actor,input.employeeId);
-    if (op === 'agenda.get') return {agenda:visible(await get(id),await employee(id),now())};
+    if (op === 'agenda.get') return {agenda:visible(await get(id,actor),await employee(id),now())};
     if (op === 'agenda.entry') {
       const entry = await getAgendaEntry(records,id,input.revision);
       if (!entry) throw problem(404,'Agenda decision not found.');

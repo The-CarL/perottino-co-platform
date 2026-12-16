@@ -8,6 +8,7 @@ import { createTurnTools, requestCompanyDecision, runTurn, validateWorkerConnect
 import { makeBrowser } from './browser.mjs';
 import { createStore } from './store.mjs';
 import { createLocalCompany } from './company-local.mjs';
+import { employeeRuntimeMode } from './resident.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 function createWorker(store, runner, browser, turnTimeoutMs, mode) {
@@ -105,14 +106,17 @@ function createWorker(store, runner, browser, turnTimeoutMs, mode) {
 }
 
 export function createApp({ dataDir, username, passwordHash, publicOrigin, runner = runTurn, browser = makeBrowser(),
-  publicDir = resolve(root, 'public'), turnTimeoutMs = 120000, foundations = true, nativeWorkspace = false, decide } = {}) {
+  publicDir = resolve(root, 'public'), turnTimeoutMs = 120000, foundations = true, nativeWorkspace = false, decide,
+  employeeRuntime, sessionFactory } = {}) {
   const mode = process.env.PEROTTINO_AGENT_MODE ?? 'local';
   if (!['local', 'bedrock'].includes(mode)) throw new Error('PEROTTINO_AGENT_MODE must be local or bedrock.');
+  if (foundations && employeeRuntimeMode(employeeRuntime)==='codex' && mode!=='local')
+    throw new Error('The local Codex fixture requires PEROTTINO_AGENT_MODE=local.');
   if (mode === 'bedrock' && (foundations ? !decide : runner === runTurn)) validateWorkerConnection();
   if (!Number.isSafeInteger(turnTimeoutMs) || turnTimeoutMs <= 0) throw new Error('Invalid turn timeout.');
   const auth = createOwnerAuth({ username, passwordHash, publicOrigin });
   const store = createStore(dataDir);
-  const worker = foundations ? createLocalCompany({ dataDir, store, mode, nativeWorkspace,
+  const worker = foundations ? createLocalCompany({ dataDir, store, mode, nativeWorkspace, employeeRuntime, sessionFactory,
     decide: decide ?? (mode === 'bedrock' ? requestCompanyDecision : undefined), browse: browser, turnTimeoutMs })
     : createWorker(store, runner, browser, turnTimeoutMs, mode);
   const ownerControl = action => {

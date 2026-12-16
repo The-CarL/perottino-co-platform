@@ -51,10 +51,26 @@ const schemaFor = allowed => object({ decision: { anyOf: Object.entries(fields).
   object({ op: { type: 'string', enum: [op] }, input: object(Object.fromEntries(Object.entries(spec)
     .map(([key, kind]) => [key, fieldSchema(kind)]))) })) } });
 
-export function checkCompanyDecision({ op, input } = {}) {
-  if (!Object.hasOwn(fields, op) || !input || Array.isArray(input) || typeof input !== 'object' ||
-      Object.keys(input).some(key => !Object.hasOwn(fields[op], key))) throw new Error('Invalid company decision.');
-  for (const [key, kind] of Object.entries(fields[op])) {
+// Native commands reuse the same closed, broker-independent business inputs.
+// The SDK's legacy structured output schema stays compatible during cutover.
+const commandFields = {
+  ...fields,
+  'directory.list':{query:'?string',after:'?string'},
+  'agenda.save':{...fields['agenda.save'],cancelReminder:'?boolean'},
+  'employee.hire':{...fields['employee.hire'],assignment:'string'},
+  ...Object.fromEntries(['dm.send','group.create','group.send'].map(op =>
+    [op,{...fields[op],informational:'?boolean'}])),
+};
+
+export function employeeToolHelp(allowed) {
+  return Object.fromEntries(allowed.filter(op=>Object.hasOwn(commandFields,op)).map(op=>[op,commandFields[op]]));
+}
+
+export function checkCompanyDecision({ op, input } = {}, {eventDriven=false}={}) {
+  const spec = eventDriven ? commandFields : fields;
+  if (typeof op!=='string' || !Object.hasOwn(spec, op) || !input || Array.isArray(input) || typeof input !== 'object' ||
+      Object.keys(input).some(key => !Object.hasOwn(spec[op], key))) throw new Error('Invalid company decision.');
+  for (const [key, kind] of Object.entries(spec[op])) {
     const val = input[key];
     if (val == null && kind.startsWith('?')) continue;
     const type = kind.replace('?', '');
@@ -79,7 +95,8 @@ export function checkCompanyDecision({ op, input } = {}) {
     if (!valid) throw new Error('Invalid company decision field.');
   }
   if (['agenda.save','ask.manager'].includes(op) && input.nextWakeAt>8640000000000000) throw new Error('Invalid reminder time.');
-  if (op==='agenda.save') agendaProgress(input);
+  if (op==='agenda.save') agendaProgress({...input,eventDriven});
+  if (input.informational && (input.responders?.length || input.requestReply)) throw new Error('Informational messages have no responders.');
   if (['mail.send','mail.reply'].includes(op) && !input.text?.trim() && !input.attachments?.length) throw new Error('Supply email text or an attachment.');
   if (Array.isArray(input.attachments)) input={...input,attachments:input.attachments.map(ref =>
     Object.fromEntries(Object.entries(ref).filter(([,v])=>v!=null)))};

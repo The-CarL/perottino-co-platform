@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
@@ -20,7 +22,7 @@ export async function startWorkspaceRuntime({ base, employeeId, signal, inbox })
   const dir = await mkdtemp(path.join(tmpdir(), 'employee-'));
   const socket = path.join(dir,'workspace.sock');
   const clients = new Set();
-  let active, draining, closing, allowed = false;
+  let active, draining, closing, tools, allowed = false, boundInbox = false;
 
   function inside(directory) {
     const actual = realpathSync(directory);
@@ -28,8 +30,44 @@ export async function startWorkspaceRuntime({ base, employeeId, signal, inbox })
     return actual;
   }
 
+  // The resident installs only the operations allowed on the current delivery.
+  // Each new CLI process must present the current turn's local binding. A shell
+  // left behind by a previous turn cannot borrow the next delivery's authority.
+  function bindCompanyTools(handler) {
+    if (!active || tools || closing || signal?.aborted || typeof handler !== 'function')
+      throw new Error('Cannot bind company tools.');
+    const binding = randomUUID();
+    // Socket callbacks run in the listener's context. Carry the employee turn
+    // and trace through to each company operation, including asynchronous work.
+    const dispatch = AsyncLocalStorage.bind(handler);
+    let open = true, tail = Promise.resolve();
+    async function unbind() {
+      open = false;
+      await tail;
+      if (tools === current) tools = undefined;
+    }
+    const current = {
+      unbind,
+      accepts: key => open && key === binding,
+      async call(op,input,client) {
+        // A single delivery journal orders calls, even from parallel shell tools.
+        const run = tail.then(() => {
+          if (!open || client.destroyed) throw new Error('Turn closed.');
+          return dispatch(op,input);
+        });
+        tail = run.then(() => {}, () => {});
+        const result = await run;
+        if (!open) throw new Error('Turn closed.');
+        return result;
+      },
+    };
+    tools = current;
+    boundInbox = true;
+    return Object.assign(unbind,{binding});
+  }
+
   const server = createServer(client => {
-    const generation = active;
+    const generation = active, turn = tools;
     clients.add(client);
     client.on('close', () => clients.delete(client));
     client.on('error', () => client.destroy());
@@ -38,16 +76,40 @@ export async function startWorkspaceRuntime({ base, employeeId, signal, inbox })
     client.setEncoding('utf8');
     client.on('data', async chunk => {
       request += chunk;
-      if (request.length > 16_384) return client.destroy();
+      if (Buffer.byteLength(request) > 128 * 1024) return client.destroy();
       if (!request.includes('\n')) return;
       client.pause();
+      let payload;
+      try { payload = JSON.parse(request); }
+      catch { return client.end(JSON.stringify({error:'Invalid workspace request.'})); }
+      if (payload?.op !== undefined) {
+        try {
+          const {op,input,cwd} = payload;
+          if (!generation || generation !== active || !turn?.accepts(payload.turn) ||
+              typeof op !== 'string' || !/^[a-z][a-zA-Z0-9.]{0,63}$/.test(op) ||
+              !input || typeof input !== 'object' || Array.isArray(input))
+            throw new Error('Invalid company command.');
+          inside(cwd);
+          client.setTimeout(120_000);
+          const result = await turn.call(op,input,client);
+          const response = JSON.stringify({result});
+          if (Buffer.byteLength(response) > 256 * 1024) throw new Error('Response too large.');
+          client.end(response);
+        } catch {
+          // Exceptions may contain caller input, provider credentials or metadata.
+          client.end(JSON.stringify({error:'Company command unavailable or result unknown. Check receipts before retrying.'}));
+        }
+        return;
+      }
       try {
         if (!generation || active !== generation) throw new Error('Workspace access disabled.');
-        const {args,cwd} = JSON.parse(request);
-        if (!Array.isArray(args) || args.some(s => typeof s !== 'string' || s.includes('\0')))
+        const {args,cwd} = payload ?? {};
+        if (request.length > 16_384 || !Array.isArray(args) || args.some(s => typeof s !== 'string' || s.includes('\0')))
           throw new Error('Invalid workspace command.');
+        const checkTurn = () => args[0] !== 'inbox' || (!boundInbox && payload.turn === undefined) || turn?.accepts(payload.turn);
+        if (!checkTurn()) throw new Error('Inbox unavailable.');
         const result = await generation.run(args, inside(cwd));
-        if (generation !== active) throw new Error('Workspace access changed.');
+        if (generation !== active || !checkTurn()) throw new Error('Workspace access changed.');
         client.end(JSON.stringify({result}));
       } catch (error) {
         // Never send child output, launch arguments or Playwright logs to resident logs.
@@ -62,7 +124,7 @@ export async function startWorkspaceRuntime({ base, employeeId, signal, inbox })
     if (!enabled) {
       const current = active;
       active = undefined;
-      if (current) draining = current.close();
+      if (current) draining = Promise.all([tools?.unbind(),current.close()]);
       return draining;
     }
     await draining;
@@ -146,6 +208,6 @@ export async function startWorkspaceRuntime({ base, employeeId, signal, inbox })
     await chmod(socket,0o600);
     signal?.addEventListener('abort',abort,{once:true});
     signal?.throwIfAborted();
-    return {socket,setEnabled,close};
+    return {path:root,base:path.dirname(root),socket,setEnabled,bindCompanyTools,close};
   } catch (error) { await close(); throw error; }
 }

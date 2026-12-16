@@ -82,12 +82,13 @@ function dashboardRows(employees, summaries) {
         el('span', { class: 'sub' }, employee.role),
         status(agendaState(agenda,employee))),
       el('p', { class: 'agenda-focus' }, agenda.focus || (agenda.revision ? 'No current focus.' : 'No agenda recorded yet.')),
-      workSummary(agenda),
+      workSummary(agenda,false,employee),
       directionWait(agenda),
       agenda.revision ? el('small', { class: 'sub' },
         [agenda.goalCount + (agenda.goalCount === 1 ? ' goal' : ' goals'),
           agenda.taskCount + (agenda.taskCount === 1 ? ' task' : ' tasks'),
-          employee.desiredState==='active' && reminder && 'Next initiative ' + date(reminder),
+          agenda.eventDriven && 'Event-driven',
+          !agenda.eventDriven && employee.desiredState==='active' && reminder && 'Next initiative ' + date(reminder),
           employee.lastPulseAt && 'Last pulse ' + date(employee.lastPulseAt)].filter(Boolean).join(' · ')) : null,
       employee.desiredState === 'paused' && employee.health?.compute !== 'paused'
         ? el('span', { class: 'badge paused' }, 'Pause requested') : null,
@@ -262,20 +263,23 @@ async function agendaPage(token) {
   let lastRevision, lastStatus;
   function draw(current, person) {
     unread.hidden = message.hidden = person.desiredState === 'fired';
-    const healthSnapshot = JSON.stringify([person.lastPulseAt, person.pulseState, person.health, current.state, current.signals]);
+    const healthSnapshot = JSON.stringify([person.desiredState,person.lastPulseAt,person.pulseState,person.health,
+      current.state,current.signals,current.nextWakeAt,current.waitingForDirection]);
     if (current.revision !== lastRevision || healthSnapshot !== lastStatus) {
       const reminder = personalReminder(current);
       focus.replaceChildren(
         status(agendaState(current,person)),
         el('p', {}, current.focus || (current.revision ? 'No current focus.' : 'No agenda recorded yet.')),
-        workSummary(current,true),
+        workSummary(current,true,person),
         ...(current.waitingForDirection ? [directionWait(current)] : []),
         employeeHealth(person),
         facts([
           ['Role', person.role],
           ['Last pulse', [person.lastPulseAt && date(person.lastPulseAt), person.pulseState && label(person.pulseState)].filter(Boolean).join(' · ')],
-          ['Agenda updated', current.updatedAt && date(current.updatedAt)],
-          ['Next initiative', reminder ? date(reminder) : 'None scheduled'],
+          ...(current.eventDriven ? [['Runtime','Event-driven']] : [
+            ['Agenda updated', current.updatedAt && date(current.updatedAt)],
+            ['Next initiative', reminder ? date(reminder) : 'None scheduled'],
+          ]),
         ]));
       lastStatus = healthSnapshot;
     }
