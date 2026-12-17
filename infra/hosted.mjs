@@ -1,10 +1,10 @@
 import { bedrockAccess } from './bedrock.mjs';
-import { projectEcsBrokerStatements } from './project-compute.mjs';
+import { employeeApiPolicies } from './employee-api-policies.mjs';
 import { projectBalancerPrefix } from '../src/project-balancer-prefix.mjs';
 import { App, CfnOutput, CfnResource, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import { projectDatabasePrefix } from './project-data.mjs';
 import { projectRoleStatements } from './project-roles.mjs';
-import { customerAuthEnvironment } from './project-auth.mjs';
+import { productEnvironment } from './project-auth.mjs';
 import { projectDnsAccess } from './project-dns.mjs';
 import { projectDeploymentAccess, projectManagedPolicies, applicationRolePolicy } from './project-permissions.mjs';
 import { bucketName, infrastructureNames } from './naming.mjs';
@@ -23,7 +23,8 @@ const components = {
   Hosted: 'company-runtime', State: 'company-state', CorporateFiles: 'company-files', Logs: 'company-activity',
   WorkerSecurityGroup: 'employee-network', Cluster: 'employees', WorkerTask: 'employee-worker',
   ExecutionRole: 'employee-task-launch', WorkerRole: 'employee-runtime', WebRole: 'owner-console',
-  FactoryRole: 'company-operations', GitRole: 'github-review', ProjectRuntimeRole: 'project-runtime',
+  FactoryRole: 'company-operations', OwnerRole: 'owner-api', ManagerRole: 'employee-api',
+  GitRole: 'github-review', ProjectRuntimeRole: 'project-runtime',
   StoppedWork: 'employee-task-stopped', RepairRule: 'employee-reconciliation', HttpApi: 'owner-portal',
   Stage: 'owner-portal-stage', Domain: 'owner-portal-domain',
   ResidentFailureAlarm: 'employee-failures',
@@ -61,7 +62,7 @@ function validate(c) {
   });
   requireField(repos[0] === repos[1] && c.workerImage !== c.lambdaImage, 'separate worker and Lambda digests in one ECR repository');
   requireField(new RegExp('^arn:aws:secretsmanager:' + region + ':' + account + ':secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$').test(ownerSecretArn)
-    && !/:secret:\/?perottino-co\/github\/pat-[A-Za-z0-9]{6}$/.test(ownerSecretArn), 'full owner verifier ARN, distinct from the Git secret');
+    && !/:secret:\/?[a-z][a-z0-9-]*\/github\/(?:pat|reviewer)-[A-Za-z0-9]{6}$/.test(ownerSecretArn), 'full owner verifier ARN, distinct from the Git secret');
   requireField(new RegExp('^arn:aws:iam::' + account + ':policy/[A-Za-z0-9/+=,.@_-]+$').test(c.permissionsBoundaryArn), 'permissionsBoundaryArn');
   const bedrock = bedrockAccess(c);
   if(c.mailDomain!==undefined)requireField(typeof c.mailDomain==='string' && /^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/.test(c.mailDomain),'mailDomain');
@@ -144,7 +145,7 @@ export function synthHosted(config, provenance, outdir) {
     if (sourceArn) trust.Condition = { StringEquals: { 'aws:SourceAccount': account }, ArnLike: { 'aws:SourceArn': sourceArn } };
     // Factory role-name lookups run against its guarded namespace. On these installations
     // retain CloudFormation's unique physical names and expose the component in its Name tag.
-    const roleName = names.label(components[id] + '-' + region);
+    const roleName = names.role(components[id],region);
     if (!existing && !config.factoryScopedNames) requireField(roleName.length <= 64, 'IAM role name exceeds 64 characters; shorten resourceNamePrefix');
     return resource(id, 'IAM::Role', { ...(!existing && !config.factoryScopedNames && { RoleName: roleName }),
       Description: 'Runtime permissions for ' + names.label(components[id]), Path: '/factory/' + scope + '/', PermissionsBoundary: config.permissionsBoundaryArn,
@@ -185,6 +186,7 @@ export function synthHosted(config, provenance, outdir) {
   const dns = projectDnsAccess({...projectOptions, ...projects});
   if (dns.domain) requireField(config.factoryScopedNames && config.mailDomain && dns.domain === 'apps.'+config.mailDomain,
     'dedicated projectDns under the company domain in a factory installation');
+  const products = productEnvironment(config, region, dns.domain);
   const appPolicy = applicationRolePolicy(projectOptions);
   const appRoles = projectRoleStatements({...projectOptions, ...projects,
     policyArn:appPolicy.arn,boundaryArn:config.permissionsBoundaryArn});
@@ -213,7 +215,7 @@ export function synthHosted(config, provenance, outdir) {
         ...(config.employeeRuntime === 'codex' && { PEROTTINO_EMPLOYEE_RUNTIME: 'codex' }),
         PEROTTINO_WORKSPACE: '/work', PEROTTINO_PROJECTS_REPOSITORY: projectsRepo,
         PEROTTINO_PROJECT_AWS_PREFIX: projects.prefix, PEROTTINO_PROJECT_AWS_SCOPE: scope,
-        ...dns.env, ...customerAuthEnvironment(config.customerAuth,region,dns.domain,config.projectDns?.sites),
+        ...dns.env, ...products.env,
         PEROTTINO_PROJECT_BUCKET_PREFIX: projects.bucketPrefix,
         PEROTTINO_PROJECT_BALANCER_PREFIX: projectBalancerPrefix({...projectOptions, ...projects}),
         PEROTTINO_PROJECT_RDS_PREFIX: projectDatabasePrefix(scope),
@@ -260,20 +262,36 @@ export function synthHosted(config, provenance, outdir) {
     'arn:aws:ce:us-east-1:'+account+':/GetCostAndUsage',
   ]);
   const costTagStatus=allow('ce:ListCostAllocationTags','*');
-  const factoryRole = role('FactoryRole', lambda, [...appRoles,costRead,costTagStatus,logWrite, traceWrite, allow('lambda:InvokeFunction',arn(gitWorker)),
-    {...allow(['secretsmanager:CreateSecret','secretsmanager:TagResource'],paymentSecrets),Condition:paymentSetupTags},
-    allow('secretsmanager:DescribeSecret',paymentSecrets),
-    allow('s3:ListBucket',arn(files)),allow(['s3:GetObject','s3:PutObject'],[arn(files)+'/objects/*',arn(files)+'/company/*']),allow(browserActions,browser),
-    ...(config.browserProfiles?.length?[allow(['bedrock-agentcore:StartBrowserSession','bedrock-agentcore:SaveBrowserSessionProfile'],
-      [browser,...config.browserProfiles.map(p=>'arn:aws:bedrock-agentcore:'+region+':'+account+':browser-profile/'+p.id)])]:[]),scopedItems(write, ['DIRECTORY', 'AGENT#*', 'FACTORY#*', 'V2#*']),
-    scopedItems(['dynamodb:PutItem', 'dynamodb:GetItem', 'dynamodb:ConditionCheckItem'], ['COMPANY#GATE']),
+  // Each entry point performs lifecycle work (hire, dismissal or recovery).
+  // Only the two authenticated APIs have access to employee tools.
+  const lifecycle = [
+    logWrite, traceWrite,
+    allow('s3:ListBucket',arn(files)),allow(['s3:GetObject','s3:PutObject'],[arn(files)+'/objects/*',arn(files)+'/company/*']),
+    scopedItems(write, ['DIRECTORY', 'AGENT#*', 'FACTORY#*', 'V2#*']),
     { ...allow('ecs:RunTask', workerTask.ref), Condition: sameCluster },
     { ...allow('ecs:ListTasks', '*'), Condition: sameCluster },
     allow(['ecs:DescribeTasks', 'ecs:StopTask'], taskArnPattern),
     { ...allow('ecs:TagResource', taskArnPattern), Condition: { StringEquals: { 'ecs:CreateAction': 'RunTask' } } },
     { ...allow('iam:PassRole', [arn(workerRole), arn(executionRole)]), Condition: { StringEquals: { 'iam:PassedToService': ecs } } },
-    ...projectEcsBrokerStatements({...projectOptions, ...projects, bedrockCatalog: config.bedrockCatalog}),
+  ];
+  const gate = (writable) => scopedItems(['dynamodb:GetItem','dynamodb:ConditionCheckItem',
+    ...(writable ? ['dynamodb:PutItem'] : [])], ['COMPANY#GATE']);
+  const factoryRole = role('FactoryRole', lambda, [...lifecycle,gate(true)]);
+  const apiAccess = [
+    ...lifecycle,costRead,costTagStatus,allow('lambda:InvokeFunction',arn(gitWorker)),
+    allow('secretsmanager:DescribeSecret',paymentSecrets),
+    allow(browserActions,browser),
+    ...(config.browserProfiles?.length?[allow(['bedrock-agentcore:StartBrowserSession','bedrock-agentcore:SaveBrowserSessionProfile'],
+      [browser,...config.browserProfiles.map(p=>'arn:aws:bedrock-agentcore:'+region+':'+account+':browser-profile/'+p.id)])]:[]),
+  ];
+  const ownerRole = role('OwnerRole',lambda,[
+    ...apiAccess,gate(true),
+    {...allow(['secretsmanager:CreateSecret','secretsmanager:TagResource'],paymentSecrets),Condition:paymentSetupTags},
+    ...(config.bedrockCatalog ? [{...allow(['bedrock:ListFoundationModels','bedrock:ListInferenceProfiles'],'*'),
+      Condition:{StringEquals:{'aws:RequestedRegion':region}}}] : []),
   ]);
+  const managerRole = role('ManagerRole',lambda,[...apiAccess,gate(false),...appRoles]);
+  managerRole.addPropertyOverride('ManagedPolicyArns', employeeApiPolicies(projectOptions).map(p => p.arn));
   const employeeLimit = String(config.employeeLimit ?? maxCompanyEmployees);
   const groupId = sg.getAtt('GroupId').toString();
   const dashboardName = names.label(region + '-operations');
@@ -289,17 +307,18 @@ export function synthHosted(config, provenance, outdir) {
     PEROTTINO_PUBLIC_SUBNET_IDS: config.publicSubnetIds.join(','), PEROTTINO_SECURITY_GROUP_ID: groupId,
     PEROTTINO_EMPLOYEE_TASK_LABEL: names.label('employee'), PEROTTINO_EMPLOYEE_LIMIT: employeeLimit };
   const factory = fn('FactoryFn', 'src/factory.handler', factoryRole, factoryConfig, 240);
-  const owner = fn('OwnerFn', 'src/factory.owner', factoryRole, {
+  const owner = fn('OwnerFn', 'src/factory.owner', ownerRole, {
     ...factoryConfig,
     PEROTTINO_OWNER_RUNTIME:config.employeeRuntime ?? 'legacy',
     PEROTTINO_INTEGRATIONS:JSON.stringify({
       writer:Boolean(gitSecret),reviewer:reviewerSecret?'slot':false,
       deploy:Boolean(config.projectDns?.sites && Object.keys(config.projectDns.sites).length),
-      mail:Boolean(config.mailDomain && config.mailOutbound),login:Boolean(config.customerAuth),
+      mail:Boolean(config.mailDomain && config.mailOutbound),login:products.hasLogin,
     }),
   }, 60);
-  const manager = fn('ManagerFn', 'src/factory.manager', factoryRole, {
+  const manager = fn('ManagerFn', 'src/factory.manager', managerRole, {
     ...factoryConfig, PEROTTINO_PROJECT_AWS_PREFIX:projects.prefix, PEROTTINO_PROJECT_AWS_TAGS:JSON.stringify(workloadTags),
+    PEROTTINO_PROJECT_RUNTIME_ROLE_ARN:arn(projectRuntime),
     PEROTTINO_PROJECT_ROLE_POLICY_ARN:appPolicy.arn, PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:config.permissionsBoundaryArn,
   }, 60);
   const retry = { MaximumEventAgeInSeconds: 600, MaximumRetryAttempts: 3 };
@@ -381,7 +400,8 @@ export function synthHosted(config, provenance, outdir) {
   new CfnOutput(stack, 'CompanyLogGroup', { value: logs.ref });
   new CfnOutput(stack, 'OperationsDashboard', { value: dashboard.ref });
   new CfnOutput(stack, 'ResidentFailureAlarmName', { value: alarm.ref });
-  for (const [id, value] of Object.entries({ Url: publicOrigin + '/chat', HostedBrokerRoleArn:arn(factoryRole), CorporateFilesBucketName:files.ref, StateTableName: state.ref, ClusterName: cluster.ref,
+  for (const [id, value] of Object.entries({ Url: publicOrigin + '/chat', HostedBrokerRoleArn:arn(managerRole),
+    OwnerApiRoleArn:arn(ownerRole), LifecycleRoleArn:arn(factoryRole), CorporateFilesBucketName:files.ref, StateTableName: state.ref, ClusterName: cluster.ref,
     FactoryArn: arn(factory), OwnerFactoryArn: arn(owner) })) new CfnOutput(stack, id, { value });
   return app.synth().getStackArtifact(stack.artifactId);
 }

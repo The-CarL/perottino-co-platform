@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { createAgenda } from '../src/company-agenda.mjs';
 import { createGovernance, employmentWrites } from '../src/company-governance.mjs';
 import { createStore } from '../src/store.mjs';
 import { createCloudStore } from '../src/cloud-store.mjs';
@@ -14,26 +13,15 @@ import { makeSqliteRecords,makeDynamoRecords } from '../src/foundation-records.m
 
 async function verify({records,store,hireNative,fireNative,bind}) {
   const service = createGovernance({records,store});
-  const command = (actor,op,input={})=>service.execute(actor,op,input);
   const hire = (actor,input,hook) => service.hire(actor,input,async permit=>{
     await hook?.();
     return {employee:await hireNative(actor,input,permit)};
   });
-  const policy = {maxDirectReports:4,allowCeoPromotions:true};
-  const initial = await command('owner','governance.get');
-  assert.deepEqual(Object.keys(initial).sort(),['grant','policy']);
-  assert.equal(initial.grant.active,true);
-  await assert.rejects(command('ceo','policy.set',{requestId:'elevate'}),{status:403});
   const retired = {employeeId:'ceo',availableCents:0,reservedCents:789,spentCents:20};
   await records.transact([
     {pk:'governance:budgets',sk:'ceo',expect:null,value:retired},
     {pk:'governance:policy',sk:'company',expect:null,value:{revision:0,allowCeoPromotions:false,maxDirectReports:4,totalBudgetCents:0,maxAllocationCents:0}},
   ]);
-  const saved=await command('owner','policy.set',{requestId:'mandate',...policy});
-  assert.deepEqual(saved.policy,{revision:1,...policy});
-  assert.equal((await records.get('governance:policy','company')).totalBudgetCents,0);
-  for (const op of ['budget.get','budget.allocate','budget.reclaim','budget.reserve','budget.settle','budget.release'])
-    await assert.rejects(command('owner',op,{requestId:'removed-route'}),{status:404});
   const request = {role:'Engineer',requestId:'new-eng',projectId:'weather'};
   const {employee:eng} = await hire('ceo',request);
   await bind(eng.id);
@@ -49,124 +37,47 @@ async function verify({records,store,hireNative,fireNative,bind}) {
   assert.equal((await hire('ceo',legacyRequest)).employee.id,eng.id);
   await assert.rejects(hire('ceo',{...legacyRequest,role:'Different role'}),{status:409});
   const qa = {role:'QA',requestId:'hire-qa',projectId:'weather',taskId:'tested'};
-  await assert.rejects(hire(eng.id,qa),{status:403});
-  const proposal = {requestId:'qa-case',employeeId:eng.id,evidenceTaskIds:['tested'],firstHireCase:'Verify weekly weather deployments against the published acceptance criteria.',
-    projectId:'weather',roles:['QA'],maxDirectReports:1};
-  await assert.rejects(command(eng.id,'promotion.propose',proposal),{status:409});
-  const agenda=createAgenda({records,employee:id=>store.employee(id)});
-  const revisionProposal={...proposal,evidenceTaskIds:[],evidenceAgendaRevisions:[1],requestId:'personal-work'};
-  await assert.rejects(command(eng.id,'promotion.propose',revisionProposal),{status:409});
-  const update={requestId:'evidence',expectedRevision:0,focus:'Finished delivery.',goals:[],tasks:[],nextWakeAt:null,
-    decision:'Delivered the requested change.',reason:'The tests passed.',evidence:['projects/weather/report.md']};
-  const file={path:update.evidence[0],revision:1,authorId:eng.id,size:90,updatedAt:new Date().toISOString()};
-  await records.transact([{pk:'file-index',sk:file.path,expect:null,value:file}]);
-  await agenda.execute(eng.id,'agenda.save',update);
-  assert.deepEqual((await command(eng.id,'promotion.propose',revisionProposal)).proposal.evidenceAgendaRevisions,[1]);
-  await records.transact([{pk:'work:tasks',sk:'tested',expect:null,value:{id:'tested',assigneeId:eng.id,goalId:'weather-goal',status:'done',review:{decision:'accept'},evidence:['recorded test results']}}]);
-  const proposed = await command(eng.id,'promotion.propose',proposal);
-  await assert.rejects(command(eng.id,'promotion.approve',{requestId:'self',proposalId:proposed.proposal.id}),{status:403});
-  const approved = await command('ceo','promotion.approve',{requestId:'within-policy',proposalId:proposed.proposal.id,taskId:'tested'});
-  assert.deepEqual(approved.grant,{employeeId:eng.id,active:true,projectId:'weather',roles:['qa'],maxDirectReports:1,proposalId:proposed.proposal.id});
-  assert.equal(await service.canHire(eng.id),true);
-  await assert.rejects(hire(eng.id,{...qa,projectId:'salaries'}),{status:403});
-  await assert.rejects(hire(eng.id,{...qa,role:'CFO'}),{status:403});
+  await records.transact([
+    {pk:'governance:grants',sk:eng.id,expect:null,value:{active:false,roles:['Analyst'],projectId:'old',maxDirectReports:1}},
+    {pk:'work:tasks',sk:'tested',expect:null,value:{id:'tested',assigneeId:eng.id,goalId:'weather-goal',status:'done',review:{decision:'accept'},evidence:['recorded test results']}},
+  ]);
+  // Stored grants never authorize or block a hire. Process-local permits still
+  // bind the actor and exact command to the receipt being committed.
   await assert.rejects(service.hire(eng.id,qa,async permit=>({employee:await hireNative(eng.id,{...qa,role:'CFO'},permit)})),{status:403});
-  const attempts = await Promise.allSettled([hire(eng.id,qa),hire(eng.id,{...qa,requestId:'racing-qa'})]);
-  assert.equal(attempts.filter(r=>r.status==='fulfilled').length,1);
-  const child = attempts.find(r=>r.status==='fulfilled').value.employee;
-  await bind(child.id);
-  assert.equal(child.managerId,eng.id);
-  assert.equal(await service.canHire(child.id),false);
-  assert.equal(await records.get('governance:budgets',child.id),null);
-  const history = await records.get('governance:budgets','ceo');
-  assert.deepEqual(history,{pk:'governance:budgets',sk:'ceo',version:1,...retired});
-  const target = {requestId:'terminate',agentId:child.id};
-  await service.fire(eng.id,target,async permit=>({employee:await fireNative(eng.id,target,permit)}));
-  let revoked = false;
-  await assert.rejects(hire(eng.id,{...qa,requestId:'revocation-race'},async()=>{
-    if (!revoked) { revoked=true; await command('owner','grant.revoke',{requestId:'revoke',employeeId:eng.id}); }
-  }),{status:403});
-  assert.equal((await store.employee(eng.id)).desiredState,'active');
-  assert.equal(await service.canHire(eng.id),false);
-  assert.equal((await store.listEmployees()).length,3);
-  await assert.rejects(Promise.resolve().then(()=>hireNative('ceo',{role:'Unmetered',requestId:'raw'},undefined)));
-  await assert.rejects(Promise.resolve().then(()=>hireNative(eng.id,{role:'QA',requestId:'fake'},{})));
-  assert.equal((await store.listEmployees()).length,3);
-  await command('owner','policy.set',{requestId:'restrict',maxDirectReports:1,allowCeoPromotions:false});
-  await command('owner','grant.revoke',{requestId:'stop-ceo',employeeId:'ceo'});
-  await assert.rejects(hire('ceo',{...request,requestId:'while-revoked'}),{status:403});
-  await command('owner','grant.restore',{requestId:'restore-ceo',employeeId:'ceo'});
-  assert.equal(await service.canHire('ceo'),true);
-  const auditable = (await records.list('company-events',{limit:100})).items;
-  const approval = auditable.find(e=>e.kind==='promotion.approve'), grantedHire=auditable.find(e=>e.kind==='employee.hire' && e.actor===eng.id);
-  for (const event of [approval,grantedHire]) {
-    assert.equal(event.grantId,proposed.proposal.id); assert.equal(event.projectId,'weather');
-    assert.equal(event.policyVersion,1); assert.equal(event.taskId,'tested');
+  const [{employee:child},{employee:peer}] = await Promise.all([
+    hire(eng.id,qa),hire(eng.id,{role:'CEO',projectId:'other',requestId:'another'}),
+  ]);
+  for(const person of [child,peer]) {
+    assert.equal(person.managerId,eng.id);
+    assert.equal(person.canHire,true);
+    assert.equal(person.isCeo,false);
+    await bind(person.id);
   }
-  assert.equal(grantedHire.managerId,eng.id);
-  assert.ok(auditable.every(event=>!event.kind.startsWith('budget.') && event.amountCents===undefined));
-  assert.equal((await command('owner','policy.get')).policy.revision,2);
-  assert.doesNotMatch(JSON.stringify(auditable),/Verify weekly weather deployments|recorded test results/);
-  await verifyDelegation({command,hire,service,records,store,bind});
+  const {employee:report}=await hire(child.id,{role:'Research partner',requestId:'handoff'});
+  const target = {requestId:'terminate',agentId:child.id};
+  const fire=actor=>service.fire(actor,target,async permit=>({employee:await fireNative(actor,target,permit)}));
+  await assert.rejects(fire(peer.id),{status:403});
+  await assert.rejects(fire('ceo'),{status:403});
+  assert.deepEqual(new Set((await fire(eng.id)).affected),new Set([child.id,report.id]));
+  assert.equal((await store.employee(report.id)).desiredState,'fired');
+  assert.equal((await store.employee(peer.id)).desiredState,'active');
+  await assert.rejects(hire(report.id,{role:'Artist',requestId:'invalid'}),{status:404});
+  await assert.rejects(Promise.resolve().then(()=>hireNative('ceo',{role:'Unaudited',requestId:'raw'},undefined)));
+  await assert.rejects(Promise.resolve().then(()=>hireNative(eng.id,{role:'QA',requestId:'fake'},{})));
+  assert.equal((await store.listEmployees()).length,5);
+  const auditable = (await records.list('company-events',{limit:100})).items;
+  const event=auditable.find(e=>e.kind==='employee.hire' && e.employeeId===child.id);
+  assert.equal(event.managerId,eng.id);
+  assert.equal(event.taskId,'tested');
+  assert.equal(event.projectId,'weather');
+  assert.equal(event.grantId,undefined);
+  assert.equal((await records.get('governance:grants',eng.id)).active,false);
+  assert.equal((await records.get('governance:policy','company')).version,1);
+  assert.deepEqual(await records.get('governance:budgets','ceo'),{pk:'governance:budgets',sk:'ceo',version:1,...retired});
+  assert.doesNotMatch(JSON.stringify(auditable),/recorded test results/);
 }
 
-async function verifyDelegation({command,hire,service,records,store,bind}) {
-  const projectId='almanac',policy={maxDirectReports:5,allowCeoPromotions:false};
-  const leader={requestId:'desk',projectId,role:'Bureau head',hiringRoles:['Field lead',' Reporter '],maxDirectReports:2,delegationDepth:1};
-  const activate={...policy,allowHiringDelegation:true,requestId:'delegation-on'};
-  await assert.rejects(hire('ceo',leader),{code:'HIRING_DELEGATION_DENIED'});
-  await assert.rejects(command('ceo','policy.set',activate),{status:403});
-  await assert.rejects(command('owner','policy.set',{...activate,allowHiringDelegation:'yes'}),{status:400});
-  await command('owner','policy.set',activate);
-  const {policy:updated}=await command('owner','policy.set',{requestId:'legacy-policy-form',...policy});
-  assert.equal(updated.allowHiringDelegation,true);
-  for (const invalid of [{projectId:undefined},{projectId:'*'},{hiringRoles:undefined},{maxDirectReports:undefined},{hiringRoles:['*']},{maxDirectReports:6}])
-    await assert.rejects(hire('ceo',{...leader,...invalid}),{code:'HIRING_DELEGATION_LIMIT'});
-  const {employee:head}=await hire('ceo',leader);
-  await bind(head.id);
-  assert.equal((await hire('ceo',leader)).employee.id,head.id);
-  await assert.rejects(hire('ceo',{...leader,delegationDepth:2}),{status:409});
-  const {grant}=await command(head.id,'governance.get');
-  assert.deepEqual(grant.roles,['field lead','reporter']);
-  assert.equal(grant.grantedBy,'ceo');
-  assert.equal(grant.delegationDepth,1);
-  const sub={requestId:'field',role:'Field lead',projectId,hiringRoles:['Reporter'],maxDirectReports:1};
-  for (const invalid of [{hiringRoles:['Writer']},{delegationDepth:1},{maxDirectReports:3}])
-    await assert.rejects(hire(head.id,{...sub,...invalid}),{code:'HIRING_DELEGATION_LIMIT'});
-  await assert.rejects(hire(head.id,{...sub,projectId:'elsewhere'}),{code:'HIRING_GRANT_SCOPE'});
-  const {employee:lead}=await hire(head.id,sub);
-  await bind(lead.id);
-  assert.equal((await command(lead.id,'governance.get')).grant.delegationDepth,0);
-  await assert.rejects(hire(lead.id,{...sub,role:'Reporter'}),{code:'HIRING_DELEGATION_DENIED'});
-  const {employee:reporter}=await hire(lead.id,{requestId:'press',role:'Reporter',projectId});
-  assert.equal(await service.canHire(reporter.id),false);
-  const events=(await records.list('company-events',{limit:100})).items;
-  assert.equal(events.filter(e=>e.kind==='grant.delegated' && e.grantId===grant.grantId && e.employeeId===head.id).length,1);
-  assert.equal(events.find(e=>e.kind==='employee.hire' && e.employeeId===lead.id).grantId,grant.grantId);
-
-  // An owner opt-out between authorization and commit aborts both employee and grant.
-  const before=await store.listEmployees();
-  await assert.rejects(hire(head.id,{...sub,requestId:'second'},()=>command('owner','policy.set',
-    {...policy,allowHiringDelegation:false,requestId:'delegation-off'})),{code:'HIRING_DELEGATION_DENIED'});
-  assert.equal((await store.listEmployees()).length,before.length);
-  assert.equal((await records.list('company-events',{limit:100})).items.filter(e=>e.kind==='grant.delegated').length,2);
-  assert.equal(await service.canHire(head.id),true);
-  await command(head.id,'grant.revoke',{employeeId:lead.id,requestId:'withdraw'});
-  assert.equal(await service.canHire(lead.id),false);
-  assert.equal((await store.employee(lead.id)).desiredState,'active');
-
-  // Later evidence-based promotion cannot silently restore a retired delegation depth.
-  await command('owner','grant.revoke',{employeeId:head.id,requestId:'revoke-head'});
-  await command('owner','policy.set',{...activate,requestId:'delegation-restored'});
-  await records.transact([{pk:'work:tasks',sk:'edited',expect:null,value:{assigneeId:head.id,status:'done',review:{decision:'accept'},evidence:['edition']}}]);
-  const {proposal}=await command(head.id,'promotion.propose',{requestId:'evidence-case',employeeId:head.id,evidenceTaskIds:['edited'],
-    firstHireCase:'Staff the second edition.',projectId,roles:leader.hiringRoles,maxDirectReports:2});
-  const {grant:promoted}=await command('owner','promotion.approve',{requestId:'evidence-approval',proposalId:proposal.id});
-  assert.deepEqual((await command(head.id,'governance.get')).grant,promoted);
-  await assert.rejects(hire(head.id,{...sub,requestId:'retry-delegation'}),{code:'HIRING_DELEGATION_DENIED'});
-}
-
-test('SQLite directory and governance commit promotion, hiring and revocation independently of retired balances',async()=>{
+test('SQLite hires and dismissals use current employment and reporting lines regardless of former grants',async()=>{
   const dir = mkdtempSync(join(tmpdir(),'governance-')), store = createStore(dir);
   const records = makeSqliteRecords({filename:join(dir,'company.sqlite')});
   try {
@@ -179,7 +90,7 @@ test('SQLite directory and governance commit promotion, hiring and revocation in
 
 const endpoint = process.env.PEROTTINO_DDB_TEST_ENDPOINT;
 if (endpoint && !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+\/?$/.test(endpoint)) throw Error('Local DynamoDB endpoint required.');
-test('DynamoDB directory, binding and grant commit in the same transaction',{skip:!endpoint},async()=>{
+test('DynamoDB hiring and dismissal commit with binding, directory and audit evidence',{skip:!endpoint},async()=>{
   const raw = new DynamoDBClient({endpoint,region:'us-east-1',credentials:{accessKeyId:'test',secretAccessKey:'test'}});
   const client = DynamoDBDocumentClient.from(raw), tableName = 'governance-'+randomUUID();
   await raw.send(new CreateTableCommand({TableName:tableName,BillingMode:'PAY_PER_REQUEST',
@@ -198,7 +109,7 @@ test('DynamoDB directory, binding and grant commit in the same transaction',{ski
   } finally { await raw.send(new DeleteTableCommand({TableName:tableName})); raw.destroy(); }
 });
 
-test('a freshly commissioned executive can delegate a bounded hire without inheriting the previous executive’s grant',async t=>{
+test('a commissioned executive has a stable identity regardless of titles or legacy grants',async t=>{
   const records=makeSqliteRecords({filename:':memory:'});
   t.after(()=>records.close());
   const chief='e-new-chief', old='ceo', cto='e-cto', engineer='e-swe', impersonator='e-impostor';
@@ -208,47 +119,27 @@ test('a freshly commissioned executive can delegate a bounded hire without inher
     roster.set(id,employee); return employee;
   }
   add(chief,'Chief Executive Officer',null);
-  add(old,'CEO',null);
-  add(impersonator,'CEO',null);
+  add(old,'CEO',null).desiredState='fired';
+  add(impersonator,'CEO',chief);
   const store={employee:async id=>roster.get(id),ceoId:async()=>chief,listEmployees:async()=>[...roster.values()]};
   const service=createGovernance({records,store});
-  const cmd=service.execute;
   const hire=(actor,input,id)=>service.hire(actor,input,async permit=>{
     assert.equal(await records.transact(employmentWrites(permit,actor,'employee.hire',id,input,chief)),true);
     return {employee:add(id,input.role,actor==='owner' ? chief : actor)};
   });
   await records.transact([{pk:'governance:grants',sk:old,expect:null,value:{employeeId:old,active:true,roles:['*'],projectId:'*'}}]);
-  const {grant}=await cmd('owner','governance.get');
-  assert.equal(grant.employeeId,chief);
-  assert.equal(grant.active,true);
-  assert.equal(await service.canHire(old),false);
-  assert.equal(await service.canHire(impersonator),false);
-  const projectId='fresh-project', first={role:'CTO',projectId,requestId:'staff-cto'};
-  for (const actor of [old,impersonator]) {
-    await assert.rejects(hire(actor,first,cto),{status:403});
-    assert.throws(()=>employmentWrites(undefined,actor,'employee.hire',cto,first,chief),{status:403});
-  }
+  const first={role:'CTO',projectId:'fresh-project',requestId:'staff-cto'};
+  await assert.rejects(hire(old,first,cto),{status:404});
   assert.throws(()=>employmentWrites(undefined,chief,'employee.hire',cto,first,chief),{status:403});
-  await cmd('owner','policy.set',{allowCeoPromotions:true,maxDirectReports:1,requestId:'mandate'});
   await assert.rejects(service.hire(chief,first,async permit=>{
     employmentWrites(permit,chief,'employee.hire',cto,first,'other-chief');
   }),{code:'GOVERNANCE_CHANGED'});
   assert.equal((await hire(chief,first,cto)).employee.managerId,chief);
-  assert.equal(await service.canHire(cto),false);
-  await records.transact([{pk:'work:tasks',sk:'spec',expect:null,value:{id:'spec',assigneeId:cto,status:'done',review:{decision:'accept'},evidence:['accepted specification']}}]);
-  const {proposal}=await cmd(cto,'promotion.propose',{employeeId:cto,evidenceTaskIds:['spec'],firstHireCase:'Implement the accepted specification.',projectId,roles:['Software Engineer'],maxDirectReports:1,requestId:'proposal'});
-  const approve={proposalId:proposal.id,requestId:'approve'};
-  for (const actor of [old,impersonator,cto]) await assert.rejects(cmd(actor,'promotion.approve',approve),{status:403});
-  await cmd(chief,'promotion.approve',approve);
-  const next={role:'Software Engineer',projectId,requestId:'staff-swe'};
-  await assert.rejects(hire(cto,{...next,projectId:'other'},engineer),{status:403});
+  const next={role:'Software Engineer',projectId:'other',requestId:'staff-swe'};
   assert.equal((await hire(cto,next,engineer)).employee.managerId,cto);
-  assert.equal(await service.canHire(engineer),false);
-  await cmd('owner','grant.revoke',{employeeId:chief,requestId:'revoke'});
-  assert.equal(await service.canHire(chief),false);
-  await assert.rejects(cmd('owner','grant.restore',{employeeId:old,requestId:'restore-old'}),{status:403});
-  await cmd('owner','grant.restore',{employeeId:chief,requestId:'restore'});
-  assert.equal(await service.canHire(chief),true);
+  await assert.rejects(service.fire(impersonator,{requestId:'fire',agentId:cto},()=>assert.fail('unauthorized')),{status:403});
+  await assert.rejects(service.fire('owner',{requestId:'chief',agentId:chief},()=>assert.fail('unauthorized')),{status:409});
+  assert.equal((await hire('owner',{requestId:'assistant',role:'Assistant'},'e-assistant')).employee.managerId,chief);
   assert.equal((await records.get('governance:grants',old)).version,1);
 });
 
@@ -261,17 +152,8 @@ test('SQLite firing retires exactly the confirmed subtree, including paused desc
     const input={requestId:'hire-'+role,role,projectId:'demo'};
     return (await service.hire(actor,input,permit=>({employee:store.hireCompanyEmployee(actor,1,input,permit)}))).employee;
   };
-  const promote=async (actor,role)=>{
-    const task='accepted-'+actor;
-    await records.transact([{pk:'work:tasks',sk:task,expect:null,value:{id:task,assigneeId:actor,status:'done',review:{decision:'accept'},evidence:['test']}}]);
-    const {proposal}=await service.execute(actor,'promotion.propose',{employeeId:actor,requestId:'propose',projectId:'demo',
-      roles:[role],maxDirectReports:1,evidenceTaskIds:[task],firstHireCase:'Need a second reader.'});
-    await service.execute('owner','promotion.approve',{requestId:'approve-'+actor,proposalId:proposal.id});
-  };
   const head=await hire('ceo','Editor'), peer=await hire('ceo','Designer');
-  await promote(head.id,'Lead');
   const lead=await hire(head.id,'Lead');
-  await promote(lead.id,'Reader');
   const last=await hire(lead.id,'Reader');
   store.setEmployeeState({agentId:lead.id,requestId:'pause',operation:'pause'});
   const end=async (actor,ids)=>{

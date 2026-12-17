@@ -141,3 +141,32 @@ test('mail exceptions are current, body-free and reconciled by a late provider r
   assert.deepEqual((await current()).map(row=>row.status),states.slice(0,3));
   assert.equal((await records.get('mail-messages',rows[3].sk)).attempts,1);
 });
+
+test('readiness prices the active roster’s model routes and preferences without rediscovering Bedrock',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-17T12:00Z')});
+  const {records}=setup(t);
+  const people=[{id:'ceo',role:'CEO',desiredState:'active'},{id:'kai',role:'Engineer',desiredState:'paused'},
+    {id:'retired',role:'Advisor',desiredState:'fired'}];
+  const astra='us.openai.gpt-6.3-astra',review='amazon.nova-lite-v1:0',chat='global.openai.gpt-6.2-sol',
+    preferred='global.openai.gpt-6.3-astra',old='anthropic.claude-haiku-4-5';
+  let discovery=0;
+  const {execute}=createCompanyService({records,store:{listEmployees:()=>people,employee:id=>people.find(p=>p.id===id)},
+    adapters:{modelIds:[model],modelCatalog:async()=>{discovery++;return {models:[]};}}});
+  const publish=(scope,target,settings)=>execute('owner','settings.update',{requestId:randomUUID(),scope,target,settings});
+  await publish('company',undefined,{chatModelId:chat,preferenceLimits:{modelId:[preferred]}});
+  await publish('employee','kai',{modelId:astra,reasoningEffort:'xhigh',reviewModelId:review});
+  await publish('employee','retired',{modelId:old});
+  await execute('ceo','settings.prefer',{requestId:randomUUID(),expectedVersion:0,preferences:{modelId:preferred}});
+  const before=discovery,read=async()=>(await execute('owner','operations.readiness',{})).models;
+  const rows=await read();
+  assert.deepEqual(rows.map(r=>r.id).sort(),[model,chat,preferred,astra,review].sort());
+  assert.equal(rows.find(r=>r.id===review).pricingStatus,'unpriced');
+  assert.equal(rows.find(r=>r.id===astra).pricingStatus,'complete');
+  assert.equal(discovery,before);
+  const args={modelId:review,effectiveFrom:'2020-01-01',input:1,cachedInput:0,cacheWrite:null,output:5,
+    source:'Test source',provisional:false,expectedVersion:0,requestId:'new-price'};
+  await execute('owner','cost.rates.set',args);
+  assert.equal((await read()).find(r=>r.id===review).pricingStatus,'partial');
+  await execute('owner','cost.rates.set',{...args,cacheWrite:2,expectedVersion:1,requestId:'add-write-rate'});
+  assert.deepEqual((await read()).find(r=>r.id===review),{id:review,pricingStatus:'complete',priced:true});
+});

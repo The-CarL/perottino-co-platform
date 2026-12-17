@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { requestId } from './request-id.mjs';
 import { eventRows } from './company-events.mjs';
-import { reorgPolicy } from './company-governance.mjs';
 import { reorgMessageWrites } from './conversations.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -112,7 +111,7 @@ async function notify(records,runId,people,p,actor,at) {
     const members = unique([...p.affectedEmployeeIds,...p.moves.map(m=>m.fromManagerId),p.newManagerId,p.approverId]);
     return send({recipients:members.filter(id=>id && id!==actor),groupTitle:'Reporting change · '+name(p.newManagerId),
       informational:true,text:'Reporting change effective now.\n'+changes+'\n\n'+p.reason+
-        '\nEveryone keeps their current assignments and access.'});
+        '\nAssignments stay with each employee. Manager responsibilities follow the new reporting lines.'});
   }
   if (p.proposerId==='owner') return {changes:[]};
   if (p.status==='pending') {
@@ -185,12 +184,6 @@ async function mutate(context,receipt) {
   const {proposal:p,fingerprint,expect}=op==='reorg.propose' ? await propose(context) : await transition(context);
   const applying=p.status==='applied';
   const moves=applying ? p.moves : [];
-  if (applying || isOpen(p)) {
-    const {limit,change}=await reorgPolicy(records,run,p.newManagerId);
-    const count=[...people.values()].filter(row=>row.managerId===p.newManagerId).length;
-    if (count+p.moves.length>limit) fail(409,'REORG_LIMIT','This change exceeds the receiving manager’s direct report limit.');
-    changes.push(applying ? change : {...change,checkOnly:true,value:null});
-  }
   const notice=await notify(records,run,people,p,actor,at);
   if (applying) {
     p.announcementId=notice.messageId;

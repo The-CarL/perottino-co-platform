@@ -327,7 +327,7 @@ test('a bound employee runs its own pulse, owns its agenda and loses tool access
     generation:employee.generation,capability:run.capability,requestId:randomUUID(),command:{op,input}});
   assert.equal((await invoke('directory.self')).result.employee.id,employee.id);
   assert.equal((await invoke('admin.conversations')).status,403);
-  assert.equal((await invoke('employee.hire',{role:'QA',requestId:'no-authority'})).status,403);
+  assert.equal((await invoke('employee.hire',{role:'QA',requestId:'full-company'})).code,'EMPLOYEE_LIMIT');
   assert.equal((await invoke('directory',{callerId:'ceo'})).status,400);
   const {agenda}= (await invoke('worker.pulse',{workerId:'resident-fixture'})).result;
   assert.equal(agenda.employeeId,employee.id);
@@ -344,7 +344,7 @@ test('a bound employee runs its own pulse, owns its agenda and loses tool access
   assert.equal((await invoke('directory.self')).code,'MANAGER_DENIED');
 });
 
-test('a promoted manager retires one reporting tree, stops its tasks and preserves correspondence on replay',
+test('a manager retires one reporting tree, stops its tasks and preserves correspondence on replay',
   {skip:!endpoint},async t=>{
     const f=await fixture(t,true,{employeeLimit:8});
     assert.equal((await f.custom('Create')).Status,'SUCCESS');
@@ -363,25 +363,12 @@ test('a promoted manager retires one reporting tree, stops its tasks and preserv
       const {generation,arn,capability}=await f.state.run(id);
       return {id,task:f.tasks.get(arn),binding:{callerId:id,generation,taskArn:arn,capability}};
     }
-    async function promote(person,roles) {
-      const path=person.id+'/plan.md';
-      const file={path,authorId:person.id,revision:1,size:10,updatedAt:new Date().toISOString()};
-      await makeDynamoRecords({client:f.client,tableName:f.tableName}).transact([
-        {pk:'file-index',sk:path,expect:null,value:file},
-        {pk:'file-history#'+path,sk:'000000000001',expect:null,value:file}]);
-      await run(person,'agenda.save',{requestId:randomUUID(),expectedRevision:0,focus:'Plan delivery',
-        goals:[],tasks:[],nextWakeAt:null,decision:'Completed the plan',reason:'Ready to build',evidence:[path]});
-      const {proposal}=await run(person,'promotion.propose',{requestId:randomUUID(),employeeId:person.id,
-        projectId,roles,maxDirectReports:2,evidenceAgendaRevisions:[1],firstHireCase:'Implement the plan.'});
-      await run('owner','promotion.approve',{requestId:randomUUID(),proposalId:proposal.id});
-    }
     const cto=await hire('owner','CTO');
-    await promote(cto,['Lead','Designer']);
     const lead=await hire(cto,'Lead'),peer=await hire(cto,'Designer');
-    await promote(lead,['Engineer']);
     const engineer=await hire(lead,'Engineer');
-    await promote(engineer,['QA']);
     const qa=await hire(engineer,'QA');
+    await run(engineer,'agenda.save',{requestId:randomUUID(),expectedRevision:0,focus:'Plan delivery',
+      goals:[],tasks:[],nextWakeAt:null,decision:'Completed the plan',reason:'Ready to build',evidence:['Plan complete']});
     const {conversation}=await run('owner','conversations.dm',{peerId:engineer.id});
     const {message}=await run(engineer,'messages.post',{requestId:randomUUID(),conversationId:conversation.id,text:'Saved the plan.'});
     await run('owner','employee.pause',{requestId:randomUUID(),agentId:qa.id});

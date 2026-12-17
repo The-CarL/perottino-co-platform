@@ -23,7 +23,7 @@ export function successorRegistration(tableName,id,at) {
   const identity=generatedIdentity('chief',id);
   const handle=identity.handle+'-'+id.slice(2,10);
   const rows=[
-    {...profile(id),id,name:identity.name,handle,role:'CEO',isCeo:true,canHire:true,managerId:null,desiredState:'active',generation:1,createdAt:at,workIndexVersion:1},
+    {...profile(id),id,name:identity.name,handle,role:'CEO',isCeo:true,managerId:null,desiredState:'active',generation:1,createdAt:at,workIndexVersion:1},
     {...meta(id),lastSequence:0,memoryRevision:0},
     {...alias(handle),employeeId:id}, {...givenName(identity.name),employeeId:id},
   ];
@@ -39,7 +39,7 @@ function text(value, limit, name) {
 function employeeView(row) {
   if (!row) return null;
   const { pk, sk, ...rest } = row;
-  return { isCeo:row.id==='ceo', managerId: null, canHire: false, desiredState: 'active', generation: 1, taskArn: null, taskGeneration: null, ...rest };
+  return { isCeo:row.id==='ceo', managerId: null, desiredState: 'active', generation: 1, taskArn: null, taskGeneration: null, ...rest, canHire:(row.desiredState ?? 'active')==='active' };
 }
 function goalView(row) {
   if (!row) return null;
@@ -64,10 +64,10 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
       ConditionExpression:'running=:yes AND #f=:v', ExpressionAttributeNames:{'#f':field},
       ExpressionAttributeValues:{':yes':true,':v':expected} } }];
   }
-  function bindingCheck(b, extra = '') {
+  function bindingCheck(b) {
     if (!b || !b.agentId || !Number.isSafeInteger(b.generation) || !b.taskArn) throw forbidden();
-    return check(profile(b.agentId), 'desiredState=:a AND generation=:g AND taskGeneration=:g AND taskArn=:t' + extra,
-      { ':a': 'active', ':g': b.generation, ':t': b.taskArn, ...(extra && { ':yes': true }) });
+    return check(profile(b.agentId), 'desiredState=:a AND generation=:g AND taskGeneration=:g AND taskArn=:t',
+      { ':a': 'active', ':g': b.generation, ':t': b.taskArn });
   }
   const accepting = id => check(profile(id),
     'attribute_exists(pk) AND (attribute_not_exists(desiredState) OR desiredState<>:f)', { ':f': 'fired' });
@@ -159,7 +159,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
         bootstrap.push(...checks);
       }
       const identity = generatedIdentity('chief', bootstrapRequestId ?? tableName);
-      const base = { id: 'ceo', ...identity, role: 'CEO', managerId: null, canHire: true, isCeo:true,
+      const base = { id: 'ceo', ...identity, role: 'CEO', managerId: null, isCeo:true,
         desiredState: 'active', generation: 1, createdAt: iso(now()), ...(e ?? {}) };
       const saved = await write([...bootstrap,e?.desiredState ? check(profile('ceo'), 'desiredState=:s', { ':s':e.desiredState }) : e ? put(base, { ConditionExpression: 'attribute_not_exists(desiredState)' }) : insert({ ...profile('ceo'), ...base }),
         update(meta('ceo'), { UpdateExpression: 'SET lastSequence=if_not_exists(lastSequence,:z), memoryRevision=if_not_exists(memoryRevision,:z)', ExpressionAttributeValues: { ':z': 0 } }),
@@ -184,7 +184,7 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
       const existing = await replay(receipt, signature);
       if (existing) return existing;
       const manager = await employee(managerId);
-      if (manager?.desiredState !== 'active' || (callerId !== 'owner' && ((!governancePermit && !manager.canHire) || !sameBinding(manager, binding)))) throw forbidden();
+      if (manager?.desiredState !== 'active' || (callerId !== 'owner' && !sameBinding(manager, binding))) throw forbidden();
       const [byHandle, byName, count] = await Promise.all([get(alias(handle)), get(givenName(name)), get(roster)]);
       const reserved = byHandle || byName;
       if (count?.pendingFire) { await finishRetirement(); return; }
@@ -194,12 +194,12 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
         if (raced) return raced;
         throw problem(409, reserved ? 'This name or handle is already reserved.' : 'Employee limit reached.', reserved ? 'EMPLOYEE_IDENTITY_TAKEN' : 'EMPLOYEE_LIMIT');
       }
-      const row = { ...profile(id), id, name, handle, role, managerId, canHire: false, desiredState: 'active', generation: 1, createdAt: iso(now()) };
+      const row = { ...profile(id), id, name, handle, role, managerId, desiredState: 'active', generation: 1, createdAt: iso(now()) };
       const actions = [insert(row), insert({ ...meta(id), lastSequence: 0, memoryRevision: 0 }),
         insert({ ...alias(handle), employeeId: id }), insert({ ...givenName(name), employeeId: id }), insert({ ...receipt, signature, employeeId: id }),
         update(roster, { UpdateExpression: 'ADD headcount :one, rosterVersion :one', ConditionExpression: 'headcount < :cap AND attribute_not_exists(pendingFire)', ExpressionAttributeValues: { ':cap': maxEmployees, ':one': 1 } }),
         ...(callerId === 'owner' ? [] : gateChecks(companyGate,companyVersion)),
-        callerId === 'owner' ? check(profile(managerId), 'desiredState=:active', { ':active': 'active' }) : bindingCheck(binding, governancePermit ? '' : ' AND canHire=:yes'),
+        callerId === 'owner' ? check(profile(managerId), 'desiredState=:active', { ':active': 'active' }) : bindingCheck(binding),
         ...dynamoRecordWrites(tableName,employmentWrites(governancePermit,callerId,'employee.hire',id,{role,requestId},chiefId))];
       if (assignment) actions.push(...goalItems(id, requestId, assignment, '', now(), 'manager').actions);
       if (await write(actions)) return employeeView(row);
@@ -251,11 +251,11 @@ export function createEmployeeStore({ ddb, tableName, get, query, write, insert,
       if (!target) throw problem(404, 'Employee not found.');
       if (callerId !== 'owner') {
         const manager = await employee(callerId);
-        if (target.managerId !== callerId || (!governancePermit && !manager?.canHire) || !sameBinding(manager, binding)) throw forbidden();
+        if (target.managerId !== callerId || !sameBinding(manager, binding)) throw forbidden();
       }
       if (target.desiredState === 'fired' && desiredState !== 'fired') throw firedError();
       const actions = callerId === 'owner' ? [] : [...gateChecks(companyGate,companyVersion),
-        bindingCheck(binding, governancePermit ? '' : ' AND canHire=:yes')];
+        bindingCheck(binding)];
       if (desiredState === 'fired') {
         // Read the membership version before walking the strongly consistent
         // directory. A concurrent hire, fire or transfer invalidates the whole

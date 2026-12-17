@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { projectDeploymentAccess, projectManagedPolicies } from '../infra/project-permissions.mjs';
+import { projectDeploymentAccess, projectManagedPolicies, applicationRolePolicy, managedPolicy,
+  packWorkloadStatements } from '../infra/project-permissions.mjs';
 
 const target = { account: '111111111111', region: 'us-east-1',
   scope: '11111111-1111-4111-8111-111111111111-dev', factoryScopedNames: true };
@@ -51,7 +52,7 @@ test('CloudFormation uses caller credentials, and only project resources or the 
   assert.ok(occurrences(worker, 'lambda:CreateFunctionUrlConfig').length);
   assert.ok(occurrences(worker, 'cloudformation:ExecuteChangeSet').length);
   assert.deepEqual(occurrences(worker, 'lambda:AddPermission').map(s => [s.Resource,s.Condition]),
-    [[fn, { StringEquals: { 'lambda:Principal': ['*', 'apigateway.amazonaws.com'] } }]]);
+    [[fn, { StringEquals: { 'lambda:Principal': ['*', 'apigateway.amazonaws.com','events.amazonaws.com'] } }]]);
 });
 
 test('employees can publish and roll back project versions and transact on app data without account administration', () => {
@@ -93,6 +94,53 @@ test('project code can use its data and logs without receiving the worker deploy
   for (const a of ['s3:DeleteBucket','dynamodb:DeleteTable','cloudformation:CreateStack','iam:PassRole']) {
     assert.equal(occurrences(access.runtimeStatements, a).length, 0);
   }
+});
+
+test('the worker provisions queues and consumers, while runtimes only poll tagged queues and cannot manage triggers',()=>{
+  const queue=arnFor('sqs',access.prefix+'*');
+  const runtime=applicationRolePolicy(target).document.Statement;
+  for (const action of ['sqs:CreateQueue','sqs:SetQueueAttributes','sqs:DeleteQueue','lambda:CreateFunction','lambda:UpdateFunctionCode','lambda:DeleteFunction']) {
+    assert.equal(occurrences(worker,action).length,1);
+    assert.equal(occurrences(runtime,action).length,0);
+  }
+  for (const statements of [worker,runtime,access.runtimeStatements]) {
+    assert.ok(!statements.flatMap(s=>s.Action).some(a=>/EventSourceMapping/.test(a)));
+    for (const action of ['sqs:ReceiveMessage','sqs:DeleteMessage','sqs:GetQueueAttributes']) {
+      const [grant]=occurrences(statements,action);
+      assert.equal(grant.Resource,queue);
+      for(const [key,value] of Object.entries(access.tags)) assert.equal(grant.Condition.StringEquals['aws:ResourceTag/'+key],value);
+    }
+  }
+});
+
+test('release packing uses spare document capacity and preserves statement conditions and denies',()=>{
+  const s=(size,key,Effect='Allow')=>({Effect,Action:'test:'+key,Resource:'x'.repeat(size),Condition:{StringEquals:{key}}});
+  const groups={one:[s(3500,'a'),s(3500,'b')],two:[s(2000,'c','Deny')]}, extra=[s(1300,'d')];
+  const pack=packWorkloadStatements(groups,extra);
+  assert.equal(Object.keys(pack).length,2);
+  assert.deepEqual(new Set(Object.values(pack).flat()),new Set([...Object.values(groups).flat(),...extra]));
+  assert.throws(()=>packWorkloadStatements({},[s(6200,'big')]),/6,144/);
+  assert.throws(()=>packWorkloadStatements({},Array.from({length:11},(_,i)=>s(4000,String(i)))),/attachments/);
+  assert.throws(()=>managedPolicy(target,'invalid',[{Effect:'Allow',Resource:'*'}]),/Invalid managed policy/);
+  assert.throws(()=>managedPolicy(target,'empty',[]),/Invalid IAM policy size/);
+});
+
+test('longer region and installation names compact only equivalent grants without widening authority',()=>{
+  const staging={...target,region:'ap-southeast-2',scope:target.scope.replace('-dev','-staging'),resourceNamePrefix:'a'.repeat(32)};
+  const full={...target,projectDns:{domain:'apps.co.example.org',zoneId:'ZEXAMPLE',
+    certificateArn:'arn:aws:acm:us-east-1:111111111111:certificate/11111111-1111-4111-8111-111111111111',
+    sites:[{host:'game',functionName:access.prefix+'game'}]}};
+  for (const config of [staging,full]) {
+    const runtime=applicationRolePolicy(config).document;
+    assert.ok(JSON.stringify(runtime).length<=6144);
+    const policies=projectManagedPolicies(config);
+    assert.ok(policies.length<=10);
+    assert.ok(10*6144-policies.reduce((sum,p)=>sum+JSON.stringify(p.document).length,0)>3000);
+  }
+  const s=(Action,Resource)=>({Effect:'Allow',Action,Resource});
+  const a='a'.repeat(2700), b='b'.repeat(2700);
+  const result=managedPolicy(target,'merge',[s('s3:GetObject',a),s('s3:PutObject',a),s('s3:GetObject',b)]);
+  assert.deepEqual(result.document.Statement,[s(['s3:GetObject','s3:PutObject'],a),s('s3:GetObject',b)]);
 });
 
 test('global S3 operations enforce the bucket owner; new buckets remain private in the target region', () => {

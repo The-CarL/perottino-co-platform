@@ -35,9 +35,9 @@ export function assertCertificateArn(account, arn) {
 export function edgeTarget(config) {
   const tags = ownership(config);
   const names = infrastructureNames(config.scope, config);
-  if (config.region !== 'us-east-1' || config.domain.length + 2 > 64 ||
+  if (config.domain.length + 2 > 64 ||
       typeof config.zoneId !== 'string' || !/^Z[A-Z0-9]{5,32}$/.test(config.zoneId)) {
-    throw new Error('Use us-east-1 and the delegated child zone');
+    throw new Error('Use the delegated child zone');
   }
   return { tags, names };
 }
@@ -52,6 +52,7 @@ function templateTags(config, provenance, ids, tags) {
 // lifetimes. No certificate key material is passed to the employees.
 export function projectCertificateTemplate(config, provenance) {
   const { tags, names } = edgeTarget(config);
+  if (config.region !== 'us-east-1') throw new Error('Provision the CloudFront certificate in us-east-1.');
   if (config.sites !== undefined || config.certificateArn !== undefined) throw new Error('Use a dedicated certificate configuration');
   const tagged = templateTags(config, provenance, ['Certificate'], certificateTags(tags));
   const wildcard = '*.' + config.domain;
@@ -125,8 +126,8 @@ export function projectEdgeTemplate(config, provenance) {
   }
   const labels = new Set();
   const origins = sites.map(({ host, origin, stage }) => {
-    const api = typeof origin === 'string' && /^[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com$/.test(origin);
-    const fn = typeof origin === 'string' && /^[a-z0-9]+\.lambda-url\.us-east-1\.on\.aws$/.test(origin);
+    const api = typeof origin === 'string' && /^[a-z0-9]+\.execute-api\.([a-z0-9-]+)\.amazonaws\.com$/.exec(origin)?.[1] === config.region;
+    const fn = typeof origin === 'string' && /^[a-z0-9]+\.lambda-url\.([a-z0-9-]+)\.on\.aws$/.exec(origin)?.[1] === config.region;
     if (!label(host) || labels.has(host) || !(api || fn) ||
         (stage !== undefined && (!api || typeof stage !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(stage)))) {
       throw new Error('Use unique host labels and a public Lambda URL or API Gateway hostname');

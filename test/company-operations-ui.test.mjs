@@ -124,7 +124,7 @@ test('owner can trace work, inspect unread counts without claiming messages, and
   // A subagent can report its turn before the employee's decision is complete.
   const callId=randomUUID();
   const usage=(id,input)=>company.execute(id,'cost.record',{callId:randomUUID(),model:'us.openai.gpt-6.2-sol',
-    trigger:'pulse',activity:'workspace',status:'succeeded',...input});
+    trigger:'pulse',activity:'workspace',status:'succeeded',...(input.cachedInputTokens===0 && {cacheWriteInputTokens:0}),...input});
   await usage('dev',{usageKind:'subagent',parentCallId:callId,inputTokens:0,outputTokens:500_000,cachedInputTokens:0});
   await page.goto(origin+'/chat#settings?tab=costs');
   await button('View usage').click();
@@ -302,10 +302,6 @@ test('owner sees suspension, checks, decisions, effective configuration and part
       state.suspended=suspended;
       return {suspended};
     }}});
-  await records.transact([{pk:'work:tasks',sk:'spec',expect:null,value:{id:'spec',assigneeId:'dev',status:'done',
-    review:{decision:'accept'},evidence:['Accepted work']}}]);
-  await company.execute('dev','promotion.propose',{employeeId:'dev',projectId:'demo',requestId:'proposal',
-    evidenceTaskIds:['spec'],firstHireCase:'Test commissioned features.',roles:['Tester'],maxDirectReports:1});
   await company.execute('dev','payment.request',{requestId:'expense',reason:'Subscription to a testing service.'});
   for(const model of modelIds)await company.execute('dev','cost.record',{model,callId:randomUUID(),
     inputTokens:1_000_000,cachedInputTokens:0,outputTokens:0,status:'succeeded',activity:'standby',trigger:'pulse'});
@@ -315,7 +311,7 @@ test('owner sees suspension, checks, decisions, effective configuration and part
   const see=text=>page.getByText(text,{exact:true}).first().waitFor();
   await visit('dashboard');
   await see('Company suspended · 0 able to work');
-  await see('2 awaiting action');
+  await see('1 awaiting action');
   assert.deepEqual(await page.getByText(/Incomplete ·/).allTextContents(),[]);
   assert.equal(await button(/Needs attention/).textContent(),'0Needs attention');
   assert.equal(await button(/Suspended/).textContent(),'2Suspended');
@@ -328,13 +324,8 @@ test('owner sees suspension, checks, decisions, effective configuration and part
   await button(/Payment request.*Expense/).click();
   await button('Decline request').click();
   await modal.getByRole('button',{name:'Decline request'}).click();
-  await see('1 awaiting action');
-  await button(/Promotion.*Hiring authority/).click();
-  await button('Approve promotion').click();
-  await button('Confirm approval').click();
   await see('0 awaiting action');
   assert.equal((await company.execute('owner','payment.list')).requests[0].status,'declined');
-  assert.equal((await company.execute('owner','promotion.list')).proposals[0].status,'approved');
   await visit('settings');
   await button('Check rollout').click();
   await see('Suspended (2)');
@@ -444,6 +435,25 @@ test('owner can search the regional catalog, choose supported reasoning and publ
   await button('Publish limits').click();
   await modal.waitFor({state:'hidden'});
   assert.deepEqual((await read('company')).preferenceLimits,{modelId:[models[2].id]});
+  await button('Model capabilities').click();
+  await field('Capability model or profile').fill('vendor.new-model');
+  await field('Bedrock adapter').selectOption('nova-reasoning');
+  await modal.getByRole('checkbox',{name:'Medium',exact:true}).check();
+  await fits();
+  await button('Publish capabilities').click();
+  await modal.waitFor({state:'hidden'});
+  assert.deepEqual((await read('company')).modelCapabilities,{'vendor.new-model':{adapter:'nova-reasoning',efforts:['medium']}});
+  await button('Edit configuration').click();
+  await field('Bedrock model').fill('vendor.new-model');
+  await field('Reasoning effort').selectOption('medium');
+  assert.deepEqual(await field('Reasoning effort').locator('option').evaluateAll(nodes=>nodes.map(o=>o.value)),['','default','medium']);
+  await button('Cancel').click();
+  await button('Model capabilities').click();
+  await field('Capability model or profile').fill('vendor.new-model');
+  await field('Bedrock adapter').selectOption('');
+  await button('Publish capabilities').click();
+  await modal.waitFor({state:'hidden'});
+  assert.equal((await read('company')).modelCapabilities,undefined);
   for (const [scope,target] of [['role',person.role],['employee',person.id]]) {
     await page.getByLabel('Configuration scope').selectOption(scope);
     await page.getByRole('heading',{name:'Scoped configuration'}).waitFor();
@@ -451,9 +461,7 @@ test('owner can search the regional catalog, choose supported reasoning and publ
     const modelId=scope==='role' ? 'vendor.future-model-v1:0' : models[2].id;
     await field('Bedrock model').fill(modelId);
     if (scope==='role') {
-      await field('Reasoning effort').selectOption('high');
-      await button('Publish configuration').click();
-      await modal.getByText('Choose an effort supported by this model or use provider default.').waitFor();
+      assert.deepEqual(await field('Reasoning effort').locator('option').evaluateAll(nodes=>nodes.map(o=>o.value)),['','default']);
     }
     await field('Reasoning effort').selectOption('default');
     await publish();
@@ -461,6 +469,44 @@ test('owner can search the regional catalog, choose supported reasoning and publ
   }
   await button('Effective settings').click();
   await modal.getByText('Resolved base effort',{exact:true}).waitFor();
+  await fits();
+  assert.deepEqual(errors,[]);
+});
+
+test('the owner can price a newly used model, preserve missing rates and correct its history',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const person={id:'ceo',name:'Lee Howard',handle:'lee',desiredState:'active',role:'Executive'};
+  const modelId='example.future-model-v9';
+  const company=createCompanyService({records,adapters:{modelIds:[modelId]},
+    store:{listEmployees:()=>[person],employee:id=>id===person.id?person:null}});
+  const {origin,page,button,errors,fits}=await ownerPortal(t,company);
+  await page.goto(origin+'/chat#settings?tab=costs');
+  await button('Manage rates').click();
+  await button('Add rate').click();
+  const modal=page.locator('dialog');
+  const field=name=>modal.getByLabel(name,{exact:true});
+  await field('Model or inference profile ID').fill(modelId);
+  await field('Input').fill('0.0125');
+  await field('Cache read').fill('0');
+  await field('Output').fill('12');
+  await field('Rate source').fill('Example rate');
+  await button('Save rate').click();
+  await modal.waitFor({state:'hidden'});
+  const read=async()=>(await company.execute('owner','cost.rates',{})).rates.find(r=>r.modelId===modelId);
+  assert.equal((await read()).cacheWrite,null);
+  assert.equal((await read()).cachedInput,0);
+  await page.setViewportSize({width:360,height:740});
+  await button('Manage rates').click();
+  await button(/example\.future-model-v9.*Example rate/).click();
+  await fits();
+  assert.equal(await field('Input').inputValue(),'0.0125');
+  await field('Cache write').fill('1.1');
+  await button('Save rate').click();
+  await modal.waitFor({state:'hidden'});
+  const updated=await read();
+  assert.equal(updated.cacheWrite,1.1);
+  assert.equal(updated.version,2);
   await fits();
   assert.deepEqual(errors,[]);
 });

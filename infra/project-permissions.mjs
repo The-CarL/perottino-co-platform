@@ -71,6 +71,19 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow(['logs:CreateLogStream', 'logs:PutLogEvents'], logs + ':log-stream:*'),
     ...ddbData, ...objects, ...messages,
   ];
+  // Inspection and change sets have no dependency on a stack token. Keep them out of
+  // the inline task grant so the resident's own capabilities can evolve.
+  const inspection = [
+    allow(namespaced('cloudformation', 'DescribeStacks DescribeStackEvents DescribeStackResource DescribeStackResources ' +
+      'ListStackResources GetStackPolicy GetTemplate GetTemplateSummary DescribeChangeSet ExecuteChangeSet ' +
+      'DeleteChangeSet ListChangeSets'), stack),
+    allow(namespaced('lambda', 'GetFunction GetFunctionConfiguration GetRuntimeManagementConfig GetFunctionCodeSigningConfig ' +
+      'GetFunctionRecursionConfig GetFunctionScalingConfig GetFunctionConcurrency ListTags GetPolicy GetFunctionUrlConfig ' +
+      'ListFunctionUrlConfigs ListVersionsByFunction ListAliases GetAlias GetFunctionEventInvokeConfig ListFunctionEventInvokeConfigs ' +
+      'ListProvisionedConcurrencyConfigs GetProvisionedConcurrencyConfig'), fn),
+    allow(namespaced('dynamodb', 'ListTagsOfResource GetResourcePolicy DescribeContributorInsights DescribeKinesisStreamingDestination ' +
+      'DescribeTimeToLive DescribeContinuousBackups'), table),
+  ];
 
   function workerStatements(runtimeRoleArn) {
     const localRole = new RegExp('^arn:aws:iam::' + account + ':role/[A-Za-z0-9/+=,.@_-]+$');
@@ -82,15 +95,8 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
         stack, { ...create, ...noRole }),
       allow(['cloudformation:DeleteStack', 'cloudformation:CancelUpdateStack', 'cloudformation:ContinueUpdateRollback',
         'cloudformation:RollbackStack'], stack, noRole),
-      allow(namespaced('cloudformation', 'DescribeStacks DescribeStackEvents DescribeStackResource DescribeStackResources ' +
-        'ListStackResources GetStackPolicy GetTemplate GetTemplateSummary DescribeChangeSet ExecuteChangeSet ' +
-        'DeleteChangeSet ListChangeSets'), stack),
       allow('iam:PassRole', runtimeRoleArn, { StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' } }),
       allow('lambda:CreateFunction', fn, create),
-      allow(namespaced('lambda', 'GetFunction GetFunctionConfiguration GetRuntimeManagementConfig GetFunctionCodeSigningConfig ' +
-        'GetFunctionRecursionConfig GetFunctionScalingConfig GetFunctionConcurrency ListTags GetPolicy GetFunctionUrlConfig ' +
-        'ListFunctionUrlConfigs ListVersionsByFunction ListAliases GetAlias GetFunctionEventInvokeConfig ListFunctionEventInvokeConfigs ' +
-        'ListProvisionedConcurrencyConfigs GetProvisionedConcurrencyConfig'), fn),
       allow(namespaced('lambda', 'UpdateFunctionCode UpdateFunctionConfiguration PutFunctionConcurrency DeleteFunctionConcurrency ' +
         'PutFunctionEventInvokeConfig UpdateFunctionEventInvokeConfig DeleteFunctionEventInvokeConfig PutRuntimeManagementConfig ' +
         'PutFunctionRecursionConfig'), fn, owned),
@@ -98,10 +104,8 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
       allow(namespaced('lambda', 'DeleteFunction PublishVersion CreateAlias UpdateAlias DeleteAlias InvokeFunction ' +
         'CreateFunctionUrlConfig UpdateFunctionUrlConfig DeleteFunctionUrlConfig InvokeFunctionUrl RemovePermission'), fn),
       // StringEquals deliberately matches the literal public principal, not every AWS principal.
-      allow('lambda:AddPermission', fn, { StringEquals: { 'lambda:Principal': ['*', 'apigateway.amazonaws.com'] } }),
+      allow('lambda:AddPermission', fn, { StringEquals: { 'lambda:Principal': ['*', 'apigateway.amazonaws.com', 'events.amazonaws.com'] } }),
       allow('dynamodb:CreateTable', table, create),
-      allow(namespaced('dynamodb', 'ListTagsOfResource GetResourcePolicy DescribeContributorInsights DescribeKinesisStreamingDestination ' +
-        'DescribeTimeToLive DescribeContinuousBackups'), table),
       allow(namespaced('dynamodb', 'DeleteTable UpdateTable UpdateTimeToLive UpdateContinuousBackups'), table, owned),
       ...ddbData,
       tag(['cloudformation:TagResource', 'lambda:TagResource', 'dynamodb:TagResource'], [stack, fn, table]),
@@ -190,14 +194,33 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow(namespaced('apigateway', 'GET POST PUT PATCH DELETE'), rest + '/*', owned),
     { Effect: 'Deny', Action: ['route53:*', 'route53domains:*', 'route53resolver:*'], Resource: '*' },
   ];
-  return { prefix, bucketPrefix, tags, runtimeStatements, workerStatements, storage, services, publicApi };
+  return { prefix, bucketPrefix, tags, runtimeStatements, workerStatements, inspection, storage, services, publicApi };
 }
 
-// IAM caps the aggregate inline role policy at 10,240 characters. Content hashes
-// keep releases reversible without mutating a policy already used by another task.
-function managedPolicy(options, purpose, Statement) {
+// Merge only along one axis with every other field identical. Merging both
+// actions and resources at once could authorize their entire cross-product.
+function combineIdentical(statements, field) {
+  const groups = new Map();
+  for (const item of statements) {
+    const { [field]: values, ...rest } = item;
+    const key = JSON.stringify(rest);
+    const prior = groups.get(key);
+    groups.set(key, prior ? {...prior,[field]:[...new Set([prior[field],values].flat())]} : item);
+  }
+  return [...groups.values()];
+}
+
+// Content hashes keep releases reversible. Preserve pinned policy ARNs when
+// they already fit. Longer target names can make the same grants overflow.
+export function managedPolicy(options, purpose, Statement) {
   const {scope, account} = options;
   const document = { Version: '2012-10-17', Statement };
+  if (!Array.isArray(Statement) || Statement.some(s=>!s || !['Allow','Deny'].includes(s.Effect) ||
+    !['Action','Resource'].every(key=>[s[key]].flat().length && [s[key]].flat().every(value=>
+      typeof value==='string' && value.trim() && !Token.isUnresolved(value)))))
+    throw new Error('Invalid managed policy statement for ' + purpose);
+  if (JSON.stringify(document).length>6144)
+    document.Statement=combineIdentical(combineIdentical(Statement,'Action'),'Resource');
   const bytes = JSON.stringify(document);
   if (!Statement.length || bytes.length > 6144) throw new Error('Invalid IAM policy size for ' + purpose + ': ' + bytes.length);
   const name = infrastructureNames(scope, options).label(purpose + '-' + digest(bytes));
@@ -213,27 +236,53 @@ export function applicationRolePolicy(options) {
     allow('lambda:InvokeFunction', 'arn:aws:lambda:'+options.region+':'+options.account+':function:'+context.prefix+'*')]);
 }
 
+// IAM applies statements across the entire role. Treat all available document
+// space as one pool while preserving the complete statement (including Deny).
+// Keep similar grants together when they fit, and reuse remaining capacity
+// before allocating another attachment. No action or resource expansion.
+export function packWorkloadStatements(groups, extra) {
+  const size = s => JSON.stringify(s).length;
+  const limit = 6144, maximum = 10;
+  const empty = size({Version:'2012-10-17',Statement:[]});
+  const ordered = items => [...items].sort((a,b)=>size(b)-size(a));
+  const bins = new Map();
+  const overflow = combineIdentical(combineIdentical(extra,'Action'),'Resource');
+  const append = (key, statement) => {
+    const bin = bins.get(key) ?? {used:empty,statements:[]};
+    const used = bin.used + size(statement) + Number(bin.statements.length>0);
+    if (used>limit) return false;
+    bin.used=used;
+    bin.statements.push(statement);
+    bins.set(key,bin);
+    return true;
+  };
+  for (const [key, items] of Object.entries(groups)) {
+    for (const statement of combineIdentical(items,'Action')) if (!append(key,statement)) overflow.push(statement);
+  }
+  let count=0;
+  for (const statement of ordered(overflow)) {
+    if ([...bins.keys()].some(key=>append(key,statement))) continue;
+    if (!append('workloads-'+(++count),statement)) throw new Error('Employee IAM statement exceeds 6,144 characters.');
+  }
+  if (bins.size>maximum) {
+    const used=[...bins.values()].reduce((n,bin)=>n+bin.used,0);
+    throw new Error('Employee IAM requires '+bins.size+' attachments ('+used+' characters). Maximum 10. Review the workload grants before release.');
+  }
+  return Object.fromEntries([...bins].map(([key,bin])=>[key,bin.statements]));
+}
+
 export function projectManagedPolicies(options) {
-  const { storage, services, publicApi, tags, prefix } = projectDeploymentAccess(options);
+  const { storage, services, publicApi, inspection, tags, prefix } = projectDeploymentAccess(options);
   const context = {...options, tags, prefix};
   const network = projectNetworkStatements(context);
   const dns = projectDnsAccess(context);
   const extra = [
+    ...inspection,
     projectNetworkDiscovery(context), ...projectComputeStatements(context), ...projectDataStatements(context),
     ...projectEventStatements(context), ...projectPassRoleStatements(context),
     ...projectEdgeStatements({...context,domain:dns.domain}), ...dns.statements,
   ];
-  // Keep the existing documents stable. Fit whole statements into immutable
-  // documents by size. Neither conditions nor actions are split or combined.
-  const bins = [];
-  for (const statement of extra.sort((a,b)=>JSON.stringify(b).length-JSON.stringify(a).length)) {
-    const target = bins.find(items=>JSON.stringify({Version:'2012-10-17',Statement:[...items,statement]}).length<=6144);
-    if (target) target.push(statement);
-    else bins.push([statement]);
-  }
-  const groups = { storage, services, api:publicApi, network,
-    balancing:projectBalancingStatements(context), integration:projectServiceStatements(context) };
-  bins.forEach((items,i)=>{groups['workloads-'+(i+1)] = items;});
-  if (Object.keys(groups).length>10) throw new Error('Too many employee managed policies');
+  const groups = packWorkloadStatements({ storage, services, api:publicApi, network,
+    balancing:projectBalancingStatements(context), integration:projectServiceStatements(context) }, extra);
   return Object.entries(groups).map(([purpose,statements])=>managedPolicy(options,'employee-'+purpose,statements));
 }

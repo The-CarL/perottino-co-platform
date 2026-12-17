@@ -1,0 +1,197 @@
+// Post-deployment IAM simulation only. Never run any of the simulated operations.
+import { execFile } from 'node:child_process';
+import { isDeepStrictEqual, parseArgs, promisify } from 'node:util';
+
+const execute = promisify(execFile);
+const purposes = { WorkerRole: 'employee-runtime', ManagerRole: 'employee-api', ProjectRuntimeRole: 'project-runtime' };
+const outputs = { ManagerRole: 'HostedBrokerRoleArn', ProjectRuntimeRole: 'ProjectRuntimeRoleArn' };
+class CheckError extends Error {}
+const check = (ok, message) => { if (!ok) throw new CheckError(message); };
+const tagsOf = tags => Object.fromEntries((tags ?? []).map(t => [t.Key, t.Value]));
+
+async function cli(service, operation, input, region) {
+  try {
+    const { stdout } = await execute('aws', [service, operation, '--cli-input-json', JSON.stringify(input),
+      '--region', region, '--output', 'json', '--no-cli-pager'], { timeout: 30000, maxBuffer: 2 * 1024 * 1024 });
+    return JSON.parse(stdout);
+  } catch (error) {
+    // Never serialize the subprocess error, argv, raw responses or session identity.
+    const code = /\(([a-zA-Z][\w.-]{1,63})\) when calling/.exec(error.stderr ?? '')?.[1] ?? 'CliError';
+    throw Object.assign(new CheckError(service + ' ' + operation + ' unavailable (' + code + ')'), { code });
+  }
+}
+
+async function binding({ account, region, scope, stack, release }, call) {
+  const who = await call('sts', 'get-caller-identity');
+  check(who.Account === account && who.Arn?.startsWith('arn:aws:sts::' + account + ':assumed-role/'),
+    'Use the approved deployment role in the target account.');
+  const { Stacks } = await call('cloudformation', 'describe-stacks', { StackName: stack });
+  const current = Stacks?.[0], id = current?.StackId;
+  const validTags = tags => tags['factory:s'] === scope && tags['factory:managed-by'] === 'engineering-factory' &&
+    tags['factory:last-source-commit'] === release && tags['factory:project-id'] + '-' + tags['factory:environment'] === scope;
+  check(Stacks?.length === 1 && current.StackName === stack &&
+    id?.startsWith('arn:aws:cloudformation:' + region + ':' + account + ':stack/' + stack + '/') &&
+    ['CREATE_COMPLETE', 'UPDATE_COMPLETE'].includes(current.StackStatus) && validTags(tagsOf(current.Tags)),
+    'Hosted stack account, region, scope, release or status mismatch.');
+  const out = Object.fromEntries(current.Outputs.map(o => [o.OutputKey, o.OutputValue]));
+  const prefix = out.ProjectResourcePrefix;
+  const guarded = prefix === 'factory-' + scope + '-r-work-';
+  const readable = guarded ? undefined : prefix?.slice(0, -'-app-'.length);
+  check(guarded || (readable && readable.length <= 32 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(readable) &&
+    prefix === readable + '-app-'), 'Missing or invalid project namespace.');
+  check(prefix.length <= 60, 'Insufficient space for synthetic workload names.');
+  const inventory = await call('cloudformation', 'list-stack-resources', { StackName: id });
+  check(!inventory.NextToken, 'Incomplete hosted resource inventory.');
+  const roles = {};
+  for (const [key, purpose] of Object.entries(purposes)) {
+    const rows = inventory.StackResourceSummaries.filter(r => r.LogicalResourceId === key);
+    const name = rows[0]?.PhysicalResourceId;
+    check(rows.length === 1 && rows[0].ResourceType === 'AWS::IAM::Role' && /^[\w+=,.@-]{1,64}$/.test(name ?? ''),
+      key + ' missing from deployed stack.');
+    const { Role: role } = await call('iam', 'get-role', { RoleName: name });
+    const path = '/factory/' + scope + '/';
+    const tags = tagsOf(role?.Tags);
+    const boundary = role?.PermissionsBoundary?.PermissionsBoundaryArn;
+    check(role?.RoleName === name && role.Path === path && /^AROA[A-Z0-9]{12,124}$/.test(role.RoleId) &&
+      role.Arn === 'arn:aws:iam::' + account + ':role' + path + name &&
+      (!outputs[key] || role.Arn === out[outputs[key]]) && boundary?.startsWith('arn:aws:iam::' + account + ':policy/') &&
+      validTags(tags) && tags['perottino:assessment'] === scope && tags.Name?.endsWith('-' + purpose) &&
+      (!readable || tags.Name === readable + '-' + purpose) &&
+      (!tags['aws:cloudformation:stack-id'] || tags['aws:cloudformation:stack-id'] === id),
+      key + ' identity, release, boundary or scope mismatch.');
+    roles[key] = { arn: role.Arn, id: role.RoleId, boundary, tags };
+  }
+  check(new Set(Object.values(roles).map(r => r.id)).size === 3 &&
+    new Set(Object.values(roles).map(r => r.boundary)).size === 1, 'Unexpected role or boundary overlap.');
+  return { id, prefix, roles, updated: current.LastUpdatedTime ?? current.CreationTime };
+}
+
+// Keep the expectations independent of the policy generator. A defect in a
+// synthesized grant must not change what this check expects from the release.
+function scenarios({ account, region, scope }, { prefix, roles }) {
+  const arn = (service, path) => 'arn:aws:' + service + ':' + region + ':' + account + ':' + path;
+  const name = prefix + 'test', foreign = 'unrelated-smoke';
+  const fn = arn('lambda', 'function:' + name), other = arn('lambda', 'function:' + foreign);
+  const queue = arn('sqs', name), table = arn('dynamodb', 'table/' + name);
+  const log = arn('logs', 'log-group:/aws/lambda/' + name);
+  const def = arn('ecs', 'task-definition/' + name + ':1');
+  const service = arn('ecs', 'service/' + name + '/' + name);
+  const mapping = arn('lambda', 'event-source-mapping:11111111-1111-4111-8111-111111111111');
+  const tags = { 'factory:s': scope, 'perottino:assessment': scope, 'perottino:purpose': 'project-workload' };
+  const keys = (kind, values) => Object.fromEntries(Object.entries(values).map(([k,v]) => ['aws:' + kind + 'Tag/' + k,v]));
+  const request = values => ({ ...keys('Request', values), 'aws:TagKeys': Object.keys(values) });
+  const create = request(tags), owned = keys('Resource', tags);
+  const integration = { ...tags, 'perottino:integration': 'sqs-lambda' };
+  const destination = { 'lambda:FunctionArn': fn };
+  const task = { 'ecs:task-definition': def };
+  const pass = { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' };
+  const appRole = 'arn:aws:iam::' + account + ':role/factory/' + scope + '/work/' + prefix +
+    'e' + 'a'.repeat(Math.min(16, 63 - prefix.length));
+  const tests = [];
+  const probe = role => (label, actions, resource, context = {}, expect = 'allow') =>
+    tests.push({ role, label, actions: actions.split(' '), resource, context, expect });
+  const worker = probe('WorkerRole'), api = probe('ManagerRole'), runtime = probe('ProjectRuntimeRole');
+  worker('lambda logs', 'logs:CreateLogGroup logs:TagResource', log, create);
+  worker('log retention', 'logs:PutRetentionPolicy', log, owned);
+  worker('ecs logs', 'logs:CreateLogGroup', arn('logs', 'log-group:/ecs/' + name), create);
+  worker('table', 'dynamodb:CreateTable dynamodb:TagResource', table, create);
+  worker('index', 'dynamodb:Query', table + '/index/status', owned);
+  worker('function', 'lambda:CreateFunction lambda:TagResource', fn, create);
+  worker('runtime pass', 'iam:PassRole', roles.ProjectRuntimeRole.arn, { 'iam:PassedToService': 'lambda.amazonaws.com' });
+  worker('queue', 'sqs:CreateQueue sqs:TagQueue', queue, create);
+  worker('cluster', 'ecs:CreateCluster', arn('ecs', 'cluster/' + name), create);
+  worker('registration', 'ecs:RegisterTaskDefinition', def, { ...create, 'ecs:compute-compatibility': ['FARGATE'], 'ecs:privileged': false });
+  worker('registration tags', 'ecs:TagResource', def, { 'ecs:CreateAction': 'RegisterTaskDefinition' });
+  worker('direct service', 'ecs:CreateService', service, { ...create, ...task }, 'deny');
+  const mapContext = { ...request(integration), ...destination };
+  worker('direct mapping', 'lambda:CreateEventSourceMapping', '*', mapContext, 'deny');
+  api('function inspection', 'lambda:GetFunctionConfiguration lambda:ListTags', fn, owned);
+  api('queue inspection', 'sqs:ListQueueTags', queue, owned);
+  api('mapping discovery', 'lambda:ListEventSourceMappings', '*');
+  api('queue mapping', 'lambda:CreateEventSourceMapping', '*', mapContext);
+  api('mapping tags', 'lambda:TagResource', mapping, request(integration));
+  api('mapping update', 'lambda:UpdateEventSourceMapping', mapping, { ...keys('Resource', integration), ...destination });
+  api('foreign mapping target', 'lambda:CreateEventSourceMapping', '*', { ...mapContext, 'lambda:FunctionArn': other }, 'deny');
+  api('task inspection', 'ecs:DescribeTaskDefinition', '*');
+  api('fargate pass', 'iam:PassRole', appRole, pass);
+  api('service', 'ecs:CreateService', service, { ...create, ...task });
+  api('service update', 'ecs:UpdateService', service, { ...owned, ...task });
+  api('foreign cluster', 'ecs:CreateService', arn('ecs', 'service/' + foreign + '/' + name), { ...create, ...task }, 'deny');
+  runtime('application logs', 'logs:CreateLogStream logs:PutLogEvents', log + ':log-stream:test');
+  runtime('index', 'dynamodb:Query', table + '/index/status', owned);
+  runtime('queue consumption', 'sqs:ReceiveMessage sqs:DeleteMessage sqs:GetQueueAttributes', queue, owned);
+  for (const probe of [worker, api, runtime]) {
+    probe('unrelated project', 'lambda:UpdateFunctionCode', other, owned, 'deny');
+    probe('parent DNS', 'route53:ChangeResourceRecordSets', 'arn:aws:route53:::hostedzone/Z0000000000000', {}, 'deny');
+  }
+  runtime('unrelated table', 'dynamodb:PutItem', arn('dynamodb', 'table/' + foreign), owned, 'deny');
+  return tests;
+}
+
+function assessment(test, reply) {
+  return test.actions.map(action => {
+    // Recent IAM returns a resource template at the top level and evaluates
+    // the supplied ARN in ResourceSpecificResults. Older responses use the ARN.
+    const rows = reply.EvaluationResults?.filter(r => r.EvalActionName?.toLowerCase() === action.toLowerCase());
+    const row = rows?.[0];
+    const missing = [...new Set([...(row?.MissingContextValues ?? []),
+      ...(row?.ResourceSpecificResults ?? []).flatMap(r => r.MissingContextValues ?? [])])];
+    const specific = row?.ResourceSpecificResults ?? [];
+    const exact = specific.length ? specific.length === 1 && specific[0].EvalResourceName === test.resource &&
+      specific[0].EvalResourceDecision === row.EvalDecision : row?.EvalResourceName === test.resource;
+    const boundary = (specific[0]?.PermissionsBoundaryDecisionDetail ?? row?.PermissionsBoundaryDecisionDetail)?.AllowedByPermissionsBoundary;
+    const complete = rows?.length === 1 && exact && !reply.IsTruncated && !reply.Marker &&
+      ['allowed', 'explicitDeny', 'implicitDeny'].includes(row.EvalDecision);
+    const decision = complete ? row.EvalDecision : 'unknown';
+    const match = (decision === 'allowed') === (test.expect === 'allow');
+    const outcome = !complete || missing.length ? 'incomplete' : match ? 'pass' : 'mismatch';
+    return { role:test.role, check:test.label, action, expect:test.expect, decision, outcome,
+      boundary: typeof boundary === 'boolean' ? boundary : 'unreported', ...(missing.length && { missing }),
+      ...(reply.unavailable && { unavailable: reply.unavailable }) };
+  });
+}
+
+export async function smoke(options, aws = cli) {
+  const { account, region, scope, stack, release } = options;
+  check(/^\d{12}$/.test(account) && /^(us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-\d+$/.test(region) &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,31}$/.test(scope) &&
+    /^[A-Za-z][A-Za-z0-9-]{0,127}$/.test(stack ?? '') && /^[a-f0-9]{40}$/.test(release),
+    'Specify the account, commercial region, project scope, hosted stack name and full release SHA.');
+  const call = (service, operation, input = {}) => aws(service, operation, input, region);
+  const before = await binding(options, call);
+  const results = [];
+  for (const test of scenarios(options, before)) {
+    const role = before.roles[test.role];
+    const context = { 'aws:RequestedRegion': region, 'aws:PrincipalArn': role.arn,
+      'aws:PrincipalTag/factory:s': scope, 'aws:PrincipalTag/perottino:assessment': scope, ...test.context };
+    const ContextEntries = Object.entries(context).map(([ContextKeyName,v]) => ({
+      ContextKeyName, ContextKeyValues:[v].flat().map(String),
+      ContextKeyType:Array.isArray(v) ? 'stringList' : typeof v === 'boolean' ? 'boolean' : 'string',
+    }));
+    let response;
+    try {
+      response = await call('iam', 'simulate-principal-policy', {
+        PolicySourceArn:role.arn, ActionNames:test.actions, ResourceArns:[test.resource], ContextEntries,
+      });
+    } catch (error) {
+      if (!['InvalidInput','InvalidInputException','PolicyEvaluationError','PolicyEvaluationException'].includes(error.code)) throw error;
+      response = { unavailable: error.code };
+    }
+    results.push(...assessment(test, response));
+  }
+  check(isDeepStrictEqual(before, await binding(options, call)), 'Stack or role identity changed during simulation. Discard the results.');
+  const counts = Object.fromEntries(['pass','mismatch','incomplete'].map(key => [key,results.filter(r=>r.outcome===key).length]));
+  return { release, ...counts, results };
+}
+
+if (import.meta.main) {
+  try {
+    const options = Object.fromEntries(['account','region','scope','stack','release'].map(k=>[k,{type:'string'}]));
+    const report = await smoke(parseArgs({ options }).values);
+    console.log(JSON.stringify(report));
+    process.exitCode = report.mismatch ? 1 : report.incomplete ? 2 : 0;
+  } catch (error) {
+    console.error(error instanceof CheckError ? error.message : 'Invalid arguments or unexpected AWS response.');
+    process.exitCode = error.code ? 2 : 1;
+  }
+}

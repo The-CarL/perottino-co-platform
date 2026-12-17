@@ -4,6 +4,8 @@ The DNS operator reserves a hostname and a workload function name once. Employee
 
 Each mapping shares the installation's employee trust boundary. Any employee with the project grants can publish or disable any mapped site in that installation. Check the project's owner and handoff before use. The operator adds new mappings. Use the existing [operator-managed edge](../project-edge.mjs) for other origin types.
 
+[Product outputs](../PRODUCT-OUTPUTS.md) can describe any application HTTPS origin under the delegated zone regardless of its hosting service. Mapping a Lambda origin is optional. Deploy this publisher, its mapped functions and the employee’s record-only stacks in the installation region. Check that Lambda function URLs are available there. CloudFront still requires the shared certificate in `us-east-1`.
+
 ## Operator installation
 
 1. Verify [public child-zone delegation](README.md), the DNS-only role and the issued non-exportable ACM wildcard in `us-east-1`. Check the account, installation scope and zone. Inventory the proposed Lambda, DNS stack, DNS record, CloudFront alias, role, managed policy, log group and publisher names. Reserve unused names only. Check costs, quotas and the existing worker permissions boundary before proceeding.

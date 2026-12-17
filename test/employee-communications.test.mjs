@@ -89,6 +89,16 @@ test('one manager turn delegates work and one report turn shares an update witho
   }),'worked');
   assert.equal(await run(report,async (message,tool)=>{
     assert.equal(message.text,'Choose a lunch special.');
+    const commands=(await tool('help')).commands;
+    assert.deepEqual(commands['employee.hire'],{role:'string',projectId:'?string',assignment:'string'});
+    assert.equal(commands['employee.fire'],undefined);
+    assert.equal(commands['promotion.propose'],undefined);
+    const staff=await tool('employee.hire',{role:'Counter service',assignment:'Prepare the lunch line.'});
+    assert.equal(staff.employee.managerId,report);
+    assert.ok((await tool('help')).commands['employee.fire']);
+    const {hiringCapacity}=await tool('directory.list');
+    assert.equal(hiringCapacity.directReports,1);
+    assert.equal(hiringCapacity.remainingHires,97);
     const result=await tool('dm.send',{peerId:'ceo',text:'Lunch special is soup.',informational:true});
     assert.ok(result.messageId);
     await tool('pass');
@@ -102,14 +112,14 @@ test('one manager turn delegates work and one report turn shares an update witho
   assert.equal(messages[1].informational,true);
 });
 
-test('revocation racing onboarding rolls back the new employee, DM and delivery together',async t=>{
+test('pause racing onboarding rolls back the new employee, DM and delivery together',async t=>{
   const {store,records,hire} = local(t);
   const {execute} = createCompanyService({store,records,async control(actor,op,input,permit) {
-    await execute('owner','grant.revoke',{employeeId:actor,requestId:'stop-hiring'});
+    store.setEmployeeState({operation:'pause',agentId:actor,requestId:'stop-hiring'});
     return {employee:hire(actor,input,permit)};
   }});
   await assert.rejects(execute('ceo','employee.hire',{requestId:'race',role:'Baker',assignment:'Plan the menu.'}),
-    {code:'HIRING_GRANT_INACTIVE'});
+    {status:403});
   assert.equal(store.listEmployees().length,1);
   assert.deepEqual((await records.list('CONVERSATIONS')).items,[]);
   assert.ok(!(await records.list('company-events')).items.some(row=>row.kind==='message.posted'));
@@ -117,26 +127,24 @@ test('revocation racing onboarding rolls back the new employee, DM and delivery 
     assert.deepEqual((await records.list('QUEUE#'+shard,{prefix:'P#'})).items,[]);
 });
 
-test('only an authorized manager can send a first assignment and unbriefed hires remain compatible',async t=>{
+test('any active hire can send a first assignment and unbriefed hires remain compatible',async t=>{
   const {store,records,hire} = local(t);
   const {execute} = createCompanyService({store,records,control:(actor,op,input,permit)=>({employee:hire(actor,input,permit)})});
   const args = {requestId:'first',role:'Shift manager',projectId:'cafe'};
   for (const assignment of ['  ',null,{},'x'.repeat(16_001)])
     await assert.rejects(execute('ceo','employee.hire',{...args,assignment}),{status:400});
   assert.equal(store.listEmployees().length,1);
-  await execute('owner','policy.set',{requestId:'allow',allowHiringDelegation:true,maxDirectReports:5,allowCeoPromotions:false});
-  const {employee:manager} = await execute('ceo','employee.hire',{...args,hiringRoles:['Cook'],maxDirectReports:1});
+  const {employee:manager} = await execute('ceo','employee.hire',args);
   assert.deepEqual((await execute(manager.id,'conversations.list')).conversations,[]);
-  const order = {role:'Cook',projectId:'cafe',requestId:'chef',assignment:'Choose a menu.'};
-  await assert.rejects(execute(manager.id,'employee.hire',{...order,projectId:'other'}),{status:403});
+  const order = {role:'Cook',projectId:'other',requestId:'chef',assignment:'Choose a menu.'};
   assert.equal(store.listEmployees().length,2);
   const {employee:cook} = await execute(manager.id,'employee.hire',order);
   const {message} = await execute(cook.id,'deliveries.claim',{workerId:'cook'});
   assert.equal(message.senderId,manager.id);
   assert.equal(message.text,order.assignment);
   assert.deepEqual((await execute('ceo','conversations.list')).conversations,[]);
-  await assert.rejects(execute(cook.id,'employee.hire',order),{status:403});
-  await assert.rejects(execute(manager.id,'employee.hire',{...order,requestId:'another'}),{code:'DIRECT_REPORT_LIMIT'});
+  assert.equal((await execute(cook.id,'employee.hire',order)).employee.managerId,cook.id);
+  assert.equal((await execute(manager.id,'employee.hire',{...order,requestId:'another'})).employee.managerId,manager.id);
 });
 
 test('informational DMs and groups remain visible without waking recipients or suppressing later requests',async t=>{

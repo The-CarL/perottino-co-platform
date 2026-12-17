@@ -3,7 +3,7 @@ import test from 'node:test';
 import { executeResidentPulse, managerTool, readBinding, runResident } from '../src/resident.mjs';
 
 const ceo = { id: 'ceo', handle: 'mara', name: 'Mara', role: 'CEO', canHire: true };
-const engineer = { id: 'e-dev', handle: 'dev', name: 'Ada', role: 'Engineer', managerId: 'ceo', canHire: false };
+const engineer = { id: 'e-dev', handle: 'dev', name: 'Ada', role: 'Engineer', managerId: 'ceo', canHire: true };
 const outsider = { id: 'e-other', handle: 'other', name: 'Sam', role: 'Reviewer', managerId: 'elsewhere' };
 const binding = { agentId: 'ceo', generation: 2, taskArn: 'arn:aws:ecs:us-east-1:111111111111:task/company/' + 'a'.repeat(32) };
 function fixture(text = 'Prepare an update') {
@@ -148,7 +148,7 @@ test('verified goal steps save future wake times, browser observations, and a fi
   assert.equal(job.goal.status, 'done');
 });
 
-test('manager-assigned goals constrain dismissal to own reports and block management by individual contributors', async () => {
+test('manager-assigned goals constrain dismissal to current direct reports regardless of job title', async () => {
   for (const [actor, target, expectDispatch] of [[ceo, '@dev', true], [ceo, '@other', false], [engineer, '@other', false]]) {
     const { options, job } = fixture();
     job.agent = actor;

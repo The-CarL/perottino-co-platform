@@ -698,7 +698,6 @@ async function profile(a) {
     btn('SOUL.md', () => showSoul(a.id)),
     btn('Employee memory', () => knowledgeDialog(a.id)),
     btn('Effective settings', () => effectiveSettingsDialog(a.id)),
-    btn('Hiring authority', () => employeeAuthority(a.id)),
   );
   const runtimeSettings=el('div');
   showDialog(

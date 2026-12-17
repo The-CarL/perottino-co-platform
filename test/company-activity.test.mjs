@@ -256,6 +256,34 @@ test('ECS service changes check the caller and network policy and attribute only
   assert.doesNotMatch(JSON.stringify(events),/private|subnet-|sg-/);
 });
 
+test('only active employees with network access can manage SQS triggers and denial evidence stays private',async t=>{
+  assert.equal(hostedAdapters({}).projectMapping,undefined);
+  assert.equal(typeof hostedAdapters({PEROTTINO_PROJECT_ROLE_POLICY_ARN:'fixture'}).projectMapping,'function');
+  const calls=[];
+  const {query,execute,command,employee}=fixture(t,{projectMapping:async input=>{
+    calls.push(input);
+    throw Object.assign(new Error('private-provider-error'),{status:403,code:'MAPPING_DENIED',
+      awsDenial:{action:'lambda:CreateEventSourceMapping',reasonCode:'access_denied',resourceId:'aws-'+'2'.repeat(16)}});
+  }});
+  const params={operation:'create',queue:'private-queue',functionName:'private-function',requestId:'private-id'};
+  const op='application.mapping', request=()=>command(op,params);
+  await assert.rejects(fixture(t).command(op,params),{status:503});
+  await assert.rejects(execute('owner',op,params),{status:403});
+  await assert.rejects(command(op,{...params,agentId:'other'}),{status:400});
+  employee.desiredState='paused';
+  await assert.rejects(request(),{status:403});
+  employee.desiredState='active';
+  await execute('owner','settings.update',{requestId:'offline',settings:{networkAccess:false}});
+  await assert.rejects(request(),{status:403});
+  assert.equal(calls.length,0);
+  await execute('owner','settings.update',{requestId:'online',settings:{networkAccess:true}});
+  await assert.rejects(withEmployeeTurn(employee.id,turnId,request),{status:403,code:'MAPPING_DENIED'});
+  assert.deepEqual(calls,[{...params,agentId:employee.id}]);
+  const {events}=await query({kind:'aws.denied',turnId});
+  assert.deepEqual(events.map(e=>e.action),['lambda:CreateEventSourceMapping']);
+  assert.doesNotMatch(JSON.stringify(events),/private/);
+});
+
 test('SDK subagent operations reach the parent turn timeline once without child identities, work or output',async t=>{
   const {command,query,employee}=fixture(t);
   const event=(type,id,tool,status)=>({type,item:{

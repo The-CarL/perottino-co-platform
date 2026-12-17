@@ -96,6 +96,24 @@ test('the pinned Codex CLI runs a workspace tool and resumes through Converse wi
   assert.equal(usage[2].reasoningEffort,'high');
   assert.match(JSON.stringify(requests[3].messages),/Earlier message/);
   assert.doesNotMatch(JSON.stringify(requests[3].messages),/fixture-ready/);
+  // A profile's name contains no provider hints. The owner-selected adapter
+  // must govern the CLI catalog, wire fields and tool schema together.
+  protocol.settings.modelId='abc123def456';
+  protocol.settings.capability={adapter:'nova-reasoning',efforts:['high']};
+  await run();
+  assert.equal(requests[4].modelId,protocol.settings.modelId);
+  assert.deepEqual(requests[4].additionalModelRequestFields,{reasoningConfig:{type:'enabled',maxReasoningEffort:'high'}});
+  assert.equal(requests[4].inferenceConfig,undefined);
+  assert.ok(requests[4].toolConfig.tools.every(({toolSpec})=>!('additionalProperties' in toolSpec.inputSchema.json)));
+  assert.equal(usage[3].reasoningEffort,'high');
+  protocol.settings.capability={adapter:'converse',efforts:[]};
+  await run();
+  assert.equal(clients.length,4);
+  assert.equal(requests[5].additionalModelRequestFields,undefined);
+  assert.equal(requests[5].inferenceConfig.maxTokens,8192);
+  assert.equal(usage[4].reasoningEffort,undefined);
+  protocol.settings.capability={adapter:'unsupported',efforts:[]};
+  await assert.rejects(run(),/Invalid Bedrock adapter/);
   await session.close();
   for (const {env,provider} of clients) {
     assert.equal(env[provider.env_key],undefined);
@@ -166,4 +184,22 @@ test('Converse namespace tools spawn and join a Codex helper with separately att
   assert.equal(helper.inputTokens,30);
   assert.equal(parent.inputTokens,90);
   assert.ok(usage.every(row=>!row.partial && row.model===modelId && row.reasoningEffort===undefined));
+});
+
+test('owner adapter selects native Responses and constrains reasoning for an otherwise unknown model',async t=>{
+  env(t,'PEROTTINO_BEDROCK_CATALOG','1');
+  const modelId='global.example.next-model';
+  const protocol={settings:{modelId,reasoningEffort:'high',capability:{adapter:'responses',efforts:['high']}},
+    instructions:'Return the result.',validate:value=>value};
+  class Native {
+    constructor({config}) {
+      assert.equal(config.model_provider,'amazon-bedrock-runtime');
+      assert.equal(config.model,modelId);
+    }
+    startThread(options) {
+      assert.equal(options.modelReasoningEffort,'high');
+      return {run:async()=>({finalResponse:'{"ok":true}'})};
+    }
+  }
+  assert.deepEqual(await sdkDecision({},t.signal,Native,protocol),{ok:true});
 });

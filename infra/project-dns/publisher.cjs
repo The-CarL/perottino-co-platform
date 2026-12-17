@@ -5,13 +5,15 @@ class BindingError extends Error {}
 function check(ok, message) { if (!ok) throw new BindingError(message); }
 
 async function verifiedOrigin(site, env, aws) {
-  const arn = 'arn:aws:lambda:us-east-1:' + env.ACCOUNT + ':function:' + site.functionName;
+  check(/^[a-z]{2}-[a-z]+-\d+$/.test(env.REGION) && (!env.AWS_REGION || env.REGION === env.AWS_REGION),
+    'Publisher must run in the configured origin region.');
+  const arn = 'arn:aws:lambda:' + env.REGION + ':' + env.ACCOUNT + ':function:' + site.functionName;
   const { Tags } = await aws.tags({ Resource: arn });
   check(Tags?.['factory:s'] === env.SCOPE && Tags['perottino:assessment'] === env.SCOPE &&
     Tags['perottino:purpose'] === 'project-workload', 'Origin lacks installation ownership tags.');
   const url = await aws.url({ FunctionName: arn });
   check(url.FunctionArn === arn && url.AuthType === 'NONE' &&
-    /^https:\/\/[a-z0-9]+\.lambda-url\.us-east-1\.on\.aws\/$/.test(url.FunctionUrl),
+    /^https:\/\/[a-z0-9]+\.lambda-url\.([a-z0-9-]+)\.on\.aws\/$/.exec(url.FunctionUrl)?.[1] === env.REGION,
     'Mapped function needs an unqualified public HTTPS function URL.');
   return new URL(url.FunctionUrl).hostname;
 }

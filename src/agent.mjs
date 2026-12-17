@@ -1,5 +1,5 @@
 import { reasoningEfforts } from './inference-settings.mjs';
-import { validBedrockId, nativeCodexModel, supportedEfforts } from './bedrock-models.mjs';
+import { validBedrockId, validCapabilities, nativeCodexModel, supportedEfforts } from './bedrock-models.mjs';
 import http from 'node:http';
 import { observeNativeTurn } from './native-activity.mjs';
 import { openTurnMeter } from './turn-meter.mjs';
@@ -221,11 +221,13 @@ function modelFor(protocol, requested) {
   if(process.env.PEROTTINO_BEDROCK_CATALOG!=='1' && !supported.has(model))
     throw new Error('Model is outside the allowed deployment configuration.');
   if (!validBedrockId(model)) throw new Error('Invalid Bedrock model or inference profile.');
+  const capability=model===protocol.settings?.modelId ? protocol.settings?.capability : undefined;
+  if(capability!==undefined && !validCapabilities(model,capability)) throw new Error('Invalid Bedrock adapter settings.');
   const effort=protocol.settings?.reasoningEffort;
   if(effort && effort!=='default' && !reasoningEfforts.includes(effort))throw new Error('Invalid model effort.');
   return {
-    model,reasoningEffort:supportedEfforts(model).includes(effort) ? effort : undefined,
-    ...(!nativeCodexModel(model) && {maxTokens:protocol.settings?.converseMaxTokens}),
+    model,capability,reasoningEffort:supportedEfforts(model,capability).includes(effort) ? effort : undefined,
+    ...(!nativeCodexModel(model,capability) && {maxTokens:protocol.settings?.converseMaxTokens}),
   };
 }
 
@@ -253,7 +255,7 @@ async function openClient(base, region, selection, protocol, CodexImplementation
   await writeFile(catalog, JSON.stringify({ models: [{
     slug: model, display_name: model, supported_in_api: true, visibility: 'list', priority: 1,
     base_instructions: resident ? protocol.instructions : 'Return the employee decision requested by the application.',
-    supported_reasoning_levels: protocol.settings ? supportedEfforts(model).filter(e=>!['xhigh','max'].includes(e)||reasoningEffort===e).map(effort=>({effort,description:effort})) : [], support_verbosity: false,
+    supported_reasoning_levels: protocol.settings ? supportedEfforts(model,selection.capability).filter(e=>!['xhigh','max'].includes(e)||reasoningEffort===e).map(effort=>({effort,description:effort})) : [], support_verbosity: false,
     shell_type: employeeWork ? 'unified_exec' : 'disabled',
     apply_patch_tool_type: employeeWork ? 'freeform' : null, experimental_supported_tools: [],
     truncation_policy: { mode: 'tokens', limit: 10_000 },
@@ -261,7 +263,7 @@ async function openClient(base, region, selection, protocol, CodexImplementation
   const env = { PATH: '/usr/bin:/bin', HOME: base, CODEX_HOME: codexHome, TMPDIR: base, AWS_REGION: region };
   const projectEnv = ['PEROTTINO_PROJECTS_REPOSITORY', 'PEROTTINO_PROJECT_AWS_PREFIX', 'PEROTTINO_PROJECT_BUCKET_PREFIX', 'PEROTTINO_PROJECT_AWS_SCOPE',
     'PEROTTINO_PROJECT_AWS_TAGS', 'PEROTTINO_PROJECT_RUNTIME_ROLE_ARN', 'PEROTTINO_WORKSPACE_SOCKET',
-    'PEROTTINO_PROJECT_RDS_PREFIX', 'PEROTTINO_PROJECT_SECRET_PREFIX', 'PEROTTINO_PROJECT_BALANCER_PREFIX', 'PEROTTINO_PROJECT_CUSTOMER_AUTH',
+    'PEROTTINO_PROJECT_RDS_PREFIX', 'PEROTTINO_PROJECT_SECRET_PREFIX', 'PEROTTINO_PROJECT_BALANCER_PREFIX', 'PEROTTINO_PROJECT_CUSTOMER_AUTH', 'PEROTTINO_PROJECT_PRODUCTS',
     'PEROTTINO_PROJECT_DOMAIN', 'PEROTTINO_PROJECT_ZONE_ID', 'PEROTTINO_PROJECT_DNS_ROLE_ARN', 'PEROTTINO_PROJECT_DNS_STACK_PREFIX',
     'PEROTTINO_PROJECT_CERTIFICATE_ARN', 'PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN', 'PEROTTINO_PROJECT_HTTPS_SITES'];
   // Git uses the image's github.com credential helper. Forward the writer token
@@ -301,7 +303,7 @@ async function openClient(base, region, selection, protocol, CodexImplementation
   // Only the SDK child gets the bridge key. Never put it in CLI arguments, the
   // tool shell's environment, persisted settings or a model-facing prompt.
   let bridge;
-  if (!nativeCodexModel(model)) {
+  if (!nativeCodexModel(model,selection.capability)) {
     const {startConverseBridge}=await import('./bedrock-converse.mjs');
     bridge=await startConverseBridge({region,...selection});
   }
@@ -416,7 +418,7 @@ export function createEmployeeSession() {
       signal.throwIfAborted();
       if (!state) {
         state={identity,base:await mkdtemp(path.join(tmpdir(),'perottino-employee-')),conversations:new Map()};
-        state.traces=await openCodexTraces();
+        state.traces=await openCodexTraces(selection);
         state.client=await openClient(state.base,region,selection,protocol,CodexImplementation,state.traces,true);
       }
       const {client,conversations,traces}=state;
@@ -496,7 +498,7 @@ async function nativeDecision(context, signal, CodexImplementation, protocol, se
   const base = state?.base ?? await mkdtemp(path.join(tmpdir(), 'perottino-codex-'));
   let attempted = false, result, decision, thread, meter, client;
   try {
-    meter=state?.meter ?? (employeeWork ? await openTurnMeter() : undefined);
+    meter=state?.meter ?? (employeeWork ? await openTurnMeter(await openCodexTraces(selection)) : undefined);
     client=state?.client ?? await openClient(base,region,selection,protocol,CodexImplementation,meter);
     thread=state?.thread ?? client.startThread();
     if (session) {

@@ -15,7 +15,7 @@ const {publicKey,privateKey} = generateKeyPairSync('rsa',{modulusLength:2048});
 const key = {...publicKey.export({format:'jwk'}),use:'sig',alg:'RS256',kid:'local'};
 const encode = o => Buffer.from(JSON.stringify(o)).toString('base64url');
 
-function simulatedProvider() {
+function simulatedProvider(settings=config) {
   const calls = [], warnings = [];
   let timestamp = 1800000000;
   let challenge;
@@ -39,7 +39,7 @@ function simulatedProvider() {
       assert.equal(url,config.LoginOrigin + '/oauth2/token');
       assert.equal(body.grant_type,'authorization_code');
       assert.equal(body.code,'local-test-code');
-      assert.equal(body.redirect_uri,config.CallbackUrl);
+      assert.equal(body.redirect_uri,settings.CallbackUrl);
       assert.match(body.code_verifier,/^[A-Za-z0-9_-]{43,128}$/);
       assert.equal(createHash('sha256').update(body.code_verifier).digest('base64url'),challenge.get('code_challenge'));
       const claims = {sub:'customer-1',email_verified:true,token_use:'id',nonce:challenge.get('nonce'),
@@ -64,7 +64,7 @@ async function transaction(provider,action='login',settings=config) {
   const state = location.searchParams.get('state');
   const pending = cookie(started,'__Host-registration');
   const finish = (query='state=' + state + '&code=local-test-code',browser=pending) =>
-    auth.handle(new Request(config.CallbackUrl + '?' + query,{headers:{cookie:browser}}));
+    auth.handle(new Request(settings.CallbackUrl + '?' + query,{headers:{cookie:browser}}));
   return {auth,started,location,pending,finish,state};
 }
 
@@ -198,4 +198,19 @@ test('HTTP adapter serves the reset instructions and forwards both cookies behin
   assert.equal(done.headers.get('location'),config.LogoutUrl);
   const account = await handoff('/',{headers:{cookie:cookie(done,'__Host-account')}});
   assert.match(await account.text(),/signed in with a verified email/);
+});
+
+test('an app can serve an exact non-default callback and post-login destination', async () => {
+  const settings = {...config,CallbackUrl:origin+'/session/confirm/',LogoutUrl:origin+'/desk'};
+  const provider = simulatedProvider(settings);
+  const {auth,location,finish} = await transaction(provider,'login',settings);
+  assert.equal(location.searchParams.get('redirect_uri'),settings.CallbackUrl);
+  assert.equal(await auth.handle(new Request(origin + '/session/confirm')),null);
+  assert.equal(await auth.handle(new Request(config.CallbackUrl)),null);
+  const response = await finish();
+  assert.equal(response.headers.get('location'),settings.LogoutUrl);
+  assert.ok(cookie(response,'__Host-account'));
+  for (const suffix of ['//other','/a/../b','/?redirect','/*','/%2f','/a#b']) {
+    assert.throws(()=>createCustomerAuth({...settings,CallbackUrl:origin+suffix}));
+  }
 });

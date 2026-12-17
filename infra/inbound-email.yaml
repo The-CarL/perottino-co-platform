@@ -9,8 +9,8 @@ Parameters:
   FactoryScopedNames:
     Type: String
     Default: 'false'
-    AllowedValues: ['true', 'false']
-    Description: Use the mandatory factory namespace for Lambda. The longest function name requires ProjectScope to fit in 40 characters.
+    AllowedValues: ['false', 'true', 'compact']
+    Description: Match the runtime bootstrap mode from infra/naming.mjs. Guarded environments of 1-3 characters use true and 4-7 characters use compact.
   ExistingDeployment:
     Type: String
     AllowedValues: ['true', 'false']
@@ -18,7 +18,7 @@ Parameters:
   ProjectScope:
     Type: String
     MinLength: 38
-    MaxLength: 52
+    MaxLength: 69
     AllowedPattern: '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}-[a-z][a-z0-9-]*'
   MailDomain:
     Type: String
@@ -58,7 +58,8 @@ Rules:
       - Assert: !Not [!Equals [!Ref OwnerMailSecretArn, '']]
         AssertDescription: Sandbox founder delivery requires the enrolled founder secret ARN.
 Conditions:
-  FactoryNamespace: !Equals [!Ref FactoryScopedNames, 'true']
+  FactoryNamespace: !Not [!Equals [!Ref FactoryScopedNames, 'false']]
+  UseCompactNames: !Equals [!Ref FactoryScopedNames, 'compact']
   PreserveExistingNames: !Equals [!Ref ExistingDeployment, 'true']
   GeneratedRoleNames: !Or [!Condition PreserveExistingNames, !Condition FactoryNamespace]
   HasOwnerMail: !Not [!Equals [!Ref OwnerMailSecretArn, '']]
@@ -95,8 +96,9 @@ Resources:
       BucketName: !If
         - FactoryNamespace
         - !Sub
-          - 'factory-${ProjectScope}-r-mail${StackSuffix}'
-          - StackSuffix: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+          - 'factory-${ProjectScope}-r-${Purpose}${StackSuffix}'
+          - Purpose: !If [UseCompactNames, '', 'mail']
+            StackSuffix: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
         - !Sub
           - '${ResourceNamePrefix}-mail-receipts-${StackSuffix}'
           - StackSuffix: !Select [4, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
@@ -155,7 +157,7 @@ Resources:
   Logs:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName: !If [PreserveExistingNames, !Sub '/aws/lambda/factory-${ProjectScope}-r-e', !If [FactoryNamespace, !Sub '/aws/lambda/factory-${ProjectScope}-r-mail-inbound', !Sub '/aws/lambda/${ResourceNamePrefix}-mail-inbound']]
+      LogGroupName: !If [PreserveExistingNames, !Sub '/aws/lambda/factory-${ProjectScope}-r-e', !If [FactoryNamespace, !If [UseCompactNames, !Sub '/aws/lambda/factory-${ProjectScope}-r-mail-in', !Sub '/aws/lambda/factory-${ProjectScope}-r-mail-inbound'], !Sub '/aws/lambda/${ResourceNamePrefix}-mail-inbound']]
       Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-inbound'}]
       RetentionInDays: 14
   MailRole:
@@ -212,7 +214,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       Description: Routes incoming SES email into employee inboxes and threads.
-      FunctionName: !If [FactoryNamespace, !Sub 'factory-${ProjectScope}-r-mail-inbound', !Sub '${ResourceNamePrefix}-mail-inbound']
+      FunctionName: !If [FactoryNamespace, !If [UseCompactNames, !Sub 'factory-${ProjectScope}-r-mail-in', !Sub 'factory-${ProjectScope}-r-mail-inbound'], !Sub '${ResourceNamePrefix}-mail-inbound']
       Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-inbound'}]
       LoggingConfig: {LogGroup: !Ref Logs}
       Architectures: [x86_64]
@@ -307,7 +309,7 @@ Resources:
   SenderLogs:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName: !If [PreserveExistingNames, !Sub '/aws/lambda/factory-${ProjectScope}-r-s', !If [FactoryNamespace, !Sub '/aws/lambda/factory-${ProjectScope}-r-mail-outbound', !Sub '/aws/lambda/${ResourceNamePrefix}-mail-outbound']]
+      LogGroupName: !If [PreserveExistingNames, !Sub '/aws/lambda/factory-${ProjectScope}-r-s', !If [FactoryNamespace, !If [UseCompactNames, !Sub '/aws/lambda/factory-${ProjectScope}-r-mail-out', !Sub '/aws/lambda/factory-${ProjectScope}-r-mail-outbound'], !Sub '/aws/lambda/${ResourceNamePrefix}-mail-outbound']]
       Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-outbound'}]
       RetentionInDays: 14
   SenderRole:
@@ -376,7 +378,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       Description: Sends employee outbox messages through SES and records delivery events.
-      FunctionName: !If [FactoryNamespace, !Sub 'factory-${ProjectScope}-r-mail-outbound', !Sub '${ResourceNamePrefix}-mail-outbound']
+      FunctionName: !If [FactoryNamespace, !If [UseCompactNames, !Sub 'factory-${ProjectScope}-r-mail-out', !Sub 'factory-${ProjectScope}-r-mail-outbound'], !Sub '${ResourceNamePrefix}-mail-outbound']
       Tags: [{Key: Name, Value: !Sub '${ResourceNamePrefix}-mail-outbound'}]
       LoggingConfig: {LogGroup: !Ref SenderLogs}
       Architectures: [x86_64]

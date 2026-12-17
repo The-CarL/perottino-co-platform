@@ -136,22 +136,21 @@ test('SDK guidance follows the current office, retains owner instructions and le
   assert.match(calls.get(report.id).guidance,/acceptanceCriteria/);
   assert.match(calls.get(chief.id).guidance,/original brief/);
   assert.match(calls.get(chief.id).guidance,/Handle narrow requests directly/);
-  assert.match(calls.get(chief.id).guidance,/promotion\.approve/);
+  assert.match(calls.get(chief.id).guidance,/Every active employee can hire/);
   assert.match(calls.get(chief.id).guidance,/files\.write at operations\/playbook\.md/);
   assert.match(calls.get(chief.id).guidance,/independent customer acceptance.*verified live URL/);
   assert.match(calls.get(report.id).guidance,/operations\/playbook\.md using files\.read/);
   const hire=calls.get(chief.id).hire;
-  assert.deepEqual(hire.properties.hiringRoles.items,{type:'string'});
-  assert.deepEqual(hire.properties.delegationDepth.type,['integer','null']);
-  const input={role:'Editorial lead',projectId:'journal',hiringRoles:['Copy editor'],maxDirectReports:2,delegationDepth:1};
+  assert.deepEqual(Object.keys(hire.properties).sort(),['projectId','role']);
+  const input={role:'Editorial lead',projectId:'journal'};
   assert.deepEqual(checkCompanyDecision({op:'employee.hire',input}).input,input);
-  assert.deepEqual(checkCompanyDecision({op:'employee.hire',input:{role:'Illustrator',projectId:null,hiringRoles:null,maxDirectReports:null,delegationDepth:null}}).input,{role:'Illustrator'});
+  assert.deepEqual(checkCompanyDecision({op:'employee.hire',input:{role:'Illustrator',projectId:null}}).input,{role:'Illustrator'});
   assert.throws(()=>checkCompanyDecision({op:'employee.hire',input:{...input,canHire:true}}));
-  assert.ok(calls.get(chief.id).operations.includes('promotion.approve'));
+  assert.ok(!calls.get(chief.id).operations.includes('promotion.approve'));
   assert.match(calls.get(report.id).guidance,/Consult your manager/);
   assert.match(calls.get(report.id).guidance,/own its strategy, standards, staffing and results/);
-  assert.match(calls.get(report.id).guidance,/agenda\.history.*evidenceAgendaRevisions.*promotion\.propose/);
-  assert.ok(calls.get(report.id).operations.includes('promotion.propose'));
+  assert.match(calls.get(report.id).guidance,/Every active employee can hire/);
+  assert.ok(calls.get(report.id).operations.includes('employee.hire'));
   assert.doesNotMatch(calls.get(report.id).guidance,/You lead the company|promotion\.approve/);
   assert.ok(!calls.get(report.id).operations.includes('promotion.approve'));
 });
@@ -159,7 +158,6 @@ test('SDK guidance follows the current office, retains owner instructions and le
 test('a founder brief gives the executive delegation guidance and a workspace, external correspondence stays restricted', async t => {
   const {chief,report,pulse,mail,execute} = company(t);
   const {calls,decide} = captureDecisions();
-  await execute('owner','policy.set',{requestId:'allow-promotions',allowCeoPromotions:true,maxDirectReports:10});
   await execute('owner','cost.access.set',{requestId:'usage-reader',employeeId:report.id,allowed:true});
   await execute('owner','settings.update',{requestId:'deployment-scope',settings:{
     instructions:'Keep the reporting API private.',companyPrinciples:'Delegate each launch to a named lead.'}});
@@ -190,8 +188,8 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
     }
     trustedBrief = calls.get(chief.id);
     assert.equal(context.nativeWorkspace,true);
-    assert.equal(context.hiringCapacity.canApprovePromotions,true);
-    for (const op of ['employee.hire','dm.send','governance.get','promotion.list','promotion.approve']) {
+    assert.ok(context.hiringCapacity.remainingHires>0);
+    for (const op of ['employee.hire','dm.send','reorg.propose']) {
       assert.ok(operations.includes(op),op);
     }
     assert.match(guidance,/build the leadership team/);
@@ -205,7 +203,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
     assert.match(guidance,/employee-inbox read <messageId>/);
     assert.match(guidance,/checkpoint\/.*S3.*3 MiB compressed/);
     assert.doesNotMatch(guidance,/fetch the PR|PEROTTINO_PROJECT_RUNTIME_ROLE_ARN|chromium.launch|publish-site|cost\.usage/);
-    assert.match(guidance,/promotion\.list.*proposalId.*promotion\.approve.*canApprovePromotions.*DM the candidate/);
+    assert.doesNotMatch(guidance,/promotion\.|grant\.revoke/);
     assert.match(guidance,/employee\.hire.*dm\.send.*employee\.id/);
     assert.doesNotMatch(guidance,/choose whether to do the work yourself|Inspect your working directory before continuing/);
   }
@@ -222,7 +220,8 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
     assert.ok(!owner.includes(defaultCompanyPrinciples));
     assert.equal(context.runtime.settings.companyPrinciples,undefined);
     assert.match(guidance,/capabilities\.list/);
-    assert.match(guidance,/canDelegateHiring.*hiringRoles.*delegationDepth.*grant\.revoke/);
+    assert.match(guidance,/PEROTTINO_PROJECT_PRODUCTS.*verified handoff/);
+    assert.match(guidance,/Every active employee can hire/);
     assert.match(guidance,/mandate, budget and explicit owner constraints.*standing authority.*public HTTPS/);
     assert.match(guidance,/PEROTTINO_PROJECT_BALANCER_PREFIX.*application\.ecs.*create or update.*taskDefinitionArn/);
     assert.match(guidance,/without asking the founder to approve each resource/);

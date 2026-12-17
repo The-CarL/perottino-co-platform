@@ -117,3 +117,12 @@ test('neither endpoint deployments nor employee grants can adopt foreign or wild
     assert.throws(() => projectEdgeStatements({ ...config, projectDns: { certificateArn: arn } }), /certificate ARN/);
   }
 });
+
+test('a regional workload accepts same-region API and function origins and preserves the CloudFront certificate region', () => {
+  const region = 'eu-west-1';
+  const local = sites.map(site => ({...site,origin:site.origin.replace('us-east-1',region)}));
+  const {Resources} = projectEdgeTemplate({...config,region,sites:local},provenance);
+  assert.deepEqual(Object.values(Resources).map(r=>r.Properties.DistributionConfig.Origins[0].DomainName),
+    local.map(site=>site.origin));
+  assert.throws(()=>projectCertificateTemplate({...certificateConfig,region},provenance),/us-east-1/);
+});

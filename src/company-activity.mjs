@@ -15,7 +15,7 @@ const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('h
 export async function recordApplicationDenial({records,actor,op,requestId,error}) {
   const denial=error?.awsDenial;
   if (error?.status!==403 || !validDenials([denial])) return;
-  const services=op==='application.role' ? ['iam'] : ['ecs','ec2','elasticloadbalancing'];
+  const services=op==='application.role' ? ['iam'] : op==='application.mapping' ? ['lambda','sqs'] : ['ecs','ec2','elasticloadbalancing'];
   if (!services.includes(denial.action.split(':')[0])) return;
   operationFailure('aws.denied',{agent_id:actor,work_id:activeEmployeeTurn()?.turnId,status:'denied',
     awsAction:denial.action,awsResource:denial.resourceId,reason:denial.reasonCode});

@@ -76,10 +76,8 @@ async function fixture(t) {
   const {execute}=createCompanyService({store,records,control:(actor,op,input,permit)=>({
     employee:store.hireCompanyEmployee(actor,1,input,permit),
   })});
-  await execute('owner','policy.set',{requestId:'policy',allowHiringDelegation:true,maxDirectReports:5,allowCeoPromotions:false});
   const projectId='support';
-  const {employee:{id:manager}}=await execute('ceo','employee.hire',{requestId:'desk',projectId,role:'Lead',
-    hiringRoles:['Engineer'],maxDirectReports:4});
+  const {employee:{id:manager}}=await execute('ceo','employee.hire',{requestId:'desk',projectId,role:'Lead'});
   const hire=async requestId=>(await execute(manager,'employee.hire',{requestId,projectId,role:'Engineer'})).employee.id;
   const employee=await hire('first'), destination=await hire('second');
   const proposal={employeeIds:[employee],newManagerId:destination,reason:'Keep incident response together.'};

@@ -76,7 +76,6 @@ test('founder email triggers native checkout, independent review and merge; comp
     const firstPid=app.pid;
     assert.equal((await app.api('directory')).agents.length,1);
     await app.api('settings.update',{scope:'company',requestId:'test-pulse',settings:{pulseSeconds:5}});
-    await app.api('policy.set',{requestId:'founder-policy',allowCeoPromotions:true,maxDirectReports:3});
     const brief={number:1,text:'Build a command-line reference for the ISO country codes for Canada and the United States.'};
     await app.email(brief); await app.email(brief);
     const first=await app.completion(1);

@@ -11,8 +11,8 @@ export function inferenceActivity(context) {
   if(kind==='mail' && context.externalMail && !context.trustedOwner) return 'classification';
   const last=steps?.at(-1)?.op ?? '';
   if(last.startsWith('project.review') || last.startsWith('project.merge')) return 'review';
-  if(last.startsWith('project.') || last==='application.role' || last==='application.ecs') return 'engineering';
-  if(last.startsWith('employee.') || last.startsWith('promotion.')) return 'strategy';
+  if(last.startsWith('project.') || last.startsWith('application.')) return 'engineering';
+  if(last.startsWith('employee.')) return 'strategy';
   if(kind==='mail' || kind==='message') return 'communication';
   if(inferenceActivities.includes(agenda?.nextActivity)) return agenda.nextActivity;
   if(agenda?.state==='standby' || agenda?.state==='waiting' || agenda?.waitingForDirection) return 'classification';
@@ -39,10 +39,12 @@ export function inferenceSettings(runtime,kind,activity,explain=false) {
   if (settings.bedrockCatalog) {
     // Recheck the resolved combination, including narrower overrides. Do not
     // send a company-wide effort to a provider that cannot interpret it.
-    const reasoningEffort=supportedEfforts(modelId).includes(effort) ? effort : undefined;
-    if(explain)return {modelId,reasoningEffort:reasoningEffort ?? 'default',fallback:effort!=='default' && effort!==reasoningEffort};
+    const capability=settings.modelCapabilities?.[modelId];
+    const reasoningEffort=supportedEfforts(modelId,capability).includes(effort) ? effort : undefined;
+    if(explain)return {modelId,...(capability && {adapter:capability.adapter}),reasoningEffort:reasoningEffort ?? 'default',fallback:effort!=='default' && effort!==reasoningEffort};
     return {modelId,reasoningEffort,...(route && {inferenceActivity:route}),
-      ...(!nativeCodexModel(modelId) && {converseMaxTokens:settings.converseMaxTokens})};
+      ...(capability && {capability}),
+      ...(!nativeCodexModel(modelId,capability) && {converseMaxTokens:settings.converseMaxTokens})};
   }
   // An owner can narrow this list while older role settings or preferences
   // still request xhigh. A switch of profile must also recheck the opt-in.

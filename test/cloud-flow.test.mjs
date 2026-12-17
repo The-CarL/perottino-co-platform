@@ -225,11 +225,13 @@ test('standalone employees process existing mailboxes, recover goals, recruit un
     const engineer = ecs.launches[1], engineerId = binding(engineer).agentId;
     assert.notEqual(engineerId,'ceo');
     assert.equal((await freshStore().employee(engineerId)).managerId,'ceo');
-    assert.equal((await freshStore().employee(engineerId)).canHire,false);
+    assert.equal((await freshStore().employee(engineerId)).canHire,true);
     assert.notEqual(capability(engineer),capability(ceoTask));
     const nextHire = {...hire,...binding(engineer),callerId:engineerId,capability:capability(engineer),requestId:randomUUID()};
-    assert.equal((await factory.manager(nextHire)).ok,false,'An individual contributor cannot recruit');
-    assert.equal(ecs.startRequests.length,2);
+    assert.equal((await factory.manager(nextHire)).ok,true);
+    assert.equal(ecs.startRequests.length,3);
+    const report=binding(ecs.launches[2]).agentId;
+    assert.equal((await freshStore().employee(report)).managerId,engineerId);
 
     await pulse(engineer,()=>({action:'work',value:'The dataset schema has been verified.'}));
     const [goal] = await freshStore().listGoals(engineerId);
@@ -238,8 +240,8 @@ test('standalone employees process existing mailboxes, recover goals, recruit un
     await factory.handler(crash);
     time += 11 * 60_000;
     await factory.handler(tick);
-    assert.equal(ecs.startRequests.length,3);
-    const replacement = ecs.launches[2];
+    assert.equal(ecs.startRequests.length,4);
+    const replacement = ecs.launches[3];
     assert.equal(binding(replacement).agentId,engineerId);
     assert.notEqual(replacement.taskArn,engineer.taskArn);
     await factory.handler(crash);
@@ -255,10 +257,10 @@ test('standalone employees process existing mailboxes, recover goals, recruit un
     await factory.handler(stopped(replacement));
     time += 11 * 60_000;
     await factory.handler(tick);
-    assert.equal(ecs.startRequests.length,3,'A paused employee must stay stopped');
+    assert.equal(ecs.startRequests.length,4,'A paused employee must stay stopped');
     await api(engineerId,'lifecycle/resume',{requestId:randomUUID()});
-    assert.equal(ecs.startRequests.length,4,'Resuming starts one fresh task');
-    const resumed = ecs.launches[3];
+    assert.equal(ecs.startRequests.length,5,'Resuming starts one fresh task');
+    const resumed = ecs.launches[4];
     assert.equal(resumed.lastStatus,'RUNNING');
     assert.equal(binding(resumed).agentId,engineerId);
     await api(engineerId,'lifecycle/fire',{requestId:randomUUID()});
@@ -269,5 +271,6 @@ test('standalone employees process existing mailboxes, recover goals, recruit un
     await factory.handler(crash);
     await factory.handler(tick);
     assert.equal((await freshStore().employee(engineerId)).desiredState,'fired');
-    assert.equal(ecs.startRequests.length,4,'A fired employee must stay stopped');
+    assert.equal((await freshStore().employee(report)).desiredState,'fired');
+    assert.equal(ecs.startRequests.length,5,'A fired employee must stay stopped');
   });

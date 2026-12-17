@@ -16,6 +16,7 @@ const call=(extra={})=>({callId:randomUUID(),model,status:'succeeded',activity:'
   inputTokens:1_000_000,cachedInputTokens:500_000,cacheWriteInputTokens:150_000,
   outputTokens:100_000,reasoningOutputTokens:20_000,...extra});
 function fixture(t) {
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-17T12:00Z'));
   const records = makeSqliteRecords({filename:':memory:'});
   t.after(()=>records.close());
   const people = ['ceo','finance','dev'].map(id=>({id,name:id,handle:id,desiredState:'active',role:id==='finance'?'CFO':'Team member'}));
@@ -90,7 +91,7 @@ test('raw counts, partial coverage and provisional estimates distinguish missing
   await assert.rejects(run('dev','cost.record',{...input,outputTokens:180_000}),{status:409});
   let {report}=await run('owner','cost.usage',{groupBy:'project'});
   assert.equal(report.totals.calls,1);
-  assert.equal(report.totals.estimatedUsd,2.255);
+  assert.equal(report.totals.estimatedUsd,2.3375);
   assert.equal(report.rateCard.provisional,true);
   assert.equal(report.rows[0].key,projectId);
   const unpriced='us.openai.gpt-6-astra';
@@ -102,7 +103,7 @@ test('raw counts, partial coverage and provisional estimates distinguish missing
   const unpricedRow=report.rows.find(row=>row.key===unpriced);
   assert.equal(unpricedRow.estimatedUsd,null);
   assert.equal(unpricedRow.cachedInputTokens,500_000);
-  assert.equal(report.totals.estimatedUsd,4.455);
+  assert.equal(report.totals.estimatedUsd,4.5375);
   assert.equal(report.totals.unallocatedCalls,3);
   assert.equal(report.totals.failedCalls,1);
   assert.equal(report.totals.missingUsageCalls,1);
@@ -172,7 +173,7 @@ test('non-OpenAI receipts retain separate direct and helper usage without applyi
   assert.deepEqual(effort.rows.map(r=>[r.key,r.totalTokens]),[['high',60],['unknown',18]]);
   await record(call({usageKind:'direct'}));
   const mixed=(await read('model')).totals;
-  assert.equal(mixed.estimatedUsd,2.255);
+  assert.equal(mixed.estimatedUsd,2.3375);
   assert.equal(mixed.pricedCalls,1);
   assert.equal(mixed.unpricedCalls,1);
   assert.equal(mixed.unpricedSubagentTurns,1);
@@ -211,7 +212,7 @@ test('two employee decisions and two parallel helper turns record 440 tokens onc
   const expected={calls:2,pricedCalls:2,subagentTurns:2,pricedSubagentTurns:2,missingSubagentTurns:0,
     legacyCalls:0,partialCalls:0,directTokens:90,subagentTokens:350,totalTokens:440,
     inputTokens:370,outputTokens:70,cachedInputTokens:80,cacheWriteInputTokens:30,reasoningOutputTokens:15,
-    directEstimatedUsd:0.0003531,subagentEstimatedUsd:0.0010637,estimatedUsd:0.0014168};
+    directEstimatedUsd:0.00035585,subagentEstimatedUsd:0.00107745,estimatedUsd:0.0014333};
   for (const [field,value] of Object.entries(expected)) assert.equal(report.totals[field],value,field);
 });
 
@@ -253,8 +254,8 @@ test('helper-only model groups distinguish missing counts, zero usage and unpric
   const mixed=(await read()).totals;
   assert.equal(mixed.partialCalls,1);
   assert.equal(mixed.directEstimatedUsd,null);
-  assert.equal(mixed.subagentEstimatedUsd,2.255);
-  assert.equal(mixed.estimatedUsd,2.255);
+  assert.equal(mixed.subagentEstimatedUsd,2.3375);
+  assert.equal(mixed.estimatedUsd,2.3375);
   assert.equal(mixed.totalTokens,3_300_000);
 });
 
@@ -363,4 +364,79 @@ test('the owner can trace an interrupted decision even if the request has alread
   const {events}=await run('owner','activity.timeline',{kind:'model.failed',status:'failed',employeeId:'dev'});
   assert.equal(events.length,1);
   assert.doesNotMatch(JSON.stringify(events),new RegExp(input.callId));
+});
+
+test('owner price changes take effect on the specified UTC date for employee and helper turns',async t=>{
+  const {records,store,run}=fixture(t);
+  const id='us.openai.gpt-6.3-astra';
+  const args={modelId:id,effectiveFrom:'2026-12-18',input:1,cachedInput:0.0125,cacheWrite:2,output:5,
+    source:'Assessment rate sheet',provisional:false,expectedVersion:0,requestId:'price-day'};
+  const owner=(op,input)=>run('owner',op,input);
+  const catalog=await owner('cost.rates');
+  assert.ok(catalog.rates.some(r=>r.modelId===id && r.effectiveFrom==='2026-12-17' && r.cacheWrite===11));
+  assert.ok(catalog.rates.some(r=>r.modelId==='global.openai.gpt-6.2-sol' && r.cacheWrite===2.5));
+  await assert.rejects(run('dev','cost.rates',{}),{status:403});
+  await run('owner','cost.access.set',{employeeId:'dev',allowed:true,requestId:'read'});
+  await assert.rejects(run('dev','cost.rates.set',args),{status:403});
+  const {rate}=await owner('cost.rates.set',args);
+  assert.equal(rate.version,1);
+  assert.deepEqual((await owner('cost.rates.set',args)).rate,rate);
+  await assert.rejects(owner('cost.rates.set',{...args,source:'different'}),{status:409});
+  await assert.rejects(owner('cost.rates.set',{...args,requestId:'changed'}),{status:409});
+  for(const bad of [{expectedVersion:-1},{input:-4},{effectiveFrom:'2026-02-31'},{cacheWrite:'2.2'},{modelId:'invalid model'}])
+    await assert.rejects(owner('cost.rates.set',{...args,...bad,requestId:randomUUID()}),{status:400});
+
+  let at=Date.parse('2026-12-16T12:00Z');
+  const costs=createCompanyCosts({records,employee:store.employee,getRun:()=>({id:'ceo'}),now:()=>at});
+  const record=(who,extra)=>costs.execute(who,'cost.record',call({model:id,usageKind:'direct',...extra}));
+  const read=async(input={})=>(await costs.execute('dev','cost.usage',{groupBy:'employee',...input})).report;
+  await record('ceo',{});
+  at+=86400000;
+  await record('dev',{});
+  at+=86400000;
+  await record('dev',{usageKind:'subagent',parentCallId:randomUUID()});
+  // 350k ordinary, 500k cached, 150k writes and 100k output per call.
+  const report=await read(),dev=report.rows.find(r=>r.key==='dev'),ceo=report.rows.find(r=>r.key==='ceo');
+  assert.equal(ceo.pricingStatus,'unpriced');
+  assert.equal(ceo.estimatedUsd,null);
+  assert.equal(ceo.unpricedTokens,1_100_000);
+  assert.equal(dev.pricingStatus,'complete');
+  assert.equal(dev.directUsage.estimatedUsd,9.35);
+  assert.equal(dev.subagentUsage.estimatedUsd,1.15625);
+  assert.equal(dev.subagentUsage.cacheWriteInputTokens,150_000);
+  assert.equal(dev.directUsage.uncachedInputTokens,350_000);
+  assert.equal(report.totals.estimatedUsd,10.50625);
+  assert.equal(report.totals.pricingStatus,'partial');
+  assert.equal(report.totals.directUsage.pricingStatus,'partial');
+  assert.equal(report.totals.subagentUsage.pricingStatus,'complete');
+  // Correcting the effective date's record reprices this day only.
+  const partial={...args,cacheWrite:null,source:'Unknown write price',expectedVersion:1,requestId:'partial'};
+  await owner('cost.rates.set',partial);
+  const after=await read();
+  assert.equal(after.totals.directUsage.estimatedUsd,9.35);
+  assert.equal(after.totals.subagentUsage.estimatedUsd,0.85625);
+  assert.equal(after.totals.subagentUsage.unpricedTokens,150_000);
+  assert.equal(after.totals.subagentUsage.pricingStatus,'partial');
+  assert.equal(after.rateCard.profiles[id].version,2);
+  const previous=(await read({start:'2026-12-17',end:'2026-12-18'})).totals;
+  assert.equal(previous.estimatedUsd,9.35);
+  assert.equal(previous.pricingStatus,'complete');
+  assert.equal(previous.subagentUsage.pricingStatus,'no_usage');
+});
+
+test('older counters without breakdown fields remain explicit about missing coverage',async t=>{
+  const {records,run}=fixture(t);
+  const value={employee:'dev',model,activity:'workspace',trigger:'message',project:'unallocated',
+    totals:{calls:1,inputTokens:100,outputTokens:10}};
+  await records.transact([{pk:'billing:usage#ceo',sk:'2026-12-17#old',expect:null,value},
+    {pk:'billing:usage#ceo',sk:'2026-12-17#missing',expect:null,value:{...value,totals:{calls:1}}}]);
+  const {report:{totals}}=await run('owner','cost.usage');
+  assert.equal(totals.legacyCalls,2);
+  assert.equal(totals.missingUsageCalls,1);
+  assert.equal(totals.missingCacheCalls,1);
+  assert.equal(totals.uncachedInputTokens,null);
+  assert.equal(totals.cacheWriteInputTokens,null);
+  assert.equal(totals.reasoningOutputTokens,null);
+  assert.equal(totals.estimatedUsd,0.00033);
+  assert.equal(totals.pricingStatus,'partial');
 });

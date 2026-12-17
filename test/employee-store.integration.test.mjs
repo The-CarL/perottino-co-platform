@@ -42,12 +42,12 @@ test('resident identity and goal lifecycle on DynamoDB Local', { skip: !endpoint
       assert.equal(await store.bindEmployeeTask({...ceo,taskArn:'another-task'}),false);
       const results=await Promise.all([store.hireEmployee(makeHire('Bea','hire-1')),store.hireEmployee(makeHire('Bea','hire-1'))]);
       hire=results[0]; worker=actor(hire.id,1,'arn:test:tasks/engineer');
-      assert.equal(results[1].id,hire.id);assert.equal(hire.managerId,'ceo');assert.equal(hire.canHire,false);
+      assert.equal(results[1].id,hire.id);assert.equal(hire.managerId,'ceo');assert.equal(hire.canHire,true);
       assert.deepEqual((await store.listGoals(hire.id)).map(g=>g.text),['Investigate soil records']);
       await assert.rejects(store.hireEmployee(makeHire('Ada','hire-2')),e=>e.code==='EMPLOYEE_LIMIT');
       await assert.rejects(store.hireEmployee({...makeHire('Bea','hire-1'),role:'CEO'}),e=>e.status===409);
       assert.equal(await store.bindEmployeeTask(worker),true);
-      await assert.rejects(store.hireEmployee({...makeHire('Bad','invalid'),callerId:hire.id,binding:worker}),e=>e.status===403);
+      await assert.rejects(store.hireEmployee({...makeHire('Bad','invalid'),callerId:hire.id,binding:worker}),e=>e.code==='EMPLOYEE_LIMIT');
       const slots = await store.employeePage({limit:1});assert.equal(slots.employees.length,1);
       assert.ok((await store.employeePage({limit:1,cursor:slots.cursor})).employees.length);
       const original=await run(ceo);assert.equal(original.job.message.id,ownerMessage.id);

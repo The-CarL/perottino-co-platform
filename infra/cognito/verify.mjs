@@ -36,7 +36,7 @@ function tags(list) {
 }
 
 export async function verifyIdentity(config, provenance, aws = readAws) {
-  const {appLabel,pool,...settings} = config;
+  const {appLabel,pool,callbackPath,logoutPath,...settings} = config;
   const {account,region,domainPrefix,mfa='OPTIONAL'} = settings;
   const client = identityPlan('client',config,provenance);
   const directory = identityPlan('pool',settings,provenance);

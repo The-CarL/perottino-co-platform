@@ -48,17 +48,16 @@ const commandNames = new Set([
   'settings.preferences','settings.prefer','settings.summary','settings.applied','settings.effective','settings.get','settings.history','settings.update','settings.restore',
   'knowledge.list','knowledge.read','knowledge.save','knowledge.forget','browser.list','browser.view','browser.start','browser.stop',
   'browser.takeover','browser.release','browser.resolve','browser.profile.grant','browser.profile.revoke','browser.navigate','browser.input',
-  'browser.document','browser.read','browser.frame','browser.screenshot','browser.download','governance.get','policy.get','policy.set',
-  'promotion.list','promotion.propose','promotion.approve','grant.revoke',
+  'browser.document','browser.read','browser.frame','browser.screenshot','browser.download',
   'reorg.list','reorg.get','reorg.propose','reorg.decide','reorg.apply',
-  'application.role','application.ecs','project.create','project.list','project.get','project.history',
+  'application.role','application.ecs','application.mapping','project.create','project.list','project.get','project.history',
   'project.attach','project.handoff','project.merge.confirm','project.commit','project.snapshot','project.review','project.merge','project.review.status',
   'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup',
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',
   'deliveries.claim','deliveries.ack','deliveries.stage','deliveries.release','activity.list','admin.activity',
   'worker.pulse','worker.peek','worker.renew','worker.checkpoint.save','worker.checkpoint.load','admin.unread',
   'agenda.get','agenda.save','agenda.history','agenda.entry','agenda.summaries',
-  'worker.poll', 'telemetry.links', 'cost.report', 'cost.usage', 'cost.record', 'cost.access', 'cost.access.set', 'memory.list', 'memory.remember', 'memory.update', 'memory.forget', 'worker.heartbeat',
+  'worker.poll', 'telemetry.links', 'cost.report', 'cost.usage', 'cost.record', 'cost.rates', 'cost.rates.set', 'cost.access', 'cost.access.set', 'memory.list', 'memory.remember', 'memory.update', 'memory.forget', 'worker.heartbeat',
 ]);
 const idKeys = new Set(['work_id', 'agent_id', 'agentId', 'goalId', 'taskId', 'conversationId', 'messageId', 'commandId', 'workId']);
 const usageId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;

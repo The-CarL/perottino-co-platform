@@ -26,7 +26,7 @@ export function target(args, env) {
   check(/^\d{12}$/.test(account ?? '') && /^[a-z]{2}-[a-z]+-\d+$/.test(region ?? '') && region === env.AWS_REGION
     && /^[\w+=,.@-]{1,64}$/.test(role ?? '') && new RegExp('^arn:aws:iam::' + account + ':role/[\\w+=,.@/-]+$').test(runtime),
     'Invalid role, account or region');
-  check(/^[a-f0-9]{8}$/.test(run ?? '') && /^[a-z][a-z0-9-]+-(?:work|app)-$/.test(prefix ?? '') && prefix.length + run.length <= 64,
+  check(/^[a-f0-9]{8}$/.test(run ?? '') && /^[a-z][a-z0-9-]+-(?:work|app)-$/.test(prefix ?? '') && prefix.length <= 60,
     'Invalid project resource name');
   check(/^[a-f0-9]{40}$/.test(commit ?? '') && commit === env.PEROTTINO_RELEASE && /^[\w.-]+\/[\w.-]+$/.test(repo ?? '')
     && /^[\w./-]{1,256}$/.test(branch ?? '') && /^[\p{L}\p{N} ._-]{1,256}$/u.test(author ?? ''), 'Invalid release attribution');
@@ -35,7 +35,9 @@ export function target(args, env) {
     && tags['perottino:purpose'] === 'project-workload', 'Project scope mismatch');
   const id = 'proof-' + run + '-' + randomUUID();
   const created = new Date();
-  const name = prefix + run;
+  // Guarded staging leaves four characters for Lambda. Keep the complete run
+  // in tags and the proof ID. Existing stack and resource checks still apply.
+  const name = prefix + run.slice(0, 64 - prefix.length);
   Object.assign(tags, {
     Name: 'Application delivery check ' + run, 'perottino:proof': id,
     'factory:source-repo': repo, 'factory:repo-name': repo.split('/')[1], 'factory:created-by': role,

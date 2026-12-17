@@ -4,6 +4,7 @@ const configFields = {
   instructions: 'Operating instructions',
   companyPrinciples: 'Company operating principles',
   modelId: 'Bedrock model',
+  modelCapabilities: 'Model capabilities',
   reasoningEffort: 'Reasoning effort',
   converseMaxTokens: 'Converse output tokens',
   xhighModelIds: 'Profiles approved for extra high effort',
@@ -76,7 +77,9 @@ function catalogNote(catalog) {
 }
 
 function modelDetails(model) {
-  return [model.provider, bedrockKinds[model.kind], model.name!==model.id && model.name].filter(Boolean).join(' · ');
+  return [model.provider, bedrockKinds[model.kind], model.name!==model.id && model.name, model.foundationId,
+    model.adapter, model.capabilitySource==='owner' && 'Owner configured',
+    model.capabilitySource==='unverified' && 'Unverified'].filter(Boolean).join(' · ');
 }
 
 // Only the open picker needs a list. Model IDs remain editable even when discovery fails.
@@ -183,7 +186,7 @@ function bindModelEfforts(config,sections) {
     function refresh() {
       const current = source.value.trim() || base.value.trim() || config.inheritedModelId;
       const model = config.catalog.models.find(entry=>entry.id===current);
-      const efforts = model ? model.efforts : config.reasoningEfforts;
+      const efforts = model?.efforts ?? [];
       const selected=control.value;
       const invalid = selected && selected!=='default' && !efforts.includes(selected);
       const options=[['',efforts.length ? fallback : 'Inherit · provider default'],['default','Provider default'],
@@ -193,7 +196,7 @@ function bindModelEfforts(config,sections) {
       control.value=selected;
       const error=invalid ? 'Choose a supported effort or the provider default.' : '';
       control.setCustomValidity(error);
-      note.textContent=error || (!model ? 'Effort support is unverified. Choose provider default if the model rejects an effort.'
+      note.textContent=error || (!model || model.capabilitySource==='unverified' ? 'Reasoning support is unverified. Set verified levels in Company defaults under Model capabilities.'
         : !efforts.length ? 'This model uses the provider default.' : '');
       note.classList.toggle('model-warning',Boolean(error));
     }
@@ -207,6 +210,8 @@ function bindModelEfforts(config,sections) {
 function settingValue(key, value) {
   if (value == null) return key==='instructions' ? 'No additional instructions' : 'No override';
   if (Array.isArray(value)) return value.join(', ') || 'None';
+  if (key==='modelCapabilities') return facts(Object.entries(value).map(([id,entry])=>
+    [id,entry.adapter+' · '+(entry.efforts.join(', ') || 'Provider default')]));
   if (typeof value === 'boolean') return value ? 'Enabled' : 'Disabled';
   if (key==='companyPrinciples' && value.length>350)
     return el('details', {}, el('summary', {}, 'Read principles'), el('p', {class:'preserve-lines'},value));
@@ -222,10 +227,9 @@ async function settingsPage(token) {
     { class: 'resource-tabs' },
     ...[
       ['configuration', 'Agent configuration'],
-      ['policy', 'Hiring policy'],
+      ['capacity', 'Hiring capacity'],
       ['payments', 'Payment methods'],
       ['costs', 'AWS costs'],
-      ['promotions', 'Promotions'],
     ].map(([id, name]) =>
       btn(
         name,
@@ -240,8 +244,7 @@ async function settingsPage(token) {
   content.replaceChildren(tabs, body);
   if (tab === 'payments') return paymentsPage(body, token);
   if (tab === 'costs') return companyCostsPage(body, token);
-  if (tab === 'policy') return policyPage(body, token);
-  if (tab === 'promotions') return promotionsPage(body, token);
+  if (tab === 'capacity' || tab === 'policy') return body.append(capacityPanel());
   const scopes = [
     ['company', 'Company defaults'],
     ['role', 'Role override'],
@@ -304,6 +307,7 @@ async function settingsPage(token) {
           (affected.length === 1 ? 'employee' : 'employees') + ' in this scope.'),
         el('div', { class: 'actions' },
           btn('Edit configuration', () => editScope(args, config, affected, groups), { class: 'primary' }),
+          scope==='company' && config.bedrockAdapters ? btn('Model capabilities',()=>editModelCapabilities(config)) : null,
           scope === 'company' ? btn('Edit employee preference limits', () => editPreferenceLimits(config)) : null,
           btn('Revision history', () => settingsHistory(args, config.version)),adoption,
           scope === 'employee' ? btn('Effective settings', () => effectiveSettingsDialog(target)) : null),
@@ -312,6 +316,55 @@ async function settingsPage(token) {
       scope === 'company' ? panel('Employee preference limits', el('div', {class:'resource-body config-values'},
         preferenceList(config.settings.preferenceLimits, 'Employees use the configured values.'))) : null),
   );
+}
+
+function editModelCapabilities(config) {
+  const overrides=config.settings.modelCapabilities ?? {};
+  const adapters=config.bedrockAdapters;
+  // A foundation may be configurable even when Bedrock requires invoking
+  // it through an inference profile. Keep those choices in the mapping editor.
+  const linked=new Set(config.catalog.models.map(row=>row.foundationId).filter(Boolean));
+  const models=config.catalog.models.map(row=>linked.has(row.id)||Object.hasOwn(overrides,row.id) ? {...row,selectable:true} : row);
+  const picker=modelPicker('Capability model or profile','capabilityId',config.effectiveModelId,
+    'Bedrock ID', {models});
+  const id=picker.querySelector('input');
+  id.required=true;
+  const adapter=optionSelect('adapter',[['','Restore automatic selection'],
+    ...Object.entries(adapters).map(([key,option])=>[key,option.label])],undefined,false);
+  const levels=el('div',{class:'stack'});
+  function refresh() {
+    const override=overrides[id.value.trim()];
+    const active=adapters[adapter.value];
+    if(!active?.efforts.length) {
+      levels.replaceChildren(sectionNote(active ? 'Uses the provider default effort.' : 'Uses the built-in mapping or unverified Converse defaults.'));
+      return;
+    }
+    const options=checks('Verified reasoning levels','efforts',active.efforts.map(value=>[value,effortTitle(value)]));
+    if(override?.adapter===adapter.value)
+      for(const box of options.querySelectorAll('input')) box.checked=override.efforts.includes(box.value);
+    levels.replaceChildren(options);
+  }
+  function selectModel() {
+    adapter.value=overrides[id.value.trim()]?.adapter ?? '';
+    refresh();
+  }
+  id.addEventListener('input',selectModel);
+  adapter.onchange=refresh;
+  selectModel();
+  form('Model capabilities',[
+    sectionNote('Use only a protocol and reasoning levels verified for this model. This setting does not grant AWS access or test tool support.'),
+    sectionNote('A foundation setting applies to linked profiles. An exact profile setting takes precedence. Employees adopt changes at their next configuration check.'),
+    picker,field('Bedrock adapter',adapter),levels,
+    Object.keys(overrides).length ? el('details',{},el('summary',{},'Current overrides'),settingValue('modelCapabilities',overrides)) : null,
+  ],'Publish capabilities',saveAndClose(async data=>{
+    const model=data.get('capabilityId').trim();
+    const next={...overrides};
+    if(data.get('adapter')) next[model]={adapter:data.get('adapter'),efforts:data.getAll('efforts')};
+    else delete next[model];
+    if(JSON.stringify(next)===JSON.stringify(overrides)) throw Error('Change the adapter or reasoning levels before publishing.');
+    await change('settings.update',{scope:'company',expectedVersion:config.version,
+      settings:{modelCapabilities:Object.keys(next).length ? next : null}});
+  }));
 }
 
 function editScope(args, config, affected, groups) {
@@ -544,256 +597,6 @@ async function effectiveSettingsDialog(employeeId) {
     })) : sectionNote('No additional operating instructions.'),
     el('h3',{},'Employee preferences'),preferenceList(own.preferences,'No employee preferences saved.'));
 }
-async function policyPage(body, token) {
-  const { policy } = await api('policy.get');
-  if (token !== revision) return;
-  body.append(
-    capacityPanel(),
-    panel(
-      'Company policy',
-      el(
-        'div',
-        { class: 'resource-body' },
-        facts([
-          ['CEO promotion approval', policy.allowCeoPromotions ? 'Allowed' : 'Owner approval required'],
-          ['Delegate hiring when staffing a team', policy.allowHiringDelegation ? 'Allowed within grant' : 'Promotion required'],
-          ['Direct report limit', policy.maxDirectReports],
-        ]),
-        btn('Edit policy', () => editPolicy(policy), { class: 'primary' }),
-      ),
-    ),
-  );
-  body.append(
-    panel(
-      'Employee hiring grants',
-      resourceList(roster, (a) => rowChoice(a.name, a.role, () => employeeAuthority(a.id)), 'No employees.'),
-    ),
-  );
-}
-function editPolicy(p) {
-  const ceo = el('input', { type: 'checkbox', name: 'allowCeoPromotions' });
-  ceo.checked = p.allowCeoPromotions;
-  const delegation = el('input', { type: 'checkbox', name: 'allowHiringDelegation' });
-  delegation.checked = p.allowHiringDelegation === true;
-  form(
-    'Company policy',
-    [
-      field(
-        'Maximum direct reports',
-        textControl('maxDirectReports', p.maxDirectReports, { type: 'number', min: 1, step: '1' }),
-      ),
-      el('label', {}, ceo, ' Allow the CEO to approve promotions within policy'),
-      el('label', {}, delegation, ' Allow managers to grant limited hiring authority to new reports'),
-      sectionNote('Grants specify the project, roles, direct report limit and how many levels can delegate further.'),
-    ],
-    'Save policy',
-    saveAndClose((data) =>
-      change('policy.set', {
-        maxDirectReports: Number(data.get('maxDirectReports')),
-        allowCeoPromotions: data.has('allowCeoPromotions'),
-        allowHiringDelegation: data.has('allowHiringDelegation'),
-      }),
-    ),
-  );
-}
-async function employeeAuthority(employeeId) {
-  const { grant, policy } = await api('governance.get', { employeeId });
-  const controls = el('div', { class: 'actions' });
-  if (grant?.active)
-    controls.append(
-      btn(
-        'Revoke hiring authority',
-        () =>
-          form(
-            'Revoke hiring authority',
-            [
-              sectionNote(
-                'Revoke ' + nameOf(employeeId) + '’s hiring grant. Current work and reports are preserved.',
-              ),
-            ],
-            'Revoke grant',
-            async () => {
-              await change('grant.revoke', { employeeId });
-              await employeeAuthority(employeeId);
-            },
-          ),
-        { class: 'danger' },
-      ),
-    );
-  if (isChiefExecutive(person(employeeId)) && grant && !grant.active)
-    controls.append(
-      btn('Restore CEO grant', () =>
-        form(
-          'Restore CEO grant',
-          [sectionNote('Restore the CEO’s hiring authority within the current company policy.')],
-          'Restore grant',
-          async () => {
-            await change('grant.restore', { employeeId });
-            await employeeAuthority(employeeId);
-          },
-        ),
-      ),
-    );
-  showDialog(
-    'Hiring authority',
-    sectionNote(nameOf(employeeId)),
-    el('h3', {}, 'Hiring grant'),
-    grant
-      ? facts([
-          ['Status', grant.active ? 'Active' : 'Revoked'],
-          ['Project', grant.projectId === '*' ? 'All projects' : grant.projectId],
-          ['Permitted roles', grant.roles.includes('*') ? 'All roles' : grant.roles.join(', ')],
-          ['Direct report limit', grant.maxDirectReports],
-          ['Delegation depth', grant.delegationDepth ?? (isChiefExecutive(person(employeeId))?'Company policy':'No onward grant')],
-          ...grantCapacity(employeeId,grant,policy),
-        ])
-      : sectionNote('Individual contributor. No hiring grant.'),
-    controls,
-  );
-}
-async function promotionsPage(body, token) {
-  const rows = await collect('promotion.list', 'proposals');
-  if (token !== revision) return;
-  actions.append(btn('Propose promotion', promotionCandidate, { class: 'primary' }));
-  body.append(
-    panel(
-      'Promotion proposals',
-      resourceList(
-        rows,
-        (p) => rowChoice(nameOf(p.employeeId), p.firstHireCase, () => proposalDialog(p), status(p.status)),
-        'No promotion proposals.',
-      ),
-    ),
-  );
-}
-function promotionCandidate() {
-  const people = activeEmployees().filter((a) => !isChiefExecutive(a));
-  if (!people.length) {
-    showDialog('Propose promotion', empty('A non-CEO employee is needed to propose a promotion.'));
-    return;
-  }
-  form(
-    'Select a candidate',
-    [
-      field(
-        'Employee',
-        optionSelect(
-          'id',
-          people.map((a) => [a.id, a.name + ' · ' + a.role]),
-        ),
-      ),
-    ],
-    'Continue',
-    (data) => promotionForm(data.get('id')),
-  );
-}
-async function promotionForm(employeeId) {
-  const [journal, recordedTasks] = await Promise.all([
-    api('agenda.history', { employeeId, limit: 24 }),
-    collect('task.list', 'tasks', { assigneeId: employeeId, status: 'done' }),
-  ]);
-  const eligible = (item) => item.evidence?.length && !item.deferral && !item.requestedDirection;
-  if (!journal.next && !journal.entries.some(eligible) && !recordedTasks.length) {
-    showDialog(
-      'Propose promotion',
-      sectionNote(nameOf(employeeId)),
-      empty('This employee has no work evidence yet.'),
-    );
-    return;
-  }
-  const decisions = checks('Decision journal evidence', 'revisions', []);
-  let after;
-  const earlier = btn('Earlier journal entries', async () => {
-    earlier.disabled = true;
-    try {
-      append(await api('agenda.history', { employeeId, limit: 24, after }));
-    } finally {
-      earlier.disabled = false;
-    }
-  });
-  function append(page) {
-    for (const entry of page.entries.filter(eligible))
-      decisions.append(el('label', {}, el('input', { type: 'checkbox', name: 'revisions', value: entry.revision }), entry.decision));
-    after = page.next;
-    earlier.hidden = !after;
-    decisions.hidden = !decisions.querySelector('input');
-  }
-  append(journal);
-  form(
-    'Propose promotion',
-    [
-      sectionNote(nameOf(employeeId)),
-      sectionNote('Choose a completed journal entry with a shared file the employee wrote or a recorded commit in this project.'),
-      decisions, earlier,
-      recordedTasks.length ? checks('Previously reviewed tasks', 'taskIds',
-        recordedTasks.map((task) => [task.id, task.title])) : null,
-      field('First hire case', textControl('firstHireCase', '', { multiline: true })),
-      field('Project ID', textControl('projectId', '')),
-      field('Permitted roles, separated by commas', textControl('roles', '')),
-      field('Direct report limit', textControl('reports', 1, { type: 'number', min: 1, step: '1' })),
-    ],
-    'Submit proposal',
-    saveAndClose((data) =>
-      change('promotion.propose', {
-        employeeId,
-        evidenceAgendaRevisions: data.getAll('revisions').map(Number),
-        evidenceTaskIds: data.getAll('taskIds'),
-        firstHireCase: data.get('firstHireCase'),
-        projectId: data.get('projectId'),
-        roles: data
-          .get('roles')
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        maxDirectReports: Number(data.get('reports')),
-      }),
-    ),
-  );
-}
-function proposalDialog(p) {
-  showDialog(
-    'Promotion proposal',
-    facts([
-      ['Candidate', nameOf(p.employeeId)],
-      ['Proposed by', nameOf(p.proposedBy)],
-      ['Status', label(p.status)],
-      ['First hire case', p.firstHireCase],
-      ['Project', p.projectId],
-      ['Roles', p.roles.join(', ')],
-      ['Direct report limit', p.maxDirectReports],
-      ['Approved by', p.approvedBy && nameOf(p.approvedBy)],
-    ]),
-    el('h3', {}, 'Completed work'),
-    ...(p.artifacts || []).map((item) => sectionNote(item.ref + (item.fileVersion ? ' · version ' + item.fileVersion : ''))),
-    el(
-      'div',
-      { class: 'actions' },
-      ...(p.evidenceAgendaRevisions || []).map((revision) => btn('Journal entry ' + revision,
-        () => showAgendaEntry(p.employeeId, revision))),
-      ...(p.evidenceTaskIds || []).map((id, i) => btn('Inspect evidence ' + (i + 1), () => showWork('tasks', id))),
-    ),
-    p.status === 'pending'
-      ? btn(
-          'Approve promotion',
-          () =>
-            form(
-              'Approve promotion',
-              [
-                sectionNote(
-                  'Grant ' +
-                    nameOf(p.employeeId) +
-                    ' the project-scoped hiring authority shown in this proposal.',
-                ),
-              ],
-              'Confirm approval',
-              saveAndClose(() => change('promotion.approve', { proposalId: p.id })),
-            ),
-          { class: 'primary' },
-        )
-      : null,
-  );
-}
-
 async function paymentsPage(body, token) {
   const requests = await collect('payment.list', 'requests');
   if (revision !== token) return;

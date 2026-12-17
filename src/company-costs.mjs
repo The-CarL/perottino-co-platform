@@ -3,6 +3,8 @@ import { eventRows } from './company-events.mjs';
 import { fileRequest } from './company-files.mjs';
 import { modelUsageReport, recordModelUsage } from './company-usage.mjs';
 
+import {readModelRates,setModelRate} from './model-rates.mjs';
+
 export const assessmentTag = 'perottino:assessment';
 const dayMs = 86_400_000;
 const grantKey = 'billing:readers';
@@ -143,9 +145,14 @@ export function createCompanyCosts({records,employee,report,getRun,now=Date.now,
   const canRead=async actor=>actor==='owner'||(await records.get(grantKey,actor))?.allowed===true;
   async function execute(actor,op,input={}) {
     if(op==='cost.record') return recordModelUsage({records,actor,input,run:await getRun(),at:now()});
-    const keys={'cost.usage':['start','end','groupBy','after'],'cost.report':['start','end'],'cost.access':['employeeId'],'cost.access.set':['employeeId','allowed','requestId']}[op];
+    const keys={'cost.rates':[],'cost.rates.set':['modelId','effectiveFrom','input','cachedInput','cacheWrite','output','source','provisional','expectedVersion','requestId'],
+      'cost.usage':['start','end','groupBy','after'],'cost.report':['start','end'],'cost.access':['employeeId'],'cost.access.set':['employeeId','allowed','requestId']}[op];
     if(!keys) fail(404,'Unknown cost operation.');
     if(Object.keys(input).some(key=>!keys.includes(key))) fail(400,'Unsupported cost report input.');
+    if(op==='cost.rates' || op==='cost.rates.set') {
+      if(actor!=='owner') fail(403,'Owner access required.');
+      return op==='cost.rates' ? readModelRates(records,rateCard) : setModelRate(records,input);
+    }
     if(op==='cost.report' || op==='cost.usage') {
       if(!await canRead(actor)) fail(403,'The owner must grant this employee AWS cost report access.');
       if(op==='cost.usage') {

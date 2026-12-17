@@ -25,6 +25,7 @@ test('capability discovery respects the active turn and returns no credential or
   assert.ok(result.actions.includes('application.role'));
   assert.equal(result.actions.includes('cost.usage'),false);
   assert.equal(capabilitiesFor({...ctx,canReadAwsCosts:true}).includes('cost.usage'),true);
-  assert.equal(capabilitiesFor({...ctx,agent:{...ctx.agent,canHire:true}}).includes('grant.revoke'),true);
+  for (const canHire of [true,false])
+    assert.ok(!capabilitiesFor({...ctx,agent:{...ctx.agent,canHire}}).some(op=>/^(grant|promotion)\./.test(op)));
   await assert.rejects(useCapability('capabilities.list',{},{ctx:{...ctx,kind:'mail',externalMail:true}}),/Unavailable/);
 });

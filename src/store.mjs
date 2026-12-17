@@ -118,6 +118,8 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
       const {name,handle} = generatedIdentity('chief',randomUUID());
       db.prepare("INSERT INTO agent(id,name,handle,role) VALUES ('ceo',?,?,'CEO')").run(name,handle);
     }
+    // Keep the old column populated for rollback. Current readers derive
+    // hiring eligibility from employment status alone.
     db.exec("INSERT OR IGNORE INTO employment(agent_id,can_hire) SELECT id, id='ceo' FROM agent");
     const columns = db.prepare('PRAGMA table_info(turn)').all().map(column => column.name);
     if (!columns.includes('attempts'))
@@ -128,10 +130,10 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
 
   const getAgent = id => db.prepare('SELECT id, name, handle, role FROM agent WHERE id=?').get(id);
   const roster = `SELECT a.*,e.manager_id AS managerId,e.desired_state AS desiredState,
-    e.generation,e.can_hire AS canHire FROM agent a JOIN employment e ON e.agent_id=a.id`;
+    e.generation FROM agent a JOIN employment e ON e.agent_id=a.id`;
   const ceoId=()=>'ceo';
   function employeeView(row) {
-    return row ? { ...row, isCeo:row.id===ceoId(), canHire: Boolean(row.canHire), runtimeStatus: row.desiredState === 'active' ? 'Local worker' : 'Stopped' } : null;
+    return row ? { ...row, isCeo:row.id===ceoId(), canHire: row.desiredState === 'active', runtimeStatus: row.desiredState === 'active' ? 'Local worker' : 'Stopped' } : null;
   }
   function employee(id) { return employeeView(db.prepare(roster + ' WHERE a.id=?').get(id)); }
   const rosterVersion = () => db.prepare('SELECT revision FROM roster_revision').get().revision;
@@ -239,7 +241,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
         const current = employee(agentId);
         if (callerId) {
           const caller = employee(callerId);
-          if (caller?.desiredState !== 'active' || caller.generation !== generation || (!governancePermit && !caller.canHire) ||
+          if (caller?.desiredState !== 'active' || caller.generation !== generation ||
               operation !== 'fire' || current?.managerId !== callerId) return { ok: false, status: 403 };
         }
         if (!current) return { ok: false, status: 404 };
@@ -273,7 +275,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
       return transaction(() => {
         const managerId = callerId === 'owner' ? ceoId() : callerId;
         const manager = employee(managerId);
-        if (manager?.desiredState !== 'active' || (callerId !== 'owner' && (manager.generation !== generation || (!governancePermit && !manager.canHire)))) {
+        if (manager?.desiredState !== 'active' || (callerId !== 'owner' && manager.generation !== generation)) {
           throw Object.assign(new Error('This employee cannot hire.'), { status: 403 });
         }
         const { requestId, role, goalId, title, acceptance } = input;
@@ -296,7 +298,7 @@ export function createStore(dataDir, {employeeLimit = Number(process.env.PEROTTI
         const manager = employee(job.agent.id);
         const lease = db.prepare("SELECT id FROM turn WHERE id=? AND agent_id=? AND state='working' AND token=? AND lease_until>?")
           .get(job.message.id, job.agent.id, job.token, Date.now());
-        if (!lease || manager?.desiredState !== 'active' || !manager.canHire) throw new Error('This employee cannot hire.');
+        if (!lease || manager?.desiredState !== 'active') throw new Error('This employee cannot hire.');
         const existing = db.prepare('SELECT agent_id FROM hire_receipt WHERE turn_id=?').get(job.message.id);
         if (existing) return employee(existing.agent_id);
         const { id } = createEmployee(manager, role);

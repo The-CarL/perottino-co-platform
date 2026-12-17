@@ -1,3 +1,4 @@
+import { infrastructureNames } from '../infra/naming.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -267,7 +268,23 @@ test('optional receiving and sending roles isolate SES, event origins and founda
   const rawBucket=r.RawMail.Properties;
   const [namespace,scoped,portable]=rawBucket.BucketName['Fn::If'];
   assert.equal(namespace,'FactoryNamespace');
-  assert.equal(scoped['Fn::Sub'][0],'factory-${ProjectScope}-r-mail${StackSuffix}');
+  assert.equal(scoped['Fn::Sub'][0],'factory-${ProjectScope}-r-${Purpose}${StackSuffix}');
+  assert.deepEqual(scoped['Fn::Sub'][1].Purpose,{'Fn::If':['UseCompactNames','','mail']});
+  assert.deepEqual(Conditions.UseCompactNames,{'Fn::Equals':[{Ref:'FactoryScopedNames'},'compact']});
+  assert.deepEqual(Conditions.FactoryNamespace,{'Fn::Not':[{'Fn::Equals':[{Ref:'FactoryScopedNames'},'false']}]});
+  for (const environment of ['dev','prod','staging']) {
+    const scope='11111111-1111-4111-8111-111111111111-'+environment;
+    const names=infrastructureNames(scope,{factoryScopedNames:true});
+    const compact=names.templateMode==='compact';
+    const bucket=scoped['Fn::Sub'][0].replace('${ProjectScope}',scope)
+      .replace('${Purpose}',compact?'':'mail').replace('${StackSuffix}','ab12cd34');
+    assert.ok(bucket.length<=63);
+    for (const [fn,logs,purpose] of [[r.MailFunction,r.Logs,'mail-inbound'],[r.Sender,r.SenderLogs,'mail-outbound']]) {
+      const resolve=value=>value['Fn::If'][1]['Fn::If'][compact?1:2]['Fn::Sub'].replace('${ProjectScope}',scope);
+      assert.equal(resolve(fn.Properties.FunctionName),names.lambda(purpose));
+      assert.equal(resolve(logs.Properties.LogGroupName['Fn::If'][2]),'/aws/lambda/'+names.lambda(purpose));
+    }
+  }
   assert.equal(portable['Fn::Sub'][0],'${ResourceNamePrefix}-mail-receipts-${StackSuffix}');
   assert.equal(rawBucket.VersioningConfiguration.Status,'Enabled');
   assert.ok(Object.values(rawBucket.PublicAccessBlockConfiguration).every(value=>value===true));

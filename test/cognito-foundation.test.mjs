@@ -194,3 +194,26 @@ test('verification fails closed on drift before handing off anything to an app',
     await assert.rejects(verifyIdentity(input,provenance,aws),e => !e.message.includes('must-never-be-published'));
   }
 });
+
+test('product-defined paths survive live output validation and still match the exact registered routes', async () => {
+  const {input,out,db,aws} = deployment();
+  const custom = {...input,callbackPath:'/oidc/return/',logoutPath:'/desk'};
+  const origin = 'https://game.apps.company.example';
+  const expected = {...out,CallbackUrl:origin + custom.callbackPath,LogoutUrl:origin + custom.logoutPath};
+  const client = plan('client',custom);
+  const properties = client.template.Resources.WebClient.Properties;
+  assert.deepEqual(properties.CallbackURLs,[expected.CallbackUrl]);
+  assert.deepEqual(properties.LogoutURLs,[expected.LogoutUrl]);
+  await assert.rejects(verifyIdentity(custom,provenance,aws),/outputs/);
+  db.stacks[client.stackName].Outputs = Object.entries(expected).map(([OutputKey,OutputValue])=>({OutputKey,OutputValue}));
+  await assert.rejects(verifyIdentity(custom,provenance,aws),/App client/);
+  Object.assign(db['describe-user-pool-client'].UserPoolClient, {
+    DefaultRedirectURI:expected.CallbackUrl,CallbackURLs:[expected.CallbackUrl],LogoutURLs:[expected.LogoutUrl],
+  });
+  assert.deepEqual(await verifyIdentity(custom,provenance,aws),expected);
+  for (const path of [null,'','.','../other','/../other','/path/./','//other','/return#frag','/?next','/*',
+    '/return%2F','/path//','/a\\b','/a\n','https://other.example/path']) {
+    for (const key of ['callbackPath','logoutPath']) assert.throws(()=>plan('client',{...custom,[key]:path}));
+  }
+  assert.throws(()=>plan('client',{...custom,logoutPath:custom.callbackPath}));
+});

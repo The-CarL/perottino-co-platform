@@ -49,7 +49,7 @@ export function hostedAdapters(env=process.env) {
   }
   // Only the employee API receives the application policy and validates service attachments.
   if (env.PEROTTINO_PROJECT_ROLE_POLICY_ARN) {
-    let roles,ecs;
+    let roles,ecs,mapping;
     config.projectRoles=async input=>{
       const {createProjectRoles}=await import('./project-roles.mjs');
       roles ??= createProjectRoles(env);
@@ -59,6 +59,11 @@ export function hostedAdapters(env=process.env) {
       const {createProjectEcs}=await import('./project-ecs.mjs');
       ecs ??= createProjectEcs(env);
       return ecs(input);
+    };
+    config.projectMapping=async input=>{
+      const {createProjectMapping}=await import('./project-mapping.mjs');
+      mapping ??= createProjectMapping(env);
+      return mapping(input);
     };
   }
   return {...config,nativeAuthoring:true,costReport:costExplorerReport({scope:env.PEROTTINO_SCOPE,account:env.PEROTTINO_COST_ACCOUNT}),paymentSlots:env.PEROTTINO_SCOPE && env.AWS_REGION ? hostedPaymentSlots({scope:env.PEROTTINO_SCOPE,region:env.AWS_REGION,label:env.PEROTTINO_PAYMENT_SLOT_LABEL}) : null,

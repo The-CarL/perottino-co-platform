@@ -49,6 +49,12 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
   const stack=Stacks?.[0],tags=Object.fromEntries((stack?.Tags??[]).map(t=>[t.Key,t.Value]));
   requireValue(stack?.StackName===bootstrapStack && stack.StackId?.startsWith('arn:aws:cloudformation:'+region+':'+account+':stack/'+bootstrapStack+'/') &&
     tags['factory:s']===scope && ['CREATE_COMPLETE','UPDATE_COMPLETE','UPDATE_ROLLBACK_COMPLETE'].includes(stack.StackStatus),'Bootstrap stack is not ready for this scope.');
+  // A project tag alone cannot tell us which exact Lambda ARNs the ECR
+  // repository accepts. Check the bootstrap inputs before staging policies.
+  const inputs=Object.fromEntries((stack.Parameters??[]).map(p=>[p.ParameterKey,p.ParameterValue]));
+  requireValue(inputs.FactoryScopedNames===names.templateMode && inputs.ProjectScope===scope &&
+    inputs.ResourceNamePrefix===names.readable,
+    'Bootstrap naming does not match the hosted release. Check ProjectScope, ResourceNamePrefix and FactoryScopedNames.');
   const outputs=Object.fromEntries((stack.Outputs??[]).map(o=>[o.OutputKey,o.OutputValue]));
   const bucket=outputs.ReleaseTemplateBucketName, registry=outputs.ImageRepositoryUri;
   requireValue(typeof bucket==='string' && /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket),'Update runtime-bootstrap.yaml to provision the private release bucket.');
@@ -67,6 +73,8 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
   const role=resources.WorkerRole;
   const {ManagedPolicyArns: policyArns = []}=role?.Properties ?? {};
   requireValue(Array.isArray(policyArns),'Invalid employee managed policy references.');
+  const apiPolicyArns=resources.ManagerRole?.Properties.ManagedPolicyArns;
+  requireValue(policyArns.length || apiPolicyArns===undefined,'Missing employee policies for the employee API.');
   if (policyArns.length) {
     const {stageProjectPolicies}=await import('./stage-project-policies.mjs');
     const vars=Object.fromEntries(worker.Environment.map(({Name,Value})=>[Name,Value]));
@@ -96,7 +104,7 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
     }
     const applicationRolePolicyArn=resources.ManagerFn?.Properties.Environment.Variables.PEROTTINO_PROJECT_ROLE_POLICY_ARN;
     await stageProjectPolicies({account,region,scope,source,resourceNamePrefix,factoryScopedNames,projectDns,
-      applicationRolePolicyArn},role,identity,request);
+      applicationRolePolicyArn,apiPolicyArns},role,identity,request);
   }
   const checksum=createHash('sha256').update(bytes).digest(), sha256=checksum.toString('hex');
   const key='releases/'+source+'/'+sha256+'/Hosted.template.json';
@@ -123,7 +131,7 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
   requireValue(url.href.length<=1024,'Version URL exceeds the CloudFormation limit.');
   return {account,region,scope,source,stack:hostedStack,bootstrapStack,bucket,key,versionId:head.VersionId,sha256,bytes:bytes.length,
     workerImage:worker.Image,lambdaImage:app.Code.ImageUri,templateUrl:url.href,
-    ...(policyArns.length && {workerPolicyArns:policyArns})};
+    ...(policyArns.length && {workerPolicyArns:policyArns,apiPolicyArns})};
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
   try {

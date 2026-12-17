@@ -106,6 +106,8 @@ test('employee application.ecs journals create and update submissions and identi
     assert.match(instructions,/standing authority.*PEROTTINO_PROJECT_BALANCER_PREFIX.*application\.ecs/);
     const help=JSON.parse((await shell(turn,['help'])).stdout);
     assert.equal(help.commands['application.ecs'].desiredCount,'integer');
+    assert.equal(help.commands['application.mapping'].queue,'string');
+    assert.match(help.mapping,/operation inspect/);
     assert.match(help.ecs,/create or update.*targetGroupArn, containerName and containerPort/);
     for (const extra of [{agentId:'owner'},{requestId:'spoofed'},{subnets:'subnet-12345678'},{desiredCount:1.5}])
       assert.match((await tool('application.ecs',{...create,...extra})).error,/Invalid fields/);
@@ -138,6 +140,44 @@ test('employee application.ecs journals create and update submissions and identi
   assert.equal(service.filter(e=>e.status==='succeeded').length,2);
   assert.equal(service.filter(e=>e.status==='unknown').length,1);
   assert.doesNotMatch(JSON.stringify(service),/private|fixture-app|arn:aws/);
+});
+
+test('employee application.mapping can reconcile a lost create receipt from the command channel',async t=>{
+  const {runtime,shell}=await setup(t);
+  const actor={id:'tester',handle:'tester',role:'Engineer',name:'Tester',desiredState:'active',createdAt:'2020-01-01T00:00:00Z'};
+  const store={employee:id=>id===actor.id?actor:undefined,listEmployees:()=>[actor],ceoId:()=>actor.id};
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const calls=[], op='application.mapping';
+  const {execute}=createCompanyService({records,store,adapters:{projectMapping:async input=>{
+    calls.push(input);
+    if(input.operation==='create') throw Object.assign(Error('private'),{status:409,code:'MAPPING_UNKNOWN'});
+    return {state:'Disabled',mappingId:'verified-id'};
+  }}});
+  const {conversation}=await execute('owner','conversations.dm',{peerId:actor.id});
+  await execute('owner','messages.post',{conversationId:conversation.id,requestId:'queue',text:'Connect the queue.'});
+  const pair={functionName:'fixture-app-fn',queue:'fixture-app-jobs'};
+  const create={...pair,operation:'create',enabled:false,batchSize:2,commit:'a'.repeat(40),branch:'jobs',author:'Tester'};
+  const employeeSession={async run(ctx,signal,impl,{tool,employeeWorkspace,onParentThread}) {
+    onParentThread('parent');
+    assert.match((await tool(op,{...create,agentId:'other'})).error,/Invalid fields/);
+    const uncertain=await tool(op,create);
+    assert.equal(uncertain.outcome,'unknown');
+    assert.match(uncertain.error,/inspect/);
+    assert.doesNotMatch(uncertain.error,/private/);
+    const turn={binding:employeeWorkspace.companyTurn};
+    const response=await shell(turn,[op,JSON.stringify({...pair,operation:'inspect'})]);
+    assert.deepEqual(JSON.parse(response.stdout),{state:'Disabled',mappingId:'verified-id'});
+    const {steps}=await tool('journal.inspect',{turnId:ctx.turnId});
+    assert.equal(steps.findLast(step=>step.op===op).result.mappingId,'verified-id');
+    await tool('pass');
+  }};
+  assert.equal(await runCompanyPulse({actor,nativeWorkspace:true,workspace:runtime,employeeSession,
+    execute:(op,input)=>execute(actor.id,op,input)}),'worked');
+  assert.deepEqual(calls.map(call=>call.operation),['create','inspect']);
+  assert.deepEqual(calls[0],{...create,requestId:calls[0].requestId,agentId:actor.id});
+  const {events}=await execute('owner','activity.timeline',{kind:'tool.executed'});
+  assert.deepEqual(events.filter(e=>e.action===op).map(e=>e.status).sort(),['started','started','succeeded','unknown']);
 });
 
 test('malformed, oversized and out-of-workspace requests never reach the handler',async t => {

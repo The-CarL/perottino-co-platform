@@ -65,9 +65,8 @@ async function company(t,dynamo) {
   }
   const run = (actor,op,input) => createCompanyService({store,records,adapters,control,
     reorgContext:actor === 'owner' ? {} : context(actor)}).execute(actor,op,input);
-  const hire = async (manager,role,requestId,authority) => (await run(manager,'employee.hire',
-    {role,requestId,projectId:'arcade',...authority})).employee.id;
-  await run('owner','policy.set',{requestId:'policy',maxDirectReports:12,allowCeoPromotions:false,allowHiringDelegation:true});
+  const hire = async (manager,role,requestId) => (await run(manager,'employee.hire',
+    {role,requestId,projectId:'arcade'})).employee.id;
   return {store,run,hire};
 }
 
@@ -79,13 +78,11 @@ async function acknowledgeNotice(run,recipient,sender,proposalId) {
 }
 
 async function reviewAndMove({store,run,hire}) {
-  const director = await hire('ceo','Director','director',
-    {hiringRoles:['Lead','Engineer','Designer'],maxDirectReports:10,delegationDepth:1});
-  const authority = {hiringRoles:['Engineer'],maxDirectReports:5};
-  const lead = await hire(director,'Lead','lead',authority);
+  const director = await hire('ceo','Director','director');
+  const lead = await hire(director,'Lead','lead');
   const engineer = await hire(lead,'Engineer','engineer');
   const designer = await hire(director,'Designer','designer');
-  const recipient = await hire(director,'Lead','recipient',authority);
+  const recipient = await hire(director,'Lead','recipient');
   const {conversation:{id:conversationId}} = await run(director,'conversations.dm',{peerId:lead});
   const {message} = await run(director,'messages.post',{conversationId,requestId:'context',text:'Ship on Friday.',informational:true});
   await run(lead,'memory.save',{conversationId,requestId:'remember',text:'Release date',sourceMessageId:message.id});
@@ -98,7 +95,7 @@ async function reviewAndMove({store,run,hire}) {
     waitingForDirection:{managerId:director,conversationId,messageId:question.id,askedAt:Date.parse(question.createdAt)}});
   const personalState = async () => ({
     memory:await run(lead,'memory.list',{conversationId}),soul:await run(lead,'soul.get'),
-    grants:await run(lead,'governance.get'),agenda:(await run(lead,'agenda.get')).agenda,
+    agenda:(await run(lead,'agenda.get')).agenda,
   });
   const before = await personalState();
   const original = await store.employee(lead);
@@ -181,7 +178,7 @@ async function reviewAndMove({store,run,hire}) {
 }
 
 async function chiefAndOwner({store,run,hire}) {
-  const lead = await hire('ceo','Lead','lead',{hiringRoles:['Engineer'],maxDirectReports:5});
+  const lead = await hire('ceo','Lead','lead');
   const engineer = await hire(lead,'Engineer','engineer');
   const recipient = await hire('ceo','Director','director');
   const brief = {employeeIds:[lead],newManagerId:recipient,reason:'Consolidate teams.',requestId:'first'};
@@ -219,26 +216,23 @@ async function chiefAndOwner({store,run,hire}) {
   assert.equal(moved.status,'applied');
   assert.equal((await store.employee(lead)).managerId,recipient);
   for (const id of [engineer,another]) assert.equal((await store.employee(id)).managerId,lead);
-  // Receiving a team does not silently grant hiring powers.
-  await assert.rejects(hire(recipient,'Engineer','extra'),{status:403});
+  const extra=await hire(recipient,'Researcher','extra');
+  assert.equal((await store.employee(extra)).managerId,recipient);
 }
 
 async function transferOrHire({store,run,hire}) {
-  const lead = await hire('ceo','Lead','lead',{hiringRoles:['Engineer'],maxDirectReports:1});
+  const lead = await hire('ceo','Lead','lead');
   const engineer = await hire('ceo','Engineer','engineer');
   const {proposal} = await run('owner','reorg.propose',{employeeIds:[engineer],newManagerId:lead,
     reason:'Seat an engineer on the team.',requestId:'transfer'});
-  const results = await Promise.allSettled([
+  const [transfer,report] = await Promise.all([
     run('owner','reorg.apply',{proposalId:proposal.id,requestId:'move'}),
     hire(lead,'Engineer','concurrent'),
   ]);
-  assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
-  assert.equal(results.find(result=>result.status==='rejected').reason.status,409);
+  assert.equal(transfer.proposal.status,'applied');
   const reports = (await store.listEmployees()).filter(employee=>employee.managerId===lead);
-  assert.equal(reports.length,1);
-  const moved = results[0].status==='fulfilled';
-  assert.equal(reports[0].id,moved ? engineer : results[1].value);
-  assert.equal((await run(engineer,'conversations.list')).conversations.length,moved ? 1 : 0);
+  assert.deepEqual(new Set(reports.map(r=>r.id)),new Set([engineer,report]));
+  assert.equal((await run(engineer,'conversations.list')).conversations.length,1);
 }
 
 test('proposal history paginates, retries reject changed intent and unrelated hires leave approval valid',async t => {
@@ -266,7 +260,7 @@ test('proposal history paginates, retries reject changed intent and unrelated hi
 
 test('invalid reorganization proposals cannot change the directory or notify anyone',async t => {
   const {store,run,hire} = await company(t,false);
-  const lead = await hire('ceo','Lead','lead',{hiringRoles:['Engineer'],maxDirectReports:5});
+  const lead = await hire('ceo','Lead','lead');
   const first = await hire(lead,'Engineer','first');
   const second = await hire(lead,'Engineer','second');
   const peer = await hire('ceo','Partner','partner');
@@ -287,7 +281,7 @@ test('invalid reorganization proposals cannot change the directory or notify any
 
 test('a change in the proposer’s reporting line requires fresh approval by their new manager',async t => {
   const {store,run,hire} = await company(t,false);
-  const lead = await hire('ceo','Lead','lead',{hiringRoles:['Engineer'],maxDirectReports:5});
+  const lead = await hire('ceo','Lead','lead');
   const first = await hire(lead,'Engineer','first');
   const second = await hire(lead,'Engineer','second');
   const peer = await hire('ceo','Partner','partner');
@@ -316,6 +310,6 @@ for (const dynamo of [false,true]) {
     {skip:dynamo&&!endpoint},async t => reviewAndMove(await company(t,dynamo)));
   test(backend+' CEO needs owner approval and changes to the affected subtree invalidate it',
     {skip:dynamo&&!endpoint},async t => chiefAndOwner(await company(t,dynamo)));
-  test(backend+' a concurrent hire and transfer cannot both take the last place in a hiring grant',
+  test(backend+' concurrent hiring and transfer preserve both employees and their reporting lines',
     {skip:dynamo&&!endpoint},async t => transferOrHire(await company(t,dynamo)));
 }

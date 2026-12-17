@@ -9,16 +9,20 @@ function requireValid(value) {
   if (!value) throw new Error('Invalid identity response.');
 }
 function checkConfig(config) {
+  // Keep the reference app usable on its own with the six public fields.
   const keys = ['ClientId','LoginOrigin','Issuer','CallbackUrl','LogoutUrl','GoogleEnabled'];
   if (!config || keys.some(k => typeof config[k] !== 'string') || Object.keys(config).length !== keys.length)
     throw new Error('Supply only the six verified public client fields.');
   const {ClientId,LoginOrigin,Issuer,CallbackUrl,LogoutUrl,GoogleEnabled} = config;
   const region = /^https:\/\/cognito-idp\.([a-z]+-[a-z]+-\d+)\.amazonaws\.com\/[a-z]+-[a-z]+-\d+_[a-zA-Z0-9]+$/.exec(Issuer)?.[1];
+  const origin = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.apps\.(?:[a-z0-9-]+\.)+[a-z]{2,63}(?=\/)/.exec(LogoutUrl)?.[0];
+  const exact = url => url.startsWith(origin + '/') && !/[^a-zA-Z0-9._~/-]/.test(url.slice(origin.length))
+    && !url.slice(origin.length).includes('//') && url === origin + new URL(url).pathname;
   if (!region || !Issuer.includes('/' + region + '_') || !/^[a-zA-Z0-9]{1,128}$/.test(ClientId) ||
       !/^https:\/\/[a-z0-9-]+\.auth\.[a-z]+-[a-z]+-\d+\.amazoncognito\.com$/.test(LoginOrigin) ||
       !LoginOrigin.endsWith('.auth.' + region + '.amazoncognito.com') ||
-      !/^https:\/\/[a-z][a-z0-9-]*\.apps\.(?:[a-z0-9-]+\.)+[a-z]{2,63}\/$/.test(LogoutUrl) ||
-      CallbackUrl !== LogoutUrl + 'auth/callback' || !['true','false'].includes(GoogleEnabled))
+      !origin || !exact(LogoutUrl) || !exact(CallbackUrl) || CallbackUrl === LogoutUrl ||
+      !['true','false'].includes(GoogleEnabled))
     throw new Error('Invalid Cognito configuration.');
 }
 
@@ -61,6 +65,7 @@ export function createCustomerAuth(config, {
   checkConfig(config);
   const {ClientId,Issuer,LoginOrigin,CallbackUrl,LogoutUrl,GoogleEnabled} = config;
   const site = new URL(LogoutUrl).origin;
+  const callbackPath = new URL(CallbackUrl).pathname;
   // Demo process only. In a distributed app, use an atomic shared store with TTL.
   const pending = new Map();
   const accounts = new Map();
@@ -150,12 +155,12 @@ export function createCustomerAuth(config, {
   async function handle(request) {
     const url = new URL(request.url);
     const path = url.pathname;
-    if (!path.startsWith('/auth/')) return null;
+    if (path !== callbackPath && !['/auth/login','/auth/signup','/auth/google','/auth/logout'].includes(path)) return null;
     if (url.origin !== site) return new Response('Wrong application.',{status:400});
     const timestamp = now();
     for (const store of [pending,accounts])
       for (const [k,v] of store) if (v.expires <= timestamp) store.delete(k);
-    if (path === '/auth/callback' && request.method === 'GET') return callback(request,url);
+    if (path === callbackPath && request.method === 'GET') return callback(request,url);
     if (request.method !== 'POST' || request.headers.get('origin') !== site)
       return new Response('Use the sign-in form on this site.',{status:403});
     if (path === '/auth/logout') return logout(request);

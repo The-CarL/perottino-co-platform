@@ -140,7 +140,7 @@ function directoryPage(token) {
 
   search.addEventListener('input', draw);
   actions.append(btn('Reorg', () => { location.hash = reorgRoute('list'); }), btn('Hire employee', () =>
-    form('Hire employee', [field('Role', input('role', 160))], 'Hire employee', async (data) => {
+    form('Hire employee', [field('Role', input('role', 120))], 'Hire employee', async (data) => {
       await change('employee.hire', {role: data.get('role')});
       await render();
     }), {disabled:Boolean(hiringBlocked()),title:hiringBlocked() || undefined}));

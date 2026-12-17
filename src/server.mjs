@@ -28,7 +28,6 @@ function createWorker(store, runner, browser, turnTimeoutMs, mode) {
         const text = job.message.text.trim();
         const hire = /^hire[ \t]+([^\r\n]{1,120})(?:\r?\n([\s\S]+))?$/i.exec(text);
         if (mode === 'local' && hire) {
-          if (!store.employee(job.agent.id).canHire) { blocked = true; return 'I do not have hiring authority.'; }
           try {
             const report = store.hireForTurn(job, hire[1], hire[2]?.trim());
             return 'I hired ' + report.name + ' (@' + report.handle + ') as ' + report.role + '.';

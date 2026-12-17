@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { projectEventStatements, projectEventRuntimeStatements } from '../infra/project-events.mjs';
+import { projectEventStatements, projectEventRuntimeStatements, projectMappingBrokerStatements } from '../infra/project-events.mjs';
 
 const account = '111111111111', region = 'us-east-1', scope = '11111111-1111-4111-8111-111111111111-dev';
 const prefix = 'factory-' + scope + '-r-work-';
@@ -55,17 +55,43 @@ test('custom buses and rules require both the project prefix and ownership tags'
   }
 });
 
-test('each event target must be an in-scope queue or topic, including mixed batches', () => {
+test('existing rules can change without tag replacement and each target must be a local queue, topic or function', () => {
+  assert.ok(allowed(worker, 'events:PutRule', rule, owned));
+  assert.ok(!allowed(worker, 'events:PutRule', rule, {...owned, 'aws:RequestTag/factory:s':'foreign'}));
+  assert.ok(allowed(worker, 'events:UpdateEventBus', bus, owned));
+  assert.ok(!allowed(worker, 'events:UpdateEventBus', bus, request));
   const ok = targets => allowed(worker, 'events:PutTargets', rule, { ...owned, 'events:TargetArn': targets });
   const queue = arn('sqs', prefix + 'orders');
-  assert.ok(ok([queue, arn('sns', prefix + 'notify')]));
+  assert.ok(ok([queue, arn('sns', prefix + 'notify'), arn('lambda','function:'+prefix+'api')]));
   assert.ok(!ok(undefined));
-  for (const foreign of [arn('sqs', 'existing'), arn('sns', 'existing'), arn('lambda', 'function:' + prefix + 'api'),
+  for (const foreign of [arn('sqs', 'existing'), arn('sns', 'existing'), arn('lambda', 'function:owner-api'),
     queue.replace(account, '222222222222'), queue.replace(region, 'us-west-2'), bus]) {
     assert.ok(!ok([foreign]));
     assert.ok(!ok([queue, foreign]));
   }
   assert.ok(!allowed(worker, 'events:PutTargets', rule, { ...request, 'events:TargetArn': [queue] }));
+});
+
+test('only the employee API receives mapping authority, restricted by function, region and ownership', () => {
+  const policy=projectMappingBrokerStatements(options);
+  const mapping=arn('lambda','event-source-mapping:*'), target=arn('lambda','function:'+prefix+'*');
+  const find=action=>policy.find(s=>[s.Action].flat().includes('lambda:'+action));
+  const create=find('CreateEventSourceMapping');
+  assert.deepEqual(create.Condition,{StringEquals:{...request,'aws:RequestedRegion':region,
+    'aws:RequestTag/perottino:integration':'sqs-lambda'},ArnLike:{'lambda:FunctionArn':target}});
+  assert.equal(create.Resource,'*');
+  assert.equal(find('TagResource').Resource,mapping);
+  assert.deepEqual(find('TagResource').Condition.StringEqualsIfExists,
+    {...owned,'aws:ResourceTag/perottino:integration':'sqs-lambda'});
+  assert.ok(policy.every(s=>!Object.keys(s.Condition).includes('ArnLike') || !('lambda:EventSourceArn' in s.Condition.ArnLike)));
+  for (const action of ['UpdateEventSourceMapping','DeleteEventSourceMapping']) {
+    assert.equal(find(action).Resource,mapping);
+    assert.deepEqual(find(action).Condition,{StringEquals:find('TagResource').Condition.StringEqualsIfExists,
+      ArnLike:{'lambda:FunctionArn':target}});
+  }
+  assert.deepEqual(policy.filter(s=>s.Resource==='*').map(s=>s.Action),
+    ['lambda:ListEventSourceMappings','lambda:CreateEventSourceMapping']);
+  assert.throws(()=>projectMappingBrokerStatements({...options,prefix:'*'}));
 });
 
 test('app runtimes can publish to owned custom buses and emit regional traces only', () => {

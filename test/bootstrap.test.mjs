@@ -4,13 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { App, Stack } from 'aws-cdk-lib';
 import { CfnInclude } from 'aws-cdk-lib/cloudformation-include';
 import { Template } from 'aws-cdk-lib/assertions';
-import { lambdaPurposes } from '../infra/naming.mjs';
+import { infrastructureNames, lambdaPurposes } from '../infra/naming.mjs';
 
 test('runtime bootstrap allocates an account-local registry, owner slot and scoped Lambda image access', () => {
   for (const env of [{ account: '111111111111', region: 'us-east-1' }, { account: '222222222222', region: 'eu-west-1' }]) {
     const stack = new Stack(new App(), 'RuntimeBootstrap', { env });
     new CfnInclude(stack, 'Resources', { templateFile: fileURLToPath(new URL('../infra/runtime-bootstrap.yaml', import.meta.url)) });
-    const { Resources, Outputs, Parameters } = Template.fromStack(stack).toJSON();
+    const { Resources, Outputs, Parameters, Conditions } = Template.fromStack(stack).toJSON();
     assert.equal(Parameters.ExistingDeployment.Default, undefined);
     assert.deepEqual(new Set(Parameters.ExistingDeployment.AllowedValues), new Set(['true','false']));
     assert.deepEqual(Object.keys(Resources).sort(), ['ConsoleOwner', 'Images','ReleaseTemplateTransport','ReleaseTemplates']);
@@ -42,7 +42,14 @@ test('runtime bootstrap allocates an account-local registry, owner slot and scop
     const oldSources = legacy.Condition.ArnEquals['aws:SourceArn'].map(a => a['Fn::Sub']);
     assert.deepEqual(oldSources.map(a => a.split('-r-').at(-1)).sort(), ['a','e','f','g','m','o','s']);
     assert.ok(oldSources.every(a => a.startsWith('arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-')));
-    const sources = pull.Condition.ArnEquals['aws:SourceArn'].map(a => a['Fn::Sub']);
+    const [isCompact, compact, regular] = pull.Condition.ArnEquals['aws:SourceArn']['Fn::If'];
+    assert.deepEqual(Conditions[isCompact], {'Fn::Equals': [{Ref: 'FactoryScopedNames'}, 'compact']});
+    assert.ok(Parameters.FactoryScopedNames.AllowedValues.includes('compact'));
+    const scope = '11111111-1111-4111-8111-111111111111-staging';
+    const names = infrastructureNames(scope, { factoryScopedNames: true });
+    assert.deepEqual(compact.map(a => a['Fn::Sub'].replace('${ProjectScope}', scope)).sort(),
+      lambdaPurposes.map(purpose => 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:' + names.lambda(purpose)).sort());
+    const sources = regular.map(a => a['Fn::Sub']);
     const expectedPurposes = [...lambdaPurposes].sort();
     assert.deepEqual(sources.map(([arn]) => arn.split('${Prefix}-')[1]).sort(), expectedPurposes);
     for (const [arn, vars] of sources) {

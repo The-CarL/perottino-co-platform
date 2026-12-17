@@ -6,7 +6,7 @@ The release runner builds the images and prepares the CloudFormation change set.
 
 Use a reviewed source revision and a scoped AWS commercial-region deployment identity. Confirm its account and region with STS before creating resources. Use a private copy of the [provenance example](example-provenance.json) and retain the original creation metadata on updates. The derived scope is the project UUID, a hyphen and the environment name. Supply the complete resulting tag set, including `factory:s`, as a private CloudFormation JSON array of `Key` and `Value` records. Stack and function names, model access, browser availability and image digests are specific to the target.
 
-Select public IPv4 subnets in the specified VPC with working DNS and an internet-gateway default route. Fargate assigns a temporary public IPv4 address to the running task for ECR, Bedrock and permitted outbound requests. Its security group has no inbound rules. The API, factory and employee broker use the Lambda-managed network. A resident uses the broker for company records and invokes Bedrock and AgentCore Browser with its own scoped task role. The standard API Gateway HTTPS URL works without a custom domain, hosted zone, certificate, load balancer or NAT gateway.
+Select public IPv4 subnets in the specified VPC with working DNS and an internet-gateway default route. Fargate assigns a temporary public IPv4 address to the running task for ECR, Bedrock and permitted outbound requests. Its security group has no inbound rules. The API, factory and employee broker use the Lambda-managed network. A resident uses the broker for company records and AgentCore Browser. It invokes Bedrock with its scoped task role. The standard API Gateway HTTPS URL works without a custom domain, hosted zone, certificate, load balancer or NAT gateway.
 
 Bedrock Runtime authorizes each Responses API request against both the inference target and the account's regional default project. The worker role grants invocation on the configured profile and destination models. Its separate `bedrock:InvokeModel` grant on `arn:aws:bedrock:<region>:<account>:project/default` has a `bedrock:ModelArn` condition matching the exact profile. The template derives the default project ARN from the target account and region. [AWS Responses API permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html#bedrock-mantle-responses-runtime)
 
@@ -14,7 +14,7 @@ For a Marketplace-backed model, have a subscription-authorized account operator 
 
 ### Optional application DNS
 
-Omit `projectDns` by default. To enable it, first [install and verify the child zone](project-dns/README.md) in the target account. Use the resulting receipt’s `projectDns` object with `domain` and `zoneId` in the private hosted configuration. The domain must equal `apps.` followed by the configured `mailDomain`. Confirm that the target boundary permits passing the dedicated role to CloudFormation. Retain the operator installation and its receipts across platform upgrades and employee resets. Never reuse another account’s zone ID.
+Omit `projectDns` by default. To enable it, first [install and verify the child zone](project-dns/README.md) in the target account. Use the resulting receipt’s `projectDns` object with `domain` and `zoneId` in the private hosted configuration. The domain must equal `apps.` followed by the configured `mailDomain`. Confirm that the target boundary permits passing the dedicated role to CloudFormation. Retain the operator installation and its receipts across platform upgrades and employee resets. Never reuse another account’s zone ID. The automated DNS installer expects the parent and child zones in the same account. When moving only the application to a dedicated account, use its AWS endpoint until the parent-zone operator has arranged a separate delegation. CloudFront certificates remain in `us-east-1` even if the application runs elsewhere.
 
 Before handing the installation to employees, use the [operator deployment check](DELIVERY.md#operator-deployment-check) and repeat it with `scripts/prove-dns.mjs`, a fresh run identifier and no concurrency flag. The latter creates, resolves and removes a disposable TXT record with the worker identity. Verify that only the expected records remain. For a custom hostname, [provision the shared certificate](DELIVERY.md#shared-wildcard-certificate) once in the target account. After issuance, include its `certificateArn` in `projectDns`. An HTTPS endpoint with the matching alias is also required.
 
@@ -29,17 +29,32 @@ Pass the complete project provenance through the stack’s `--tags` option at cr
 | Template | What it provisions |
 | --- | --- |
 | [Runtime bootstrap](runtime-bootstrap.yaml) | An immutable ECR repository, a private versioned release-template bucket and an empty Secrets Manager slot for the owner verifier. |
-| [Git credential](github-pat.yaml) | The retained projects Git credential slot at `/perottino-co/github/pat`. The owner supplies the value separately. The configured task execution role resolves it at startup, and the Git Lambda reads it for repository inspection. Reuse its owning stack if it already exists in the destination account and region. |
+| [Git credentials](github-pat.yaml) | Retained writer and reviewer secret slots. Set an installation-specific `ResourceNamePrefix` for a new pair. The default `perottino-co` preserves the original shared paths. Reuse their owning stack and outputs to share them intentionally. The owner supplies the values separately. |
 
-Set `RESOURCE_NAME_PREFIX` to the installation prefix and `FACTORY_SCOPED_NAMES` to `true` or `false` for the selected deployment identity. For a fresh target, create the runtime bootstrap stack with the scope used in hosted synthesis. Use the same product/environment prefix throughout the installation, for example `perottino-co-dev`. Pass it as `ResourceNamePrefix` to runtime bootstrap, network and other templates that declare the parameter. The bootstrap stack name ends in `-release-bootstrap`. For raw templates with `ExistingDeployment`, set it explicitly to `false` on a fresh installation or `true` when carrying forward pre-naming resources, and keep the value on subsequent releases. Before updating ECR, synthesize the hosted stack with the selected scope. With factory-scoped names the scope limit is 40 characters, including a 36-character UUID, a hyphen and up to three environment characters. The 64-character Lambda limit leaves 13 characters for the longest workload purpose. A longer existing guarded scope needs a separately planned namespace migration. A custom readable prefix affects display labels in this mode. Ordinary accounts using the product prefix can use longer environments such as `prod`. When the operator role requires the factory namespace, use `FactoryScopedNames=true` in the templates that support it and the matching `factoryScopedNames` hosted setting. On a fresh target the release bucket uses `<prefix>-release-templates-<suffix>`, with a 12-character suffix from the stack ID for global uniqueness. Use a distinct stack name for each template. For an existing installation, make an UPDATE change set against the stack that owns the resources.
+### Choose names before provisioning
+
+Use a distinct project UUID and environment combination per installation in the same account. Keep the full scope in IAM paths, names protected by the factory and provenance tags. A readable prefix such as `perottino-co-dev` identifies the installation on labels and ordinary resource names. Set `RESOURCE_NAME_PREFIX` to a unique slug of up to 32 characters and use it for `resourceNamePrefix` in hosted configuration and `ResourceNamePrefix` on the bootstrap, network and mail stacks. The Git credential stack can be shared separately.
+
+On a fresh release runner install the locked dependencies with `npm ci` under Node 24. Set `FACTORY_SCOPED_NAMES` and the hosted boolean `factoryScopedNames` according to the deployment role. Compute the raw CloudFormation parameter once with the command below and pass the same result to the bootstrap and [inbound mail](INBOUND-EMAIL.md) stacks. Staging verifies the bootstrap parameters before publishing policies or uploading the template.
+
+| Hosted setting | Environment | Raw `FactoryScopedNames` | Names |
+| --- | --- | --- | --- |
+| `false` | 1–32 characters | `false` | Readable prefix. Supply an explicit prefix when `perottino-co-<environment>` would exceed 32 characters. |
+| `true` | 1–3 characters, e.g. `dev` | `true` | Original guarded names, including `factory-<scope>-r-owner-console`. |
+| `true` | 4–7 characters, e.g. `prod` or `staging` | `compact` | Exact same guarded prefix with shorter purpose names, e.g. `factory-<scope>-r-console`. The raw mail bucket uses that prefix and the first eight hex digits of its stack UUID. |
+
+Lambda allows 64 characters and S3 allows 63. A guarded seven-character environment leaves four characters after `factory-<scope>-r-work-` for project Lambda names, and three hex digits after the service discriminator for application role digests. Role creation verifies the full digest in the tags and rejects collisions. Prefer a short environment for large guarded installations. For longer names choose a shorter environment identifier before creating the installation or use readable names where the deployment role permits them. Keep the original settings for existing resources. Changing an installation’s scope or name mode can replace resources.
+
+Use a distinct stack for each template. The bootstrap stack name ends in `-release-bootstrap`. Set `ExistingDeployment=false` for a fresh target or keep `true` for a deployment that predates descriptive naming. The fresh release bucket uses `<prefix>-release-templates-<suffix>` with 12 hex digits from the stack UUID. For an existing installation use an UPDATE change set against the stack that owns the resources and inspect replacement actions before applying it.
 
 ```sh
+TEMPLATE_NAMING=$(node infra/naming.mjs "$PROJECT_SCOPE" "$FACTORY_SCOPED_NAMES" "$RESOURCE_NAME_PREFIX") || exit 1
 aws cloudformation create-stack --region "$AWS_REGION" --stack-name "$BOOTSTRAP_STACK" \
   --template-body file://infra/runtime-bootstrap.yaml --enable-termination-protection \
   --parameters "ParameterKey=ProjectScope,ParameterValue=$PROJECT_SCOPE" \
     "ParameterKey=ResourceNamePrefix,ParameterValue=$RESOURCE_NAME_PREFIX" \
     "ParameterKey=ExistingDeployment,ParameterValue=false" \
-    "ParameterKey=FactoryScopedNames,ParameterValue=$FACTORY_SCOPED_NAMES" \
+    "ParameterKey=FactoryScopedNames,ParameterValue=$TEMPLATE_NAMING" \
   --tags file://"$PRIVATE_TAG_FILE"
 aws cloudformation wait stack-create-complete --region "$AWS_REGION" --stack-name "$BOOTSTRAP_STACK"
 aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$BOOTSTRAP_STACK" --query 'Stacks[0].Outputs'
@@ -54,7 +69,6 @@ Run the [publisher](../scripts/publish-images.sh) with Git, AWS CLI v2 and Docke
 ```sh
 TARGET_ACCOUNT="$DESTINATION_ACCOUNT" AWS_REGION="$DESTINATION_REGION" \
   BOOTSTRAP_STACK="$BOOTSTRAP_STACK" bash scripts/publish-images.sh > "$PRIVATE_IMAGES_JSON"
-npm ci
 npm run synth:hosted -- --config "$HOSTED_CONFIG" --provenance "$PRIVATE_PROVENANCE" --outdir "$PRIVATE_ASSEMBLY"
 ```
 
@@ -91,6 +105,31 @@ aws cloudformation describe-change-set --region "$AWS_REGION" \
 Choose `CREATE` for a fresh stack and `UPDATE` for an existing one. Read `HOSTED_STACK` from `artifacts.Hosted.properties.stackName` in the assembly manifest. Review IAM permissions, source attribution and replacement of retained resources before executing the named change set. Wait for stack completion and enable termination protection. Retain the private target parameters, template receipt, both image digests and stack ID. V2 conversations, work and audit records live under the `V2#` namespace. An upgrade from the pre-V2 pilot needs a separately verified migration to include earlier messages, notes, goals and leases in V2 views.
 
 Verify the existing roster, owner login, deployed image digests and expected resident heartbeats after the update. For a separately requested live work test, start a fresh V2 conversation and a new goal identified by that run. For an installation built on the older single-host SQLite design, preserve its data and suspended work, test a separate import and rehearse rollback before switching traffic.
+
+### Read-only IAM release check
+
+Use the [IAM release check](../scripts/smoke-release-iam.mjs) after a completed deployment, before commissioning a live assessment. Supply the actual hosted stack name, full 40-character release SHA and project scope. The approved assumed role needs `sts:GetCallerIdentity`, `cloudformation:DescribeStacks`, `cloudformation:ListStackResources`, `iam:GetRole` and `iam:SimulatePrincipalPolicy` in the target account. The check runs on Node 24 with AWS CLI v2 and requires no employee session. Save the report privately.
+
+```sh
+umask 077
+node scripts/smoke-release-iam.mjs --account "$DESTINATION_ACCOUNT" --region "$AWS_REGION" \
+  --scope "$PROJECT_SCOPE" --stack "$HOSTED_STACK" --release "$SOURCE_SHA" \
+  > "$PRIVATE_RELEASE_DIR/iam-release.json"
+```
+
+The check validates the stack, scope and release tags and reads the deployed `WorkerRole`, `ManagerRole` and `ProjectRuntimeRole` identities. It compares IAM paths, physical role names, scope, tags and boundary references, then checks the identities again after simulation. It derives the project namespace from the stack output in either naming mode. Keep the target stable throughout the check.
+
+The simulator receives synthetic requests for logs, tables and indexes, Lambda, SQS, tagged queue mappings, Fargate registration and service placement. It also checks that direct worker placement and mapping, changes to an unrelated workload and direct parent DNS edits are denied. No simulated operation is executed and no test resources are provisioned.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | All returned decisions matched expectations. |
+| `1` | Target verification failed or at least one decision differed from expectations. |
+| `2` | A required read was unavailable or the simulator returned incomplete evidence. |
+
+Inspect `results` for each action. `boundary` records the simulator’s permissions-boundary decision when supplied. `unreported` means that detail was absent. Missing context keys are listed under `missing` and classified as incomplete. Resolve missing evidence before treating an apparent denial as a policy defect. If there are both mismatches and incomplete cases, the exit code is 1 and the report counts both.
+
+Simulation covers the current identity policies with supplied context. It cannot prove which keys a service supplies, service-linked role behavior, application checks inside the employee API, organization policies, endpoint or resource policies, quotas or live deployment success. The runtime sample uses the stack’s shared Lambda execution role. An application-specific Fargate role and its trust still need a separate live check. [IAM simulator limitations](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html)
 
 ### Upgrade a hosted stack that already has resident employees
 

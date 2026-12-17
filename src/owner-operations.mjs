@@ -4,12 +4,14 @@ import { inCompanyRun } from './company-run.mjs';
 import { eventRows } from './company-events.mjs';
 import { modelRateCard, modelUsageReport } from './company-usage.mjs';
 
+import {modelPricingStatus,profilesOn,readModelRates} from './model-rates.mjs';
+
 const checks=['writer','reviewer','deploy','mail','login'];
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status});};
 const exceptionStates=new Set(['failed','bounced','complained','uncertain']);
 const pk='owner-operations';
 
-export function createOperations({records,operations,getRun,employeeLimit=maxCompanyEmployees,rateCard=modelRateCard,modelIds}) {
+export function createOperations({records,operations,getRun,employeeLimit=maxCompanyEmployees,rateCard=modelRateCard,readinessModels}) {
   const snapshot=async()=>await operations?.status() ?? {};
   async function status(agents) {
     const current=await snapshot();
@@ -60,7 +62,8 @@ export function createOperations({records,operations,getRun,employeeLimit=maxCom
     const release=current.release || (current.local?'local':'unknown');
     const planKey='plan#'+(run?.id??'empty');
     if(op==='operations.readiness') {
-      const [plan,...evidence]=await Promise.all([records.get(pk,planKey),...checks.map(k=>records.get(pk,'check#'+k))]);
+      const [models,catalog,plan,...evidence]=await Promise.all([readinessModels(),readModelRates(records,rateCard),records.get(pk,planKey),...checks.map(k=>records.get(pk,'check#'+k))]);
+      const profiles=profilesOn(catalog.rates);
       const rows=checks.map((key,i)=>{
         const receipt=evidence[i], configured=current.integrations?.[key];
         const same=receipt && receipt.release===release;
@@ -71,7 +74,10 @@ export function createOperations({records,operations,getRun,employeeLimit=maxCom
           result:configured===false?'unavailable':same?receipt.result:slot?'unavailable':'untested',version:receipt?.version??0};
       });
       return {release,rows,runId:run?.id??null,startedAt:run?.startedAt??null,
-        models:(modelIds??[]).map(id=>({id,priced:Object.hasOwn(rateCard.profiles,id)})),
+        models:models.map(id=>{
+          const pricingStatus=modelPricingStatus(profiles[id]);
+          return {id,priced:pricingStatus==='complete',pricingStatus};
+        }),
         allowance:plan?.usd??null,version:plan?.version??0};
     }
     const {expectedVersion}=input;

@@ -8,6 +8,7 @@ import { withSpan, operationEvent, operationFailure, spanAttributes } from './te
 import { isDeepStrictEqual } from 'node:util';
 import { roleDiagnostics } from './role-diagnostics.mjs';
 import { ecsDiagnostics } from './ecs-diagnostics.mjs';
+import { mappingDiagnostics } from './mapping-diagnostics.mjs';
 import { retirementTeam } from './headcount.mjs';
 import { isChiefExecutive } from './executive.mjs';
 import { inferenceSettings, inferenceActivity, settingRanges } from './company-settings.mjs';
@@ -29,13 +30,8 @@ const stateFields = ['state','nextAction','nextActivity','acceptanceCriteria','w
 // Only known broker codes can provide an explanation to the model. Never
 // forward arbitrary exception text from a provider or the employee store.
 const hiringErrors = new Map([
-  ['DIRECT_REPORT_LIMIT','Direct report limit reached. Replan with the existing team.'],
   ['EMPLOYEE_LIMIT','Company headcount limit reached. Replan with the existing team.'],
-  ['HIRING_DELEGATION_DENIED','Check hiringCapacity.canDelegateHiring. If unavailable, hire an individual contributor or use the promotion process.'],
-  ['HIRING_DELEGATION_LIMIT','Use the same project, a subset of granted roles and a smaller delegationDepth. Check maxDirectReports.'],
-  ['HIRING_GRANT_SCOPE','The project or role is outside your hiring grant. Check the allowed project and roles.'],
-  ['HIRING_GRANT_INACTIVE','You no longer have an active hiring grant.'],
-  ['GOVERNANCE_CHANGED','Hiring authority changed during the request. Check the current directory and grant.'],
+  ['GOVERNANCE_CHANGED','The roster changed during this request. Check the current directory.'],
   ['EMPLOYEE_IDENTITY_TAKEN','The generated employee identity is already in use.'],
 ]);
 const reorgErrors = new Map([
@@ -43,7 +39,6 @@ const reorgErrors = new Map([
   ['REORG_DENIED','Managers propose within their organization. Only their immediate manager can decide and only the proposer can apply.'],
   ['REORG_STALE','Reporting lines changed. Inspect the proposal and current directory before proposing again.'],
   ['REORG_STATE','Check reorg.get for the current status. Decide a pending proposal or apply an approved proposal.'],
-  ['REORG_LIMIT','Check the proposed team size and destination capacity.'],
   ['REORG_CONFLICT','Review reorg.get and the current directory before retrying.'],
   ['REORG_MISSING','Check the exact proposal ID with reorg.list.'],
 ]);
@@ -63,7 +58,8 @@ function permitted(ctx) {
   if (ctx.agent.managerId || ctx.agent.isCeo) ops.push('ask.manager');
   if (ctx.kind === 'message') ops.push('reply','memory.save','memory.list');
   if (ctx.kind === 'mail' && ctx.message.canReply) ops.push('reply');
-  if (ctx.agent.canHire) ops.push('employee.hire','employee.fire');
+  if (ctx.agent.canHire) ops.push('employee.hire');
+  if (ctx.directory.some(person=>person.managerId===ctx.agent.id)) ops.push('employee.fire');
   if (ctx.runtime.settings.networkAccess === false) ops = ops.filter(op => !['search','browse'].includes(op) && !op.startsWith('browser.'));
   return ops;
 }
@@ -215,12 +211,12 @@ async function applyTool(unit,ctx,execute,browse,signal,requestId,{op,input}) {
   if (op==='employee.hire'||op==='employee.fire') return {employee:employee((await call(op,input)).employee)};
   if (op==='directory.list') {
     const query=(input.query ?? '').trim().toLowerCase().replace(/^@/,'');
-    const {directory}=rosterContext(ctx.agent,await execute(op,{}));
+    const {directory,hiringCapacity}=rosterContext(ctx.agent,await execute(op,{}));
     const matches=directory.filter(p=>(!input.after || p.id>input.after) &&
       [p.id,p.name,p.role,p.handle].some(v=>v?.toLowerCase().includes(query)))
       .sort((a,b)=>a.id<b.id ? -1 : a.id>b.id ? 1 : 0);
     const employees=matches.slice(0,12);
-    return {employees,...(matches.length>employees.length && {nextAfter:employees.at(-1).id})};
+    return {employees,...(hiringCapacity && {hiringCapacity}),...(matches.length>employees.length && {nextAfter:employees.at(-1).id})};
   }
   if (op==='conversations.list') {
     const page=await execute(op,{limit:30,...(input.after && {after:input.after})});
@@ -472,12 +468,12 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
                 return {error:'The previous dismissal lacked a confirmed team. Check the directory before deciding again.'};
               // Deterministic field failures are safe to reuse within this turn.
               // Never infer success or suppress a retry from an uncertain write.
-              if (decision.op==='application.role' || decision.op==='application.ecs') {
+              if (decision.op==='application.role' || decision.op==='application.ecs' || decision.op==='application.mapping') {
                 const roles=decision.op==='application.role';
-                const diagnostics=roles ? roleDiagnostics : ecsDiagnostics;
+                const diagnostics=roles ? roleDiagnostics : decision.op==='application.mapping' ? mappingDiagnostics : ecsDiagnostics;
                 const prior=earlier.find(step=>step.decision.op===decision.op &&
                   Object.hasOwn(diagnostics,step.result?.code) &&
-                  (roles ? !['ROLE_DENIED','ROLE_CONFLICT'].includes(step.result.code) : step.result.code==='ECS_INPUT') &&
+                  (roles ? !['ROLE_DENIED','ROLE_CONFLICT'].includes(step.result.code) : step.result.code.endsWith('_INPUT')) &&
                   isDeepStrictEqual(step.decision.input,decision.input));
                 if (prior) return {code:prior.result.code,...(!roles && {outcome:'rejected'}),
                   error:'Same invalid request. Change the field before retrying. '+diagnostics[prior.result.code]};
@@ -502,10 +498,12 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
               }
               if (decision.op==='application.role' && Object.hasOwn(roleDiagnostics,error.code))
                 return {code:error.code,error:roleDiagnostics[error.code]};
-              if (decision.op==='application.ecs' && Object.hasOwn(ecsDiagnostics,error.code)) {
-                const outcome=error.code==='ECS_UNKNOWN' ? 'unknown' : 'rejected';
+              const diagnostics=decision.op==='application.ecs' ? ecsDiagnostics :
+                decision.op==='application.mapping' ? mappingDiagnostics : null;
+              if (diagnostics && Object.hasOwn(diagnostics,error.code)) {
+                const outcome=error.code.endsWith('_UNKNOWN') ? 'unknown' : 'rejected';
                 spanAttributes({outcome:outcome==='unknown'?'uncertain':'error'});
-                return {code:error.code,outcome,error:ecsDiagnostics[error.code]};
+                return {code:error.code,outcome,error:diagnostics[error.code]};
               }
               if (decision.op==='employee.hire' && hiringErrors.has(error.code))
                 return {code:error.code,error:hiringErrors.get(error.code)};

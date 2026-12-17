@@ -28,6 +28,11 @@ test('delivery checks require an unbound task, exact deployment and valid proven
   const first = target(args, env);
   assert.notEqual(first.id, target(args, env).id);
   assert.equal(first.name, 'example-dev-app-abc123ef');
+  const staging = 'factory-11111111-1111-4111-8111-111111111111-staging-r-work-';
+  const guarded = target(args, { ...env, PEROTTINO_PROJECT_AWS_PREFIX: staging });
+  assert.equal(guarded.name, staging + 'abc1');
+  assert.equal(guarded.name.length, 64);
+  assert.match(guarded.tags['perottino:proof'], /^proof-abc123ef-/);
   assert.equal(first.tags['factory:last-source-commit'], commit);
   assert.equal(first.tags['perottino:proof'], first.id);
   assert.equal(template(first, 'first').Resources.Page.Properties.ReservedConcurrentExecutions, undefined);

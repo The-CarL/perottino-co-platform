@@ -1,6 +1,7 @@
 // The pool and the clients have different lifetimes. Only the operator deploys
 // these stacks. The fixed client output is safe for the corresponding web app.
 import { readFileSync } from 'node:fs';
+import { redirectUrl } from '../../src/product-outputs.mjs';
 import { pathToFileURL } from 'node:url';
 import { resourceTags } from '../foundation.mjs';
 import { infrastructureNames } from '../naming.mjs';
@@ -16,7 +17,7 @@ const output = values => Object.fromEntries(Object.entries(values).map(([k,Value
 
 function validate(kind, config) {
   requireThat(['pool','client','google-secret'].includes(kind), 'Use pool, client or google-secret.');
-  const fields = kind === 'client' ? [...keys,'pool','appLabel'] : keys;
+  const fields = kind === 'client' ? [...keys,'pool','appLabel','callbackPath','logoutPath'] : keys;
   requireThat(config && typeof config === 'object' && !Array.isArray(config) &&
     Object.keys(config).every(k => fields.includes(k)), 'Unexpected identity setting. Never pass literal credentials.');
   const {account,region,domainPrefix,projectDomain,googleSecretArn,mfa='OPTIONAL'} = config;
@@ -107,8 +108,10 @@ function clientResources(config, names, scope, purpose) {
   checkPool(config,pool,scope);
   const host = appLabel + '.' + projectDomain;
   requireThat(host.length <= 253, 'Application hostname exceeds DNS limits.');
-  const CallbackUrl = 'https://' + host + '/auth/callback';
-  const LogoutUrl = 'https://' + host + '/';
+  const {callbackPath='/auth/callback',logoutPath='/'} = config;
+  const CallbackUrl = redirectUrl('https://' + host,callbackPath);
+  const LogoutUrl = redirectUrl('https://' + host,logoutPath);
+  requireThat(CallbackUrl !== LogoutUrl, 'Use separate callback and logout routes.');
   const UserPoolId = pool.UserPoolId;
   const ClientId = {Ref:'WebClient'};
   return {

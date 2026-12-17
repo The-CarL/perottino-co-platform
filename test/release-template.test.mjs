@@ -8,10 +8,10 @@ import { synthHosted } from '../infra/hosted.mjs';
 import { stageHostedTemplate } from '../scripts/stage-hosted-template.mjs';
 
 const readExample=async file=>JSON.parse(await readFile(new URL('../infra/'+file,import.meta.url),'utf8'));
-async function assembly(t, options = {}) {
+async function assembly(t, options = {}, environment) {
   const dir=await mkdtemp(join(tmpdir(),'perottino-release-test-'));t.after(()=>rm(dir,{recursive:true,force:true}));
   const c=await readExample('example-hosted.json'),p=await readExample('example-provenance.json');
-  if(options.factoryScopedNames)p.tags['factory:environment']='dev';
+  if(options.factoryScopedNames)p.tags['factory:environment']=environment ?? 'dev';
   const stack=synthHosted({...c,...options},p,dir);
   const content=JSON.stringify(stack.template)+'\n';
   await writeFile(stack.templateFullPath,content);
@@ -22,7 +22,11 @@ async function assembly(t, options = {}) {
 function provider(o,certificateOverrides={}) {
   const calls=[], policies=new Map();
   const iamError=code=>Object.assign(new Error(code),{code});
-  const bootstrap=o.existingDeployment ? 'factory-'+o.scope+'-r-runtime' : (o.resourceNamePrefix ?? 'perottino-co-example')+'-release-bootstrap';
+  const prefix=o.resourceNamePrefix ?? 'perottino-co-'+o.scope.slice(37);
+  const bootstrap=o.existingDeployment ? 'factory-'+o.scope+'-r-runtime' :
+    (o.factoryScopedNames?'factory-'+o.scope+'-r':prefix)+'-release-bootstrap';
+  const parameters={ResourceNamePrefix:prefix,ProjectScope:o.scope,
+    FactoryScopedNames:o.factoryScopedNames?(o.scope.length>40?'compact':'true'):'false'};
   const bucket='synthetic-release-bucket';
   let stored, publicBlock=true, account=o.account, damaged=false;
   async function request(service,op,...args) {
@@ -62,6 +66,7 @@ function provider(o,certificateOverrides={}) {
     if(service==='cloudformation'){
       assert.equal(arg('--stack-name'),bootstrap);
       return {Stacks:[{StackName:bootstrap,StackId:'arn:aws:cloudformation:'+o.region+':'+o.account+':stack/'+bootstrap+'/fixture',StackStatus:'CREATE_COMPLETE',
+        Parameters:Object.entries(parameters).map(([ParameterKey,ParameterValue])=>({ParameterKey,ParameterValue})),
         Tags:[{Key:'factory:s',Value:o.scope}],Outputs:[{OutputKey:'ReleaseTemplateBucketName',OutputValue:bucket},{OutputKey:'ImageRepositoryUri',OutputValue:o.registry}]}]};
     }
     assert.equal(service,'s3api');assert.equal(arg('--expected-bucket-owner'),o.account);assert.equal(arg('--bucket'),bucket);
@@ -81,7 +86,7 @@ function provider(o,certificateOverrides={}) {
     assert.equal(op,'head-object');assert.equal(arg('--checksum-mode'),'ENABLED');
     return damaged?{...stored,ChecksumSHA256:'wrong'}:stored;
   }
-  return {request,calls,policies,allowPublic:()=>{publicBlock=false;},wrongAccount:()=>{account='999999999999';},damageChecksum:()=>{damaged=true;}};
+  return {request,calls,policies,parameters,allowPublic:()=>{publicBlock=false;},wrongAccount:()=>{account='999999999999';},damageChecksum:()=>{damaged=true;}};
 }
 test('oversized CloudFormation template is pinned to verified bytes, target account and a reusable private S3 version',async t=>{
   const o=await assembly(t),s=provider(o);
@@ -119,7 +124,10 @@ test('release stages only the exact employee policies with provenance and reuses
   const receipt=await stageHostedTemplate(o,s.request);
   assert.ok(s.policies.size>0);
   const appArn=JSON.parse(o.content).Resources.ManagerFn.Properties.Environment.Variables.PEROTTINO_PROJECT_ROLE_POLICY_ARN;
-  assert.deepEqual([...s.policies.keys()],[...role.ManagedPolicyArns,appArn]);
+  const broker=JSON.parse(o.content).Resources.ManagerRole.Properties.ManagedPolicyArns;
+  assert.deepEqual(receipt.apiPolicyArns,broker);
+  assert.ok(broker.every(arn=>!role.ManagedPolicyArns.includes(arn)));
+  assert.deepEqual([...s.policies.keys()],[...role.ManagedPolicyArns,appArn,...broker]);
   assert.ok(!role.ManagedPolicyArns.includes(appArn));
   assert.deepEqual(receipt.workerPolicyArns,role.ManagedPolicyArns);
   assert.ok(s.calls.indexOf('get-policy-version')<s.calls.indexOf('put-object'));
@@ -194,13 +202,14 @@ test('release stops on an unapproved caller or an IAM read error and reconciles 
   };
   const receipt=await stageHostedTemplate(o,race);
   assert.equal(delayed,false);
-  assert.equal(s.calls.filter(op=>op==='create-policy').length,receipt.workerPolicyArns.length+1);
+  assert.equal(s.calls.filter(op=>op==='create-policy').length,receipt.workerPolicyArns.length+1+receipt.apiPolicyArns.length);
 });
 
 test('older assemblies without managed employee policies do not provision IAM resources',async t=>{
   const o=await assembly(t),s=provider(o);
   const template=JSON.parse(o.content);
   delete template.Resources.WorkerRole.Properties.ManagedPolicyArns;
+  delete template.Resources.ManagerRole;
   o.content=JSON.stringify(template);
   await writeFile(join(o.assembly,'Hosted.template.json'),o.content);
   const receipt=await stageHostedTemplate(o,s.request);
@@ -255,4 +264,25 @@ test('staging reconstructs a mapped HTTPS grant and rejects a different publishe
   const mock=provider(o);
   await assert.rejects(stageHostedTemplate(o,mock.request),/HTTPS publisher/);
   assert.ok(!mock.calls.includes('create-policy') && !mock.calls.includes('put-object'));
+});
+
+test('release rejects drift in employee API policy bindings before publishing',async t=>{
+  const o=await assembly(t),s=provider(o);
+  const template=JSON.parse(o.content);
+  template.Resources.ManagerRole.Properties.ManagedPolicyArns=template.Resources.WorkerRole.Properties.ManagedPolicyArns;
+  await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
+  await assert.rejects(stageHostedTemplate(o,s.request),/Employee API policy references/);
+  assert.ok(!s.calls.includes('create-policy') && !s.calls.includes('put-object'));
+});
+
+test('staging checks the bootstrap image policy naming mode before touching release resources',async t=>{
+  const o=await assembly(t,{factoryScopedNames:true},'staging');
+  for(const change of [{FactoryScopedNames:'true'},{ResourceNamePrefix:'another-env'},{ProjectScope:o.scope+'-other'}]){
+    const mock=provider(o);
+    Object.assign(mock.parameters,change);
+    await assert.rejects(stageHostedTemplate(o,mock.request),/Bootstrap naming/);
+    assert.deepEqual(mock.calls,['get-caller-identity','describe-stacks']);
+  }
+  const result=await stageHostedTemplate(o,provider(o).request);
+  assert.equal(result.stack,'factory-'+o.scope+'-r-company-runtime');
 });

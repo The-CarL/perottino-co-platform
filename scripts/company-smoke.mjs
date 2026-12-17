@@ -18,7 +18,7 @@ import {
   checkOwnerTools,
   checkProjectCreation,
   prepareProjectHandoff,
-  checkHandoffAndPromotion,
+  checkHandoffAndCapacity,
   checkBrowserControl,
 } from './portal-smoke.mjs';
 
@@ -356,7 +356,7 @@ export async function runCompanySmoke() {
 
     const second = await openPage(await startServer(), { width: 390, height: 844 }, '/chat');
     const mobile = second.page;
-    await checkHandoffAndPromotion({ page: mobile, nav, project: sourceProject, employeeId: engineer.id });
+    await checkHandoffAndCapacity({ page: mobile, nav });
     await checkBrowserControl({ page: mobile, nav });
     await nav(mobile, 'messages');
     await mobile.locator('#conversation-list').getByRole('button', { name: chief.name, exact: true }).click();
@@ -440,7 +440,7 @@ export async function runCompanySmoke() {
     assert.deepEqual(second.errors, []);
     await second.context.close();
     console.log(
-      'Company portal smoke passed for desktop, mobile, restart recovery, employee-owned agendas and evidence, private chat and mail, protected file versions, model configuration, hiring policy and promotion, payment-method enrollment and revocation, Git handoffs and browser takeover.',
+      'Company portal smoke passed for desktop, mobile, restart recovery, employee-owned agendas and evidence, private chat and mail, protected file versions, model configuration, hiring capacity, payment-method enrollment and revocation, Git handoffs and browser takeover.',
     );
   } finally {
     await browser?.close();

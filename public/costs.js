@@ -40,7 +40,7 @@ const usageDollars = n => n == null ? 'Unavailable' : n > 0 && n < 0.0001 ? '<$0
 
 function priceCoverage(row) {
   const calls=row.calls+row.subagentTurns, priced=row.pricedCalls+row.pricedSubagentTurns;
-  const partial=priced<calls || Boolean(row.partialCalls||row.legacyCalls||row.missingCacheCalls);
+  const partial=['partial','unpriced'].includes(row.pricingStatus) || priced<calls || Boolean(row.partialCalls||row.legacyCalls||row.missingCacheCalls);
   const text=calls?priced+' of '+calls+' calls priced ('+(100*priced/calls).toFixed(1)+'%)':'No recorded calls';
   return {partial,text};
 }
@@ -91,10 +91,12 @@ function modelUsageContent(report) {
   if (totals.legacyCalls) warnings.push('Older records may omit subagent usage or count employee tokens more than once.');
   if (missing) warnings.push(usageCount(missing)+(missing===1?' turn lacked':' turns lacked')+' token counts.');
   if (unpriced) warnings.push(usageCount(unpriced)+(unpriced===1?' turn had':' turns had')+' no matching rate.');
-  if (totals.missingCacheCalls) warnings.push('Missing cache counts use the full input price.');
+  if (totals.missingCacheCalls || (totals.missingWriteCalls && totals.inputTokens))
+    warnings.push('Input without a cache breakdown uses the ordinary input rate.');
+  if (totals.unpricedTokens) warnings.push(usageCount(totals.unpricedTokens)+' tokens have no price. Estimates include only priced usage.');
   result.append(el('p',{class:warnings.length?'error':'section-note'},[usageCoverage(totals),...warnings].join(' ')));
 
-  const columns=[['inputTokens','Input'],['cachedInputTokens','Cached'],['outputTokens','Output']];
+  const columns=[['inputTokens','Input'],['cachedInputTokens','Cache read'],['cacheWriteInputTokens','Cache write'],['outputTokens','Output']];
   const table=el('table',{class:'usage-table','aria-label':'Model usage by '+groupBy},
     el('thead',{},el('tr',{},el('th',{scope:'col'},usageDimensions[groupBy]),
       metrics.map(({label})=>el('th',{scope:'col'},label)),
@@ -119,12 +121,63 @@ function modelUsageContent(report) {
       ['Output tokens',usageCount(totals.outputTokens)],['Failed decisions',usageCount(totals.failedCalls)],['No known project',usageCount(totals.unallocatedCalls)],
       ['Reported cache writes',usageCount(totals.cacheWriteInputTokens)],
       ['Reported reasoning tokens',usageCount(totals.reasoningOutputTokens)],['Pricing basis',rateCard.version+' · '+rateCard.unit],
-      ...Object.entries(rateCard.profiles).map(([id,p])=>[id,usageDollars(p.input)+' input · '+
-        usageDollars(p.cachedInput)+' cached input · '+usageDollars(p.output)+' output'])]),
-    el('p',{},'The current rates apply to the selected period. Calls can be missing if reporting failed. '+
-      'Check AWS Billing for actual charges. The AWS report below can overlap with this estimate.'));
+    ]),
+    el('p',{},'Each day uses its effective UTC rates. The rate history below includes sources and assumptions. '+
+      'Check AWS Billing for actual charges. The AWS report can overlap with this estimate.'));
   result.append(table,assumptions);
   return result;
+}
+
+const rateFields=[['input','Input'],['cachedInput','Cache read'],['cacheWrite','Cache write'],['output','Output']];
+
+function editModelRate(rows,ids,original) {
+  const model=textControl('modelId',original?.modelId,{max:128});
+  const list=el('datalist',{id:'rate-models'},ids.map(value=>el('option',{value})));
+  model.setAttribute('list','rate-models');
+  const day=textControl('effectiveFrom',original?.effectiveFrom ?? new Date().toISOString().slice(0,10),{type:'date'});
+  const source=textControl('source',original?.source,{max:256});
+  const basis=optionSelect('provisional',[['true','Provisional'],['false','Confirmed rate']],String(original?.provisional??true));
+  // Editing corrects one dated entry. New periods require a distinct start date.
+  if(original) { model.readOnly=true; day.readOnly=true; }
+  const fields=rateFields.map(([key,title])=>field(title,textControl(key,original?.[key],
+    {type:'number',required:false,min:0,step:'any'})));
+  form(original?'Correct model rate':'Add model rate',[
+    list,field('Model or inference profile ID',model),field('Effective from (UTC)',day),
+    sectionNote('USD per million tokens. Leave unavailable rates blank. Enter 0 only for free usage.'),
+    ...fields,field('Rate source',source),field('Rate status',basis),
+    sectionNote(original?'Correcting this entry will change estimates for its historical period.':
+      'Applies to this model from the selected date until the next rate change.'),
+  ],'Save rate',saveAndClose(async data=>{
+    const modelId=model.value.trim();
+    if(!original && rows.some(row=>row.modelId===modelId && row.effectiveFrom===day.value))
+      throw new Error('A rate already exists for this model and date. Open it in rate history to correct it.');
+    const prices=Object.fromEntries(rateFields.map(([key])=>[key,data.get(key)===''?null:Number(data.get(key))]));
+    await change('cost.rates.set',{modelId,effectiveFrom:day.value,source:source.value,provisional:basis.value==='true',
+      expectedVersion:original?.version??0,...prices});
+  }));
+}
+
+function modelRatesPanel(token) {
+  const output=el('div',{'aria-live':'polite'});
+  const view=btn('Manage rates',async()=>{
+    view.disabled=true;
+    try {
+      const [{rates},config]=await Promise.all([api('cost.rates'),api('settings.get',{scope:'company'}).catch(()=>null)]);
+      if(token!==revision)return;
+      const ids=[...new Set([...(config?.modelIds??[]),...rates.map(r=>r.modelId)])].sort();
+      const rows=[...rates].sort((a,b)=>b.effectiveFrom.localeCompare(a.effectiveFrom)||a.modelId.localeCompare(b.modelId));
+      const add=btn('Add rate',()=>editModelRate(rows,ids),{class:'primary'});
+      output.replaceChildren(add,resourceList(rows,r=>{
+        const prices=rateFields.map(([key,title])=>title+' '+(r[key]===null?'unknown':'$'+r[key])).join(' · ');
+        return rowChoice(r.modelId+' · '+r.effectiveFrom,prices+' · '+(r.provisional?'Provisional · ':'')+r.source,
+          ()=>editModelRate(rows,ids,r),el('span',{},'Correct'));
+      },'No model rates configured.'));
+      view.hidden=true;
+    } finally { view.disabled=false; }
+  });
+  return panel('Model rate history',el('div',{class:'panel-pad stack'},
+    sectionNote('USD per million tokens by exact model ID and UTC start date. These rates affect estimates only.'),
+    view,output));
 }
 
 function modelUsagePanel(token) {
@@ -165,7 +218,7 @@ function modelUsagePanel(token) {
 
 async function companyCostsPage(body,token) {
   const plan=el('div',{class:'ops-body'},sectionNote('Checking spend coverage…'));
-  body.append(panel('Assessment spend',plan),modelUsagePanel(token));
+  body.append(panel('Assessment spend',plan),modelUsagePanel(token),modelRatesPanel(token));
   void spendView(plan).catch(error=>plan.replaceChildren(el('p',{class:'error'},error.message)));
   const start=textControl('start','',{type:'date'}),end=textControl('end','',{type:'date'});
   const result=el('div',{'aria-live':'polite'});
@@ -236,8 +289,8 @@ async function spendView(target) {
     el('p',{class:'billing-observation'},'Tagged AWS spend · Run the AWS report below to check the latest billing date.'),
     sectionNote('Rates are provisional. Billing lags and can overlap with model costs. The model allowance is a planning amount, not an AWS spending limit. Daily averages require a full day.'),
     el('strong',{},'Rate coverage'),
-    ...info.models.map(m=>el('div',{class:m.priced?'sub':'health-warning'},m.id+' · '+(m.priced?'Priced':'Unpriced'))));
-  if(missing.length)target.append(el('p',{class:'health-warning'},'Add rates before enabling '+missing.join(', ')+'.'));
+    ...info.models.map(m=>el('div',{class:m.priced?'sub':'health-warning'},m.id+' · '+(m.priced?'Priced':m.pricingStatus==='partial'?'Partially priced':'Unpriced'))));
+  if(missing.length)target.append(el('p',{class:'health-warning'},'Review model rates for '+missing.join(', ')+'. Unpriced usage is excluded from estimates.'));
   if(info.runId)target.append(btn('Set model allowance',()=>{
     const control=textControl('usd',allowance??'',{type:'number',step:'0.01',min:0.01,required:false});
     form('Model allowance',[field('Current run allowance (USD)',control),

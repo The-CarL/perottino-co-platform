@@ -16,7 +16,7 @@ import { eventRows, validGuidance } from './company-events.mjs';
 
 import { createCompanyCosts } from './company-costs.mjs';
 import { createCompanyFiles } from './company-files.mjs';
-import { modelRateCard } from './model-rates.mjs';
+import { modelPricingStatus,profilesOn,readModelRates } from './model-rates.mjs';
 import { createOperations } from './owner-operations.mjs';
 import { createSettings } from './company-settings.mjs';
 import { createKnowledge } from './company-knowledge.mjs';
@@ -45,9 +45,9 @@ function paging(input) {
 function value({ pk, sk, version, ...rest }) { return rest; }
 function profile(row) {
   if (!row) throw problem(404, 'Employee not found.');
-  const { id, name, handle, role, managerId, desiredState = 'active', canHire } = row;
+  const { id, name, handle, role, managerId, desiredState = 'active' } = row;
   const activeStatus = row.taskArn ? 'Task registered' : row.taskArn === null ? 'Starting employee task' : 'Active';
-  return { id, name, handle, role, managerId: managerId ?? null, isCeo:isChiefExecutive(row), canHire: Boolean(canHire), desiredState,
+  return { id, name, handle, role, managerId: managerId ?? null, isCeo:isChiefExecutive(row), canHire: desiredState === 'active', desiredState,
     runtimeStatus: row.runtimeStatus ?? (desiredState === 'active' ? activeStatus : desiredState) };
 }
 
@@ -56,7 +56,6 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
   const listEmployees = () => store.listEmployees ? store.listEmployees() : store.directory();
   const ceoId = () => store.ceoId ? store.ceoId() : 'ceo';
   const costs = createCompanyCosts({ records, employee, getRun, rateCard:adapters.rateCard, report:adapters.costReport });
-  const ops=createOperations({records,operations,getRun,employeeLimit,rateCard:adapters.rateCard,modelIds:adapters.modelIds});
   const conversations = createConversations({ records, employee, getRun });
   async function canReadSource(actor, source) {
     try { await conversations.execute(actor,'messages.get',source); return true; }
@@ -65,6 +64,8 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
   const governance = createGovernance({records,store});
   const files = adapters.blobs && createCompanyFiles({records,blobs:adapters.blobs,employee,listEmployees});
   const settings = createSettings({records,employee,modelCatalog:adapters.modelCatalog,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
+  const ops=createOperations({records,operations,getRun,employeeLimit,rateCard:adapters.rateCard,
+    readinessModels:async()=>settings.readinessModelIds(await listEmployees())});
   const mail = createCompanyMail({records,store,getRun,attachments:files && createMailAttachments(files),...adapters.mail,transport:adapters.mailTransport?.(records)});
   const inbox=residentInbox({conversations,mail,records});
   function checkLease(actor,source,token) {
@@ -80,9 +81,9 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
   const payments=createPayments({records,projects,slots:adapters.paymentSlots});
   const knowledge = createKnowledge({records,employee,files,conversations,projects});
   const browser = adapters.browser?.({records,employee,ceoId,files});
-  async function directoryProfile(row,canHire=governance.canHire) {
+  function directoryProfile(row) {
     const person=profile(row);
-    return {...person,canHire:person.desiredState !== 'fired' && await canHire(person.id),soulPath:'agents/'+person.handle+'/SOUL.md',
+    return {...person,soulPath:'agents/'+person.handle+'/SOUL.md',
       email:person.handle+'@'+(adapters.mail?.domain ?? 'company.invalid')};
   }
   // A turn can outlive its owner guidance or delivery lease. Use the same
@@ -106,8 +107,8 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
   const journal = makeCompanyJournal({ records, decisionChecks });
   async function directory(pulses, actor) {
     const rows = store.listEmployees ? await store.listEmployees() : await Promise.all((await store.directory()).map(person => employee(person.id)));
-    const {canHire,hiringCapacity}=await governance.hiringDirectory(actor,rows,employeeLimit);
-    const agents = await Promise.all(rows.map(row=>directoryProfile(row,canHire)));
+    const hiringCapacity=governance.hiringCapacity(actor,rows,employeeLimit);
+    const agents = rows.map(directoryProfile);
     if (pulses && store.getPulse) {
       for (let i = 0; i < rows.length; i += 16) {
         await Promise.all(rows.slice(i,i + 16).map(async (row, j) => {
@@ -176,14 +177,14 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       requireOwner(actor);
       return {links:adapters.observability ?? null};
     }
-    if (op==='application.role' || op==='application.ecs') {
+    if (op==='application.role' || op==='application.ecs' || op==='application.mapping') {
       requireAgent(actor);
       const requestId=uniqueRequest(input.requestId);
       if (Object.keys(input).some(k=>k!=='requestId' && !Object.hasOwn(capabilityFields[op],k)))
         throw problem(400,'Invalid application request.');
       if (!(await settings.effective(actor,{})).settings.networkAccess)
         throw problem(403,'Network access is disabled for this employee.');
-      const run=op==='application.role' ? adapters.projectRoles : adapters.projectEcs;
+      const run=op==='application.role' ? adapters.projectRoles : op==='application.mapping' ? adapters.projectMapping : adapters.projectEcs;
       if (!run) throw problem(503,'Application operation is not configured.');
       try {
         return await run({...input,agentId:actor});
@@ -213,8 +214,9 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
     if(op.startsWith('payment.')) return payments.execute(actor,op,input);
     if(op==='settings.get' && actor==='owner') {
       const current=await settings.execute(actor,op,input);
-      const {profiles}=adapters.rateCard ?? modelRateCard;
-      return {...current,unpriced:current.modelIds.filter(id=>!Object.hasOwn(profiles,id))};
+      const profiles=profilesOn((await readModelRates(records,adapters.rateCard)).rates);
+      return {...current,unpriced:current.modelIds.filter(id=>modelPricingStatus(profiles[id])==='unpriced'),
+        partiallyPriced:current.modelIds.filter(id=>modelPricingStatus(profiles[id])==='partial')};
     }
     if(op.startsWith('settings.')) return settings.execute(actor,op,input);
     if(op.startsWith('knowledge.')) return knowledge.execute(actor,op,input);
@@ -231,7 +233,6 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
         !(await settings.effective(actor,{})).settings.networkAccess) throw problem(403,'Network access is disabled for this employee.');
       return browser.execute(actor,op,input);
     }
-    if(/^(policy|promotion|grant|governance)\./.test(op)) return governance.execute(actor,op,input);
     if (op === 'company.overview') {
       requireOwner(actor);
       const [roster, goals, tasks, feed] = await Promise.all([directory(true), work.execute(actor,'goal.list',{limit:100}),

@@ -13,8 +13,8 @@ Parameters:
   FactoryScopedNames:
     Type: String
     Default: 'false'
-    AllowedValues: ['false', 'true']
-    Description: Use the factory IAM boundary prefix for Lambda function ARNs. Requires ProjectScope of at most 40 characters. Run hosted synthesis before updating this policy.
+    AllowedValues: ['false', 'true', 'compact']
+    Description: Use the mode from infra/naming.mjs. Guarded environments of 1-3 characters use true and 4-7 characters use compact.
   ProjectScope:
     Type: String
     MinLength: 38
@@ -24,6 +24,7 @@ Parameters:
 Conditions:
   KeepExistingNames: !Equals [!Ref ExistingDeployment, 'true']
   UseFactoryNames: !Equals [!Ref FactoryScopedNames, 'true']
+  UseCompactNames: !Equals [!Ref FactoryScopedNames, 'compact']
 Resources:
   Images:
     Type: AWS::ECR::Repository
@@ -51,28 +52,36 @@ Resources:
               - ecr:GetDownloadUrlForLayer
             Condition:
               ArnEquals:
-                aws:SourceArn:
-                  - !Sub
-                    - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-owner-console'
-                    - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
-                  - !Sub
-                    - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-owner-api'
-                    - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
-                  - !Sub
-                    - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-employee-api'
-                    - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
-                  - !Sub
-                    - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-agent-factory'
-                    - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
-                  - !Sub
-                    - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-github-review'
-                    - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
-                  - !Sub
-                    - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-mail-inbound'
-                    - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
-                  - !Sub
-                    - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-mail-outbound'
-                    - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
+                aws:SourceArn: !If
+                  - UseCompactNames
+                  - - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-console'
+                    - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-owner-api'
+                    - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-agent-api'
+                    - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-factory'
+                    - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-gh-review'
+                    - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-mail-in'
+                    - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:factory-${ProjectScope}-r-mail-out'
+                  - - !Sub
+                      - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-owner-console'
+                      - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
+                    - !Sub
+                      - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-owner-api'
+                      - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
+                    - !Sub
+                      - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-employee-api'
+                      - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
+                    - !Sub
+                      - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-agent-factory'
+                      - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
+                    - !Sub
+                      - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-github-review'
+                      - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
+                    - !Sub
+                      - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-mail-inbound'
+                      - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
+                    - !Sub
+                      - 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-mail-outbound'
+                      - Prefix: !If [UseFactoryNames, !Sub 'factory-${ProjectScope}-r', !Ref ResourceNamePrefix]
           - !If
             - KeepExistingNames
             - Sid: LegacyLambdaImageRetrieval

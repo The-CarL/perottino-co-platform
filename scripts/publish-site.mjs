@@ -17,11 +17,11 @@ export function siteTarget(args, env) {
     PEROTTINO_PROJECT_AWS_PREFIX: prefix, PEROTTINO_PROJECT_AWS_SCOPE: scope,
     PEROTTINO_PROJECT_HTTPS_SITES: sites, PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN: publisher } = env;
   const account = publisher?.split(':')[4];
-  check(region === 'us-east-1' && /^\d{12}$/.test(account ?? '') && sites &&
+  check(/^[a-z]{2}-[a-z]+-\d+$/.test(region) && /^\d{12}$/.test(account ?? '') && sites &&
     /^apps\.[a-z0-9.-]+$/.test(domain) && /^Z[A-Z0-9]{5,32}$/.test(zoneId) &&
     prefix === 'factory-' + scope + '-r-work-' && dnsPrefix === prefix + 'dns-' &&
     role === 'arn:aws:iam::' + account + ':role/factory/' + scope + '/dns/factory-' + scope + '-r-dns' &&
-    publisher === 'arn:aws:lambda:us-east-1:' + account + ':function:factory-' + scope + '-r-app-https',
+    publisher === 'arn:aws:lambda:' + region + ':' + account + ':function:factory-' + scope + '-r-app-https',
     'No valid operator-installed application HTTPS configuration.');
   const { functionName } = JSON.parse(sites).find(site => site.host === host) ?? {};
   check(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host) && functionName?.startsWith(prefix) &&

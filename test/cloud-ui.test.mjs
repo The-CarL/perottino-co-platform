@@ -213,7 +213,7 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   // A stale decision queue is refreshed alongside the agendas. No mailbox,
   // approval action or live GitHub check is needed to discover the new item.
   await page.getByText('1 awaiting action',{exact:true}).waitFor();
-  const expected=['directory','agenda.summaries','activity.timeline','payment.list','promotion.list','reorg.list','project.list'];
+  const expected=['directory','agenda.summaries','activity.timeline','payment.list','reorg.list','project.list'];
   assert.deepEqual(new Set(visited.slice(beforeHidden)),new Set(expected.map(op=>'/api/company/'+op)));
   await agendaLink.click();
   await page.getByText('Publish service bulletin',{exact:true}).waitFor();

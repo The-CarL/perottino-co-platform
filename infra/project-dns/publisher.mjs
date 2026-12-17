@@ -54,7 +54,7 @@ export function publisherTemplate(config, provenance) {
     Role: { 'Fn::GetAtt': ['PublisherRole', 'Arn'] }, Tags: tags('Publisher', names.label('app-https')),
     Code: { ZipFile: readFileSync(new URL('./publisher.cjs', import.meta.url), 'utf8') },
     Environment: { Variables: {
-      ACCOUNT: account, DOMAIN: domain, SCOPE: scope, CERTIFICATE: certificateArn, PLACEHOLDER: placeholder,
+      ACCOUNT: account, REGION: config.region, DOMAIN: domain, SCOPE: scope, CERTIFICATE: certificateArn, PLACEHOLDER: placeholder,
       SITES: { 'Fn::Sub': JSON.stringify(sites.map(({ host, functionName, id }) => ({
         host, functionName, id: '${' + id + '}',
       }))) },

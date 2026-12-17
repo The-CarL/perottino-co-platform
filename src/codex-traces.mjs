@@ -14,7 +14,7 @@ const counts=['input_tokens','output_tokens','cached_input_tokens','cache_write_
 const accepted=new Set(['thread.id','turn.id','model','codex.turn.reasoning_effort',
   ...counts.map(field=>'codex.turn.token_usage.'+field)]);
 
-function readTurn(attributes) {
+function readTurn(attributes,selection) {
   if (!Array.isArray(attributes) || attributes.length>128) return;
   const values=new Map();
   for (const attr of attributes) {
@@ -43,7 +43,8 @@ function readTurn(attributes) {
   }
   if (usage.cached_input_tokens>usage.input_tokens || usage.cache_write_input_tokens>usage.input_tokens ||
       usage.reasoning_output_tokens>usage.output_tokens) return;
-  const selected=reasoningEffort!=='default' && supportedEfforts(model).includes(reasoningEffort);
+  const capability=selection?.model===model ? selection.capability : undefined;
+  const selected=reasoningEffort!=='default' && supportedEfforts(model,capability).includes(reasoningEffort);
   return {threadId,turnId,model,...(selected && {reasoningEffort}),usage};
 }
 
@@ -56,7 +57,7 @@ function collect(batch,state) {
   for (const resource of list(batch?.resourceSpans)) for (const scope of list(resource?.scopeSpans)) for (const span of list(scope?.spans)) {
     // handle_responses also carries counts for the same work.
     if (span?.name!=='session_task.turn') continue;
-    const turn=readTurn(span.attributes);
+    const turn=readTurn(span.attributes,state.selection);
     if (!turn) { state.partial=true; continue; }
     const key=turn.threadId+'/'+turn.turnId;
     const prior=state.turns.get(key);
@@ -69,7 +70,7 @@ function collect(batch,state) {
 
 // One private listener per CLI home, reused for sequential SDK invocations.
 // The exporter flushes before process exit. Never block work on a late batch.
-export async function openCodexTraces() {
+export async function openCodexTraces(selection) {
   const path='/'+randomUUID();
   let active;
   const server=createServer({maxHeaderSize:4096,headersTimeout:3000,requestTimeout:5000,connectionsCheckingInterval:1000},
@@ -108,7 +109,7 @@ export async function openCodexTraces() {
   const endpoint='http://127.0.0.1:'+server.address().port+path;
   return {
     config:{log_user_prompt:false,trace_exporter:{'otlp-http':{endpoint,protocol:'json'}}},
-    begin(){active={turns:new Map(),partial:false,pending:0};},
+    begin(){active={selection,turns:new Map(),partial:false,pending:0};},
     async finish() {
       const state=active;
       active=undefined;

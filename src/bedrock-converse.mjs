@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { createServer } from 'node:http';
 import { BedrockRuntimeClient, ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
 import { fromHttp } from '@aws-sdk/credential-provider-http';
-import { reasoningFields } from './bedrock-models.mjs';
+import { bedrockCapabilities, reasoningFields } from './bedrock-models.mjs';
 
 const digest = value => createHash('sha256').update(value).digest();
 const validName = name => typeof name==='string' && /^[a-zA-Z0-9_-]{1,64}$/.test(name);
@@ -20,7 +20,7 @@ function decode(text) {
 
 // Converse has a flat tool namespace. Return the original namespace to Codex,
 // including on parallel calls. Freeform tools have a single raw input string.
-function toolsFor(tools,model) {
+function toolsFor(tools,adapter) {
   const specs = [], names = new Map(), aliases = new Map();
   function add(tool, namespace) {
     requireValue(['function','custom'].includes(tool.type) && validName(tool.name));
@@ -35,7 +35,7 @@ function toolsFor(tools,model) {
     requireValue(object(schema) && schema.type==='object');
     // Nova accepts only type, properties and required at the root of its
     // input schema. Preserve the CLI's strict argument check on the way back.
-    const json = /(?:^|\.)amazon\.nova-/.test(model)
+    const json = adapter==='nova' || adapter==='nova-reasoning'
       ? {type:'object',properties:schema.properties ?? {},...(schema.required && {required:schema.required})}
       : schema;
     const description = [tool.description?.trim() || name,custom && tool.format?.definition].filter(Boolean).join('\n');
@@ -195,7 +195,7 @@ async function parseRequest(req) {
   return decode(Buffer.concat(chunks).toString('utf8'));
 }
 
-export async function startConverseBridge({model,region,reasoningEffort,maxTokens=4096,client}) {
+export async function startConverseBridge({model,region,capability=bedrockCapabilities(model),reasoningEffort,maxTokens=4096,client}) {
   requireValue(typeof model==='string' && model && Number.isSafeInteger(maxTokens) && maxTokens>0);
   const apiKey = randomBytes(32).toString('hex');
   const expected = digest('Bearer '+apiKey);
@@ -217,10 +217,10 @@ export async function startConverseBridge({model,region,reasoningEffort,maxToken
       const body = await parseRequest(req);
       requireValue(body?.model===model && !body.previous_response_id,'Model or conversation mismatch.');
       requireValue(!body.tools || Array.isArray(body.tools));
-      const {specs,names,aliases} = toolsFor(body.tools ?? [],model);
+      const {specs,names,aliases} = toolsFor(body.tools ?? [],capability.adapter);
       const thread = req.headers['thread-id'] ?? '';
       const request = conversation(body,aliases,history,thread);
-      const additionalModelRequestFields = reasoningFields(model,reasoningEffort);
+      const additionalModelRequestFields = reasoningFields(model,reasoningEffort,capability);
       // Nova 2 Lite high reasoning manages its own output-token budget.
       const managesBudget = additionalModelRequestFields?.reasoningConfig?.maxReasoningEffort==='high';
       const input = {modelId:model,...request,...(!managesBudget && {inferenceConfig:{maxTokens}}),

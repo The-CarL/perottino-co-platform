@@ -3,14 +3,21 @@ Description: Retained writer and reviewer credential slots for employee checkout
 Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
+Parameters:
+  ResourceNamePrefix:
+    Type: String
+    Default: perottino-co
+    MaxLength: 32
+    AllowedPattern: '[a-z][a-z0-9]*(?:-[a-z0-9]+)*'
+    Description: Retain the default for the original shared secrets. Choose a distinct prefix for an independent installation.
 Resources:
   ProjectsGitToken:
     Type: AWS::SecretsManager::Secret
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      Name: /perottino-co/github/pat
-      Description: Fine-grained GitHub token for The-CarL/perottino-co-projects. Owner supplies the value separately.
+      Name: !Sub '/${ResourceNamePrefix}/github/pat'
+      Description: Fine-grained GitHub token for the configured projects repository. Owner supplies the value separately.
   ProjectsGitReviewer:
     Type: AWS::SecretsManager::Secret
     DeletionPolicy: Retain
@@ -21,7 +28,7 @@ Resources:
         must:
           - The owner supplies the credential value separately.
     Properties:
-      Name: /perottino-co/github/reviewer
+      Name: !Sub '/${ResourceNamePrefix}/github/reviewer'
       Description: GitHub App signing credentials for independent project PR reviews. The owner supplies the App ID, installation ID and private key.
 Outputs:
   ProjectsGitTokenArn:

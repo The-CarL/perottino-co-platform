@@ -1,3 +1,4 @@
+import { projectManagedPolicies } from '../infra/project-permissions.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -93,7 +94,7 @@ test('two commercial accounts synthesize independently, including optional HTTPS
   const templateJson=JSON.stringify(to.template);
   const costEndpointArn='arn:aws:ce:us-east-1:222222222222:/GetCostAndUsage';
   assert.ok(templateJson.includes(costEndpointArn));
-  assert.doesNotMatch(templateJson.replace(costEndpointArn,''), /111111111111\.dkr|:111111111111:|us-east-1|carloperottino\.com/);
+  assert.doesNotMatch(templateJson.replaceAll(costEndpointArn,''), /111111111111\.dkr|:111111111111:|us-east-1|carloperottino\.com/);
   const r = to.template.Resources;
   assert.deepEqual(props(r, 'Domain').DomainNameConfigurations, [{ CertificateArn: config.customDomain.certificateArn,
     EndpointType: 'REGIONAL', SecurityPolicy: 'TLS_1_2' }]);
@@ -273,7 +274,14 @@ test('employees can inspect stack policies only for project stacks, with no stac
     const policyAccess = [];
     for (const [id, resource] of Object.entries(r)) {
       if (resource.Type !== 'AWS::IAM::Role') continue;
-      for (const statement of grants(r, id)) {
+      const statements=grants(r,id).slice();
+      if(id==='WorkerRole') {
+        const scope=worker.Environment.find(v=>v.Name==='PEROTTINO_SCOPE').Value;
+        const managed=projectManagedPolicies({...config,scope});
+        assert.deepEqual(props(r,id).ManagedPolicyArns,managed.map(p=>p.arn));
+        statements.push(...managed.flatMap(p=>p.document.Statement));
+      }
+      for (const statement of statements) {
         for (const action of [statement.Action].flat()) {
           if (action.endsWith('StackPolicy')) policyAccess.push([id, statement.Effect, action, statement.Resource]);
         }
@@ -398,13 +406,14 @@ test('browser authorization stays with the owner and employee broker across conf
   assert.deepEqual(env.find(e=>e.Name==='PEROTTINO_BROWSER_VIA_BROKER'), {Name:'PEROTTINO_BROWSER_VIA_BROKER',Value:'1'});
   assert.ok(!actions(r,'WorkerRole').some(a=>a.startsWith('bedrock-agentcore:')));
   assert.ok(!actions(r,'WebRole').includes('bedrock-agentcore:StartBrowserSession'));
-  assert.ok(actions(r,'FactoryRole').includes('bedrock-agentcore:StartBrowserSession'));
+  assert.ok(!actions(r,'FactoryRole').includes('bedrock-agentcore:StartBrowserSession'));
+  for (const role of ['OwnerRole','ManagerRole']) assert.ok(actions(r,role).includes('bedrock-agentcore:StartBrowserSession'));
   for (const fn of ['OwnerFn','ManagerFn']) assert.equal(props(r,fn).Environment.Variables.PEROTTINO_BROWSER_MONTHLY_MINUTES,undefined);
 });
 
 test('only the company broker can prepare scoped payment slots, with no credential value permissions',t=>{
   const resources=render(t).template.Resources;
-  const statements=grants(resources,'FactoryRole').filter(s=>[s.Resource].flat().some(a=>typeof a==='string' && a.includes('/payment-methods/')));
+  const statements=grants(resources,'OwnerRole').filter(s=>[s.Resource].flat().some(a=>typeof a==='string' && a.includes('/payment-methods/')));
   assert.equal(statements.length,2);
   const setup=statements.find(s=>[s.Action].flat().includes('secretsmanager:CreateSecret'));
   const metadata=statements.find(s=>s.Action==='secretsmanager:DescribeSecret');
@@ -417,7 +426,11 @@ test('only the company broker can prepare scoped payment slots, with no credenti
   assert.deepEqual(setup.Resource,[base+'company/pm-*',base+'p-*/pm-*']);
   assert.deepEqual(metadata.Resource,setup.Resource);
   for(const [key,role] of Object.entries(resources)) {
-    if(role.Type!=='AWS::IAM::Role' || key==='FactoryRole')continue;
+    if(role.Type!=='AWS::IAM::Role' || key==='OwnerRole')continue;
+    if(key==='ManagerRole') {
+      assert.deepEqual(grants(resources,key).filter(s=>JSON.stringify(s.Resource).includes('/payment-methods/')),[metadata]);
+      continue;
+    }
     assert.ok(!grants(resources,key).some(s=>JSON.stringify(s.Resource).includes('/payment-methods/')));
   }
 });
@@ -449,14 +462,14 @@ test('dynamic Bedrock discovery reaches the owner API while only employees can i
   ]);
   assert.equal(env('WebFn').PEROTTINO_FACTORY_OWNER_ARN,
     'arn:aws:lambda:us-east-1:111111111111:function:'+props(r,'OwnerFn').FunctionName);
-  assert.deepEqual(props(r, 'OwnerFn').Role,att('FactoryRole','Arn'));
-  const [discovery] = bedrock('FactoryRole');
+  assert.deepEqual(props(r, 'OwnerFn').Role,att('OwnerRole','Arn'));
+  const [discovery] = bedrock('OwnerRole');
   assert.equal(discovery.Resource, '*');
   assert.deepEqual(discovery.Condition.StringEquals, {'aws:RequestedRegion':config.region});
-  assert.deepEqual(actions(r, 'FactoryRole').filter(a=>a.startsWith('bedrock:')),
+  assert.deepEqual(actions(r, 'OwnerRole').filter(a=>a.startsWith('bedrock:')),
     ['bedrock:ListFoundationModels','bedrock:ListInferenceProfiles']);
   for (const [id, resource] of Object.entries(r).filter(([,v])=>v.Type==='AWS::IAM::Role')) {
-    if (!['WorkerRole','FactoryRole'].includes(id)) assert.deepEqual(bedrock(id), []);
+    if (!['WorkerRole','OwnerRole'].includes(id)) assert.deepEqual(bedrock(id), []);
     assert.deepEqual(actions(r,id).filter(a=>a.startsWith('aws-marketplace:')), []);
     assert.equal(resource.Properties.PermissionsBoundary,config.permissionsBoundaryArn);
   }
@@ -472,4 +485,20 @@ test('Bedrock catalog size never scales the template, static deployments keep ex
     {...dynamic,bedrockModel:'https://example.com'}, {...dynamic,bedrockModel:'broken,ids'}]) {
     assert.throws(()=>render(t,config),/Invalid hosted configuration/);
   }
+});
+
+test('separate API and lifecycle roles keep project grants off the owner and reconciler',t=>{
+  const r=render(t,{...sample(),bedrockCatalog:true}).template.Resources;
+  for (const [fn,role] of [['FactoryFn','FactoryRole'],['OwnerFn','OwnerRole'],['ManagerFn','ManagerRole']]) {
+    assert.deepEqual(props(r,fn).Role,att(role,'Arn'));
+    assert.ok(actions(r,role).includes('ecs:RunTask'));
+    assert.equal(actions(r,role).includes('iam:CreateRole'),role==='ManagerRole');
+    assert.equal(actions(r,role).includes('secretsmanager:CreateSecret'),role==='OwnerRole');
+    assert.ok(!actions(r,role).includes('secretsmanager:GetSecretValue'));
+    const gate=grants(r,role).find(s=>s.Condition?.['ForAllValues:StringLike']?.['dynamodb:LeadingKeys']?.includes('COMPANY#GATE'));
+    assert.equal(gate.Action.includes('dynamodb:PutItem'),role!=='ManagerRole');
+    assert.ok(JSON.stringify(props(r,role).Policies).length<10240);
+  }
+  assert.equal(props(r,'ManagerRole').ManagedPolicyArns.length,2);
+  assert.ok(!props(r,'FactoryRole').ManagedPolicyArns && !props(r,'OwnerRole').ManagedPolicyArns);
 });

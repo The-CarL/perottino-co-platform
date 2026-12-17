@@ -8,9 +8,9 @@ export function siteBindings({ account, region, scope, certificateArn, sites }) 
   const names = infrastructureNames(scope, { factoryScopedNames: true });
   const prefix = names.name('work') + '-';
   const name = names.name('app-https');
-  if (region !== 'us-east-1' || !/^\d{12}$/.test(account) || name.length > 64 ||
+  if (typeof region !== 'string' || !/^(us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-\d+$/.test(region) || !/^\d{12}$/.test(account) || name.length > 64 ||
       !Array.isArray(sites) || sites.length < 1 || sites.length > 10) {
-    throw new Error('Provide one to ten application sites in us-east-1.');
+    throw new Error('Provide one to ten application sites in the installation region.');
   }
   const labels = new Set(), functions = new Set();
   const mappings = sites.map(site => {

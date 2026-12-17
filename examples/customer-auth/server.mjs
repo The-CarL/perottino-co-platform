@@ -31,7 +31,7 @@ export function createExample(config,options) {
       if (url.origin !== base.origin || !req.url.startsWith('/')) throw Error();
       const request = new Request(url,{method:req.method,headers:req.headers});
       const response = await auth.handle(request) ?? (
-        url.pathname === '/' && req.method === 'GET'
+        (url.pathname === '/' || url.pathname === base.pathname) && req.method === 'GET'
           ? home(!!auth.viewer(request),url.searchParams.get('signin') === 'retry',config.GoogleEnabled === 'true')
           : new Response('Not found.',{status:404}));
       for (const [k,v] of response.headers) if (k !== 'set-cookie') res.setHeader(k,v);

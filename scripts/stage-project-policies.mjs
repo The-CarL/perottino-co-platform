@@ -1,3 +1,4 @@
+import { employeeApiPolicies } from '../infra/employee-api-policies.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { resourceTags } from '../infra/foundation.mjs';
@@ -41,6 +42,10 @@ export async function stageProjectPolicies(target, worker, identity, request) {
   const app = applicationRolePolicy(target);
   check(target.applicationRolePolicyArn === app.arn, 'Unexpected application runtime policy.');
   policies.push(app);
+  const apiPolicies=employeeApiPolicies(target);
+  check(isDeepStrictEqual(target.apiPolicyArns,apiPolicies.map(p=>p.arn)),
+    'Employee API policy references differ from the selected release.');
+  policies.push(...apiPolicies);
   const tags = releaseTags(worker.Properties.Tags, target);
   const ownership = ['factory:s', 'factory:managed-by', 'factory:project-id', 'factory:environment',
     'factory:source-repo', 'factory:provenance-version', 'perottino:assessment', 'perottino:purpose'];

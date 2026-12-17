@@ -666,7 +666,7 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     const [company, caller, run] = await Promise.all([state.company(), store.employee(event.callerId), state.run(event.callerId)]);
     if (!allowed(company) || !run?.capability || run.epoch !== company.epoch ||
         run.revision !== company.deployment?.revision || !['launching','started'].includes(run.stage) ||
-        caller?.desiredState !== 'active' || (event.operation !== 'company' && !caller.canHire) ||
+        caller?.desiredState !== 'active' ||
         caller.generation !== event.generation || run.generation !== event.generation ||
         typeof event.taskArn !== 'string' || !event.taskArn || typeof event.capability !== 'string' ||
         event.capability.length !== run.capability.length || !timingSafeEqual(hash(event.capability),hash(run.capability)))

@@ -1,4 +1,4 @@
-import { validBedrockId, supportedEfforts } from './bedrock-models.mjs';
+import { bedrockAdapters, bedrockCapabilities, catalogModel, validBedrockId, validModelCapabilities } from './bedrock-models.mjs';
 import { defaultCompanyPrinciples } from './company-principles.mjs';
 import { createHash } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
@@ -19,6 +19,25 @@ const toggles=['networkAccess','autoContinue','inboxAwareness','inactivityRecove
 const text=value=>typeof value==='string' && value.isWellFormed() && value.trim().length>0 && value.length<=textLimit;
 const between=(value,min,max)=>Number.isInteger(value) && value>=min && value<=max;
 const historyKey=revision=>String(1e12-revision);
+
+function selectedModels(settings) {
+  return [...Object.entries(settings).filter(([k,v])=>v && (k==='modelId'||k.endsWith('ModelId'))).map(([,id])=>id),
+    ...(settings.preferenceLimits?.modelId ?? [])];
+}
+
+// Decorate a copy. Discovery is cached across requests and must never cache
+// company overrides or caller-specific settings alongside regional metadata.
+function configuredCatalog(catalog,overrides={},configured=[],bindings={}) {
+  const decorate=row=>catalogModel(row.foundationId || !bindings[row.id] ? row :
+    {...row,foundationId:bindings[row.id]},overrides);
+  const models=catalog.models.map(decorate);
+  const known=new Set(models.map(m=>m.id));
+  for(const id of new Set([...configured,...Object.keys(overrides)])) {
+    if(!known.has(id) && validBedrockId(id))
+      models.push(decorate({id,name:id,provider:'Bedrock',kind:'configured',selectable:true}));
+  }
+  return {...catalog,models};
+}
 
 function permits(limits,key,value) {
   const rule=Object.hasOwn(limits,key) ? limits[key] : null;
@@ -84,6 +103,58 @@ export function createSettings({records,employee,modelIds,modelCatalog,now=Date.
     return {ownerVersion:ownerVersion(scopes,rows),
       checks:scopes.map((sk,i)=>({pk:'settings',sk,expect:rows[i]?.version ?? null,checkOnly:true,value:null}))};
   }
+  function mergedSettings(id,scopes,rows,preferences) {
+    const settings={...defaults};
+    const origins=Object.fromEntries(Object.keys(defaults).map(k=>[k,'default']));
+    const instructions=[];
+    for(const [i,row] of rows.entries()) {
+      for(const [key,value] of Object.entries(row?.settings ?? {})) {
+        if(key==='instructions') instructions.push({scope:scopes[i],text:value});
+        else if(key==='xhighModelIds') {
+          if (i===0) {settings[key]=enabledProfiles(row);origins[key]=scopes[i];}
+        } else if(Object.hasOwn(valid,key) && valid[key](value)) {settings[key]=value;origins[key]=scopes[i];}
+      }
+    }
+    const limits=limitsFor(rows[0]);
+    for (const [key,value] of Object.entries(preferences?.settings ?? {})) {
+      // An owner-pinned employee override and a tightened company policy take effect immediately.
+      if (preferenceKeys.includes(key) && valid[key](value) && permits(limits,key,value) && origins[key]!==scopes[2]) {settings[key]=value;origins[key]='preferences#'+id;}
+    }
+    if(dynamic) {
+      // Only resolved routes reach the worker. Never make employee turns
+      // depend on Bedrock discovery or expose unrelated owner overrides.
+      const overrides=rows[0]?.settings.modelCapabilities;
+      const bindings=Object.assign({},...rows.map(row=>row?.profileFoundations));
+      const resolved={};
+      for(const model of new Set(selectedModels(settings))) {
+        const {adapter,efforts,capabilitySource}=bedrockCapabilities(model,bindings[model],overrides);
+        const builtin=bedrockCapabilities(model);
+        if(capabilitySource==='owner' || adapter!==builtin.adapter || efforts.join()!==builtin.efforts.join())
+          resolved[model]={adapter,efforts};
+      }
+      if(Object.keys(resolved).length) settings.modelCapabilities=resolved;
+    }
+    return {settings,origins,instructions,limits};
+  }
+  // Read one snapshot per settings page for the whole roster. A historical
+  // employee or a model merely advertised by discovery is not a live route.
+  async function readinessModelIds(people) {
+    const current=new Map(),models=new Set(modelIds);
+    let after;
+    do {
+      const page=await records.list('settings',{after,limit:250});
+      for(const row of page.items)current.set(row.sk,row);
+      after=page.next;
+    } while(after);
+    for(const person of [null,...people.filter(p=>p.desiredState!=='fired')]) {
+      const scopes=ownerScopes(person);
+      const runtime=mergedSettings(person?.id,scopes,scopes.map(sk=>current.get(sk)),current.get('preferences#'+person?.id));
+      for(const kind of [undefined,'mail','message','pulse'])
+        for(const activity of [undefined,...inferenceActivities])
+          models.add(inferenceSettings(runtime,kind,activity).modelId);
+    }
+    return [...models];
+  }
   async function resolve(actor,input,summary=false,overlay) {
     const id=input.employeeId ?? actor;
     if(actor!=='owner' && id!==actor && !summary) fail(403,'Cannot inspect another employee’s configuration.');
@@ -101,22 +172,7 @@ export function createSettings({records,employee,modelIds,modelCatalog,now=Date.
       if((rows[index]?.revision??0)!==overlay.expectedVersion) fail(409,'Settings changed. Refresh the preview.');
       rows[index]=overlay;
     }
-    const settings={...defaults};
-    const origins=Object.fromEntries(Object.keys(defaults).map(k=>[k,'default']));
-    const instructions=[];
-    for(const [i,row] of rows.entries()) {
-      for(const [key,value] of Object.entries(row?.settings ?? {})) {
-        if(key==='instructions') instructions.push({scope:scopes[i],text:value});
-        else if(key==='xhighModelIds') {
-          if (i===0) {settings[key]=enabledProfiles(row);origins[key]=scopes[i];}
-        } else if(Object.hasOwn(valid,key) && valid[key](value)) {settings[key]=value;origins[key]=scopes[i];}
-      }
-    }
-    const limits=limitsFor(rows[0]);
-    for (const [key,value] of Object.entries(preferences?.settings ?? {})) {
-      // An owner-pinned employee override and a tightened company policy take effect immediately.
-      if (preferenceKeys.includes(key) && valid[key](value) && permits(limits,key,value) && origins[key]!==scopes[2]) {settings[key]=value;origins[key]='preferences#'+id;}
-    }
+    const {settings,origins,instructions,limits}=mergedSettings(id,scopes,rows,preferences);
     const version=fingerprint([settings,instructions,revisions(scopes,rows),preferences?.revision ?? 0]);
     const bound=sameBinding(adoption,person);
     const desiredAt=[...rows,preferences].map(row=>row?.at).filter(Boolean).sort().at(-1) ?? null;
@@ -171,18 +227,23 @@ export function createSettings({records,employee,modelIds,modelCatalog,now=Date.
     const current=await records.get('settings',sk);
     if(op==='settings.preferences') return {preferences:current?.settings ?? {},version:current?.revision ?? 0,limits};
     async function inheritedModel() {
-      if(sk==='company') return defaults.modelId;
+      if(sk==='company') return {id:defaults.modelId};
       const person=sk.startsWith('employee#') ? await employee(input.target) : null;
       const scopes=person?ownerScopes(person).slice(0,-1):['company'];
       const rows=await Promise.all(scopes.map(key=>records.get('settings',key)));
-      return rows.reverse().map(row=>row?.settings.modelId).find(isModel) ?? defaults.modelId;
+      return {bindings:Object.assign({},...rows.map(row=>row?.profileFoundations)),
+        id:rows.reverse().map(row=>row?.settings.modelId).find(isModel) ?? defaults.modelId};
     }
     if(op==='settings.get') {
+      const company=sk==='company'?current:await records.get('settings','company');
       const values={settings:current?.settings ?? {},version:current?.revision ?? 0,modelIds,
         defaults,ranges,textLimit,activities:inferenceActivities,reasoningEfforts:efforts,
-        xhighModelIds:enabledProfiles(sk==='company'?current:await records.get('settings','company'))};
+        xhighModelIds:enabledProfiles(company)};
       if(dynamic) {
-        const [catalog,inheritedModelId]=await Promise.all([modelCatalog(),inheritedModel()]);
+        const [available,{id:inheritedModelId,bindings}]=await Promise.all([modelCatalog(),inheritedModel()]);
+        const catalog=configuredCatalog(available,company?.settings.modelCapabilities,
+          [inheritedModelId,...selectedModels(values.settings)],{...bindings,...current?.profileFoundations});
+        if(sk==='company') values.bedrockAdapters=bedrockAdapters;
         const selectable=catalog.models.filter(m=>m.selectable).map(m=>m.id);
         Object.assign(values,{catalog,inheritedModelId,effectiveModelId:values.settings.modelId ?? inheritedModelId,
           modelIds:[...new Set([...modelIds,...selectable])]});
@@ -202,12 +263,13 @@ export function createSettings({records,employee,modelIds,modelCatalog,now=Date.
     if(!preview){const done=await replay();if(done)return done;}
     if(personal && (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion<0)) fail(400,'Supply the current preferences version.');
     if(input.expectedVersion!==undefined && input.expectedVersion!==(current?.revision ?? 0)) fail(409,'Configuration was changed by another publisher.');
-    let settings;
+    let settings,profileFoundations=current?.profileFoundations;
     if(op==='settings.restore') {
       if(!Number.isSafeInteger(input.revision)||input.revision<1) fail(400,'Invalid revision.');
       const historical=await records.get(pk,historyKey(input.revision));
       if(!historical) fail(404,'Revision not found.');
       settings=historical.settings;
+      profileFoundations=historical.profileFoundations;
     } else {
       if(!plain(patch) || !Object.keys(patch).length) fail(400,'Invalid settings.');
       settings={...current?.settings};
@@ -216,6 +278,8 @@ export function createSettings({records,employee,modelIds,modelCatalog,now=Date.
           if (!preferenceKeys.includes(k) || (v!==null && (!valid[k](v) || !permits(limits,k,v)))) fail(403,'Preference is outside the owner’s permitted limits.');
         } else if((k==='companyPrinciples' || k==='xhighModelIds') && sk!=='company') {
           fail(400,'This setting must be published at company scope.');
+        } else if(k==='modelCapabilities') {
+          if (!dynamic || sk!=='company' || (v!==null && !validModelCapabilities(v))) fail(400,'Invalid company model capabilities.');
         } else if(k==='preferenceLimits') {
           if (sk!=='company' || (v!==null && !validateLimits(v))) fail(400,'Invalid company preference limits.');
         } else if(!Object.hasOwn(valid,k) || (v!==null && !valid[k](v))) fail(400,'Unsupported configuration value.');
@@ -231,27 +295,33 @@ export function createSettings({records,employee,modelIds,modelCatalog,now=Date.
     }
     if(dynamic && !personal) {
       const changes=op==='settings.restore'?settings:patch;
-      const changedIds=Object.entries(changes).filter(([k,v])=>v && (k==='modelId'||k.endsWith('ModelId'))).map(([,v])=>v);
-      if (changes.preferenceLimits?.modelId) changedIds.push(...changes.preferenceLimits.modelId);
-      if(changedIds.length) {
-        const {models}=await modelCatalog();
-        for(const id of changedIds) {
+      const changedIds=selectedModels(changes);
+      if(changedIds.length || Object.keys(changes).some(k=>k==='modelCapabilities'||k==='reasoningEffort'||k.endsWith('ReasoningEffort'))) {
+        const company=sk==='company' ? settings : (await records.get('settings','company'))?.settings;
+        const [available,inherited]=await Promise.all([modelCatalog(),inheritedModel()]);
+        const base=settings.modelId ?? inherited.id;
+        const ids=new Set([base,...selectedModels(settings)]);
+        const {models}=configuredCatalog(available,company?.modelCapabilities,ids,{...inherited.bindings,...profileFoundations});
+        // Persist only declared foundation IDs. The owner may update adapter
+        // settings independently at any later revision without rediscovery.
+        profileFoundations=Object.fromEntries([...ids].flatMap(id=>{
           if(!isModel(id)) fail(400,'Enter a Bedrock model or inference profile ID.');
           const known=models.find(m=>m.id===id);
-          if(known && !known.selectable) fail(400,known.reason||'Choose an employee-compatible Bedrock model.');
-        }
-      }
-      if(changedIds.length || Object.keys(changes).some(k=>k==='reasoningEffort'||k.endsWith('ReasoningEffort'))) {
-        const base=settings.modelId ?? await inheritedModel();
+          if(known && !known.selectable && changedIds.includes(id))
+            fail(400,known.reason||'Choose an employee-compatible Bedrock model.');
+          const foundationId=known?.foundationId;
+          return foundationId ? [[id,foundationId]] : [];
+        }));
         for(const activity of ['',...inferenceActivities]) {
           const effort=settings[activity?activity+'ReasoningEffort':'reasoningEffort'];
           const model=activity ? settings[activity+'ModelId'] ?? base : base;
-          if(effort && effort!=='default' && !supportedEfforts(model).includes(effort))
+          if(effort && effort!=='default' && !bedrockCapabilities(model,profileFoundations[model],company?.modelCapabilities).efforts.includes(effort))
             fail(400,'Choose an effort supported by this model or use provider default.');
         }
       }
     }
     const revision=(current?.revision ?? 0)+1, value={settings,revision,at:new Date(now()).toISOString()};
+    if(profileFoundations && Object.keys(profileFoundations).length) value.profileFoundations=profileFoundations;
     if(preview) {
       const ids=input.employeeIds;
       if(!Array.isArray(ids)||ids.length>8||ids.some(id=>typeof id!=='string'||id==='owner'))fail(400,'Preview up to eight employees at once.');
@@ -262,7 +332,7 @@ export function createSettings({records,employee,modelIds,modelCatalog,now=Date.
           JSON.stringify(before.settings[k])!==JSON.stringify(after.settings[k]));
         const routes=['message','mail','pulse'].flatMap(source=>[null,...inferenceActivities].map(activity=>{
           const previous=inferenceSettings(before,source,activity,true),next=inferenceSettings(after,source,activity,true);
-          const different=previous.modelId!==next.modelId||previous.reasoningEffort!==next.reasoningEffort;
+          const different=previous.modelId!==next.modelId||previous.reasoningEffort!==next.reasoningEffort||previous.adapter!==next.adapter;
           return {source,activity,previous,next,different};
         }));
         return {employeeId,changed,routes};
@@ -275,12 +345,12 @@ export function createSettings({records,employee,modelIds,modelCatalog,now=Date.
     const baseline=[];
     if(current?.revision && (sk==='company'||sk.startsWith('role#')) && !await records.get(pk,historyKey(current.revision))) {
       baseline.push({pk,sk:historyKey(current.revision),expect:null,
-        value:{revision:current.revision,settings:current.settings,at:value.at,baseline:true}});
+        value:{revision:current.revision,settings:current.settings,...(current.profileFoundations && {profileFoundations:current.profileFoundations}),at:value.at,baseline:true}});
     }
     if(await records.transact([{pk:'settings',sk,expect:current?.version ?? null,value},...baseline,
       {pk,sk:historyKey(revision),expect:null,value},{pk:request,sk:requestId,expect:null,value:{signature,result}},
       ...eventRows(personal?'settings.preference_saved':'settings.published',{actor},requestId)])) return result;
     return (await replay()) ?? fail(409,'Retry after refreshing the settings.');
   }
-  return {execute,effective,ownerSnapshot};
+  return {execute,effective,ownerSnapshot,readinessModelIds};
 }

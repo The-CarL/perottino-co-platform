@@ -40,6 +40,9 @@ def target(pk, sk):
             return True
     elif pk == "COMPANY#GATE" and sk == "STATE":
         return False
+    elif pk in {"V2#billing:model-rates", "V2#billing:model-rate-requests"}:
+        # Owner prices and their idempotency receipts are installation configuration.
+        return False
     elif pk == "V2#settings" and (sk == "company" or sk.startswith("role#")):
         return False
     elif pk in {"V2#governance:policy", "V2#billing:readers"} and sk in {"company", "owner"}:

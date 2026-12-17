@@ -92,7 +92,7 @@ The default communication rule is simple. Send a message when it changes what so
 | Do it personally | The employee can finish and verify the outcome directly. Routine judgment within the mandate stays with them. |
 | Use a Codex subagent | A bounded, independent question can be answered in parallel during this turn. The parent integrates the answer, owns the cost and prevents overlapping edits. |
 | Delegate to a colleague | Someone already owns the relevant product, system or decision. Agree on the result, evidence and when to report back. |
-| Hire | Work needs sustained ownership, independent judgment or capacity beyond the current team. Check the hiring grant and include a first assignment that survives a crash during onboarding. |
+| Hire | Work needs sustained ownership, independent judgment or capacity beyond the current team. Every active employee can hire. Check company headcount and include a first assignment that survives a crash during onboarding. |
 
 ### A live pickup board for a café
 
@@ -131,7 +131,7 @@ The resident supplies the employee identity, current generation, task binding an
 
 Employees can initiate internal and external email from their own address within company policy. Handle ordinary external inbound mail in a separate restricted session with reply or pass only. Keep raw outside correspondence out of privileged threads, including through inbox previews. Only verified owner instructions receive owner authority. Reading company communications confers no additional rights.
 
-Load the owner-controlled SOUL and relevant guidance at startup. Recheck revisions at safe boundaries and before committing company actions. Refresh affected sessions without discarding the assignment. A change to hiring authority takes effect at the broker even while the employee is busy. Roles remain data. Employees cannot edit anyone’s SOUL, including their own.
+Load the owner-controlled SOUL and relevant guidance at startup. Recheck revisions at safe boundaries and before committing company actions. Refresh affected sessions without discarding the assignment. The broker and store check active employment, current reporting lines and company capacity on staffing changes. Roles remain data. Employees cannot edit anyone’s SOUL, including their own.
 
 ## Failure, recovery and operating cost
 

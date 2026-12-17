@@ -52,7 +52,9 @@ jq --arg label game --slurpfile outputs "$PRIVATE/pool-outputs.json" \
 node infra/cognito/synth.mjs client "$PRIVATE/client.json" "$PROVENANCE" > "$PRIVATE/client-plan.json"
 ```
 
-Deploy this second plan with its own stack identity and tags. Reuse that stack for updates to this app. The client includes a managed login branding resource, an authorization code grant, no client secret, short access and ID token lifetimes, refresh rotation and token revocation. Redirects are fixed to `https://game.apps.co.example.test/auth/callback` and `https://game.apps.co.example.test/` in this example. There is no wildcard, localhost or user-provided return destination.
+The optional client settings `callbackPath` and `logoutPath` default to `/auth/callback` and `/`. For example, a support app can set them to `/customers/return` and `/desk/`. Use distinct literal, absolute paths without a hostname, query, fragment, wildcard, dot segments or encoding. Keep trailing slashes exact. Regenerate the plan after choosing the routes. The operator verifier checks both paths against the deployed stack outputs and Cognito registration.
+
+Deploy this second plan with its own stack identity and tags. Reuse that stack for updates to this app. The client includes a managed login branding resource, an authorization code grant, no client secret, short access and ID token lifetimes, refresh rotation and token revocation. The default example registers `https://game.apps.co.example.test/auth/callback` and `https://game.apps.co.example.test/` in this example. There is no wildcard, localhost or user-provided return destination.
 
 ## Verify and hand off
 
@@ -62,7 +64,9 @@ Run the read-only verification against the actual deployment credentials. It che
 node infra/cognito/verify.mjs "$PRIVATE/client.json" "$PROVENANCE" > "$PRIVATE/verified-client.json"
 ```
 
-Only after a successful exit, copy the JSON object in `verified-client.json` into `customerAuth` in the private hosted configuration alongside `projectDns`. Synthesis validates the issuer, managed domain, callback and logout against the selected region, delegated zone and mapped site list. The runtime supplies these six public fields as `PEROTTINO_PROJECT_CUSTOMER_AUTH` to the employee workspace. The release record and private operator inputs stay outside employee workspaces.
+Only after a successful exit, combine the six public fields with the product’s independently verified HTTPS origin as described in [product outputs](../PRODUCT-OUTPUTS.md). The operator can supply multiple applications at release time or hand off individual outputs later. Verify each client and match it to the application before use. The release record and private operator inputs stay outside employee workspaces.
+
+Existing single-site releases may keep `customerAuth` alongside `projectDns` unchanged. This form uses the original callback and logout defaults, and checks the mapped site list when present. The runtime still supplies these six public fields as `PEROTTINO_PROJECT_CUSTOMER_AUTH`. Use a product output for custom paths or an independent host.
 
 | Field | Application use |
 | --- | --- |

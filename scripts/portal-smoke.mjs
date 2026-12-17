@@ -106,13 +106,9 @@ export async function checkOwnerTools({ page, nav, employeeId }) {
     .waitFor();
   await dialog(page).getByText(/^high/).waitFor();
   await close(page);
-  await button(page, 'Hiring policy').click();
-  await button(page, 'Edit policy').click();
-  await page.getByLabel('Maximum direct reports').fill('3');
-  await button(page, 'Save policy').click();
-  await page.locator('#content').getByRole('button', { name: /Engineer/i }).click();
-  await dialog(page).getByRole('heading', {name:'Hiring authority'}).waitFor();
-  await close(page);
+  await button(page, 'Hiring capacity').click();
+  await page.getByText(/Any active employee can hire/).waitFor();
+  assert.equal(await button(page, 'Edit policy').count(), 0);
   await button(page, 'Payment methods').click();
   await page.getByRole('heading', { name:'Payment method requests' }).waitFor();
   await page.getByRole('button', {name:/provider subscription for the project audit/}).click();
@@ -242,7 +238,7 @@ export async function prepareProjectHandoff({ records, store, dataDir, project, 
   return handoff;
 }
 
-export async function checkHandoffAndPromotion({ page, nav, project, employeeId }) {
+export async function checkHandoffAndCapacity({ page, nav }) {
   await nav(page, 'projects');
   await page
     .getByRole('button', { name: new RegExp(projectName) })
@@ -263,24 +259,9 @@ export async function checkHandoffAndPromotion({ page, nav, project, employeeId 
   await dialog(page).getByRole('heading', {name:'Pull request review'}).waitFor();
   await close(page);
   await nav(page, 'settings');
-  await button(page, 'Promotions').click();
-  await button(page, 'Propose promotion').click();
-  await page.getByLabel('Employee', { exact: true }).selectOption(employeeId);
-  await button(page, 'Continue').click();
-  await page.getByRole('checkbox', { name: 'Inspect the published release record' }).check();
-  await page.getByLabel('First hire case').fill('A QA engineer can verify the release.');
-  await page.getByLabel('Project ID').fill(project.id);
-  await page.getByLabel('Permitted roles, separated by commas').fill('QA engineer');
-  await page.getByLabel('Direct report limit').fill('1');
-  await button(page, 'Submit proposal').click();
-  await page.getByRole('button', { name: /A QA engineer can verify/ }).click();
-  await page.getByRole('button', { name: /^Journal entry / }).click();
-  await dialog(page).getByText('The reviewer needs a reproducible handoff.', { exact: true }).waitFor();
-  await close(page);
-  await page.getByRole('button', { name: /A QA engineer can verify/ }).click();
-  await button(page, 'Approve promotion').click();
-  await button(page, 'Confirm approval').click();
-  await page.getByText('Approved', { exact: true }).waitFor();
+  await button(page, 'Hiring capacity').click();
+  await page.getByText(/Any active employee can hire/).waitFor();
+  assert.equal(await button(page, 'Promotions').count(), 0);
 }
 
 export async function checkBrowserControl({ page, nav }) {

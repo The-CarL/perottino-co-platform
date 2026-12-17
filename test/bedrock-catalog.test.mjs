@@ -113,3 +113,79 @@ test('owner can route across providers or enter a new ID, workers resolve withou
   assert.equal(inferenceSettings(later,'message').modelId,claude);
   assert.equal((await execute('owner','settings.summary',{employeeId:person.id})).summary.reasoningEffort,'high');
 });
+
+test('adapter contracts are exact and profiles use underlying models, including when the foundation list is unavailable',()=>{
+  const nova='amazon.nova-2-lite-v1:0', opaque='abc123def456';
+  const app=profile(opaque,nova,{type:'APPLICATION'});
+  app.models.push({modelArn:'arn:aws:bedrock:us-west-2::foundation-model/'+nova});
+  const group=buildCatalog({region,defaultId,profiles:[
+    app,profile('us.openai.gpt-6.3-astra',base),profile('def456abc123','openai.gpt-6.3-astra',{type:'APPLICATION'}),
+    profile('xyz456abc123',base,{models:[...app.models,...profile('other',base).models]}),
+  ]});
+  const byId=id=>group.models.find(row=>row.id===id);
+  assert.equal(byId(opaque).foundationId,nova);
+  assert.equal(byId(opaque).adapter,'nova-reasoning');
+  assert.deepEqual(byId(opaque).efforts,['low','medium','high']);
+  assert.equal(byId('us.openai.gpt-6.3-astra').adapter,'nova');
+  assert.equal(byId('def456abc123').selectable,false);
+  assert.equal(byId('xyz456abc123').selectable,false);
+  assert.doesNotMatch(JSON.stringify(group),/arn:aws/);
+  for(const id of ['us.openai.gpt-6.3-astra','us.openai.gpt-6-sol',defaultId])
+    assert.ok(supportedEfforts(id).includes('xhigh'));
+  for(const id of ['us.openai.gpt-9001','us.anthropic.claude-opus-5-unknown','amazon.nova-2-lite-future','vendor.model'])
+    assert.deepEqual(supportedEfforts(id),[]);
+});
+
+test('owner mappings apply to exact profiles before foundation defaults and are durable without worker discovery',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const person={id:'a',role:'Builder',generation:1};
+  const opaque='abc123def456', nova='amazon.nova-2-lite-v1:0', future='future.next';
+  const catalog=buildCatalog({region,defaultId,foundations:[model(nova)],
+    profiles:[profile(opaque,nova,{type:'APPLICATION'})]});
+  let lists=0,offline=false;
+  const {execute}=createSettings({records,employee:()=>person,modelIds:[defaultId],
+    modelCatalog:async()=>{lists++;return offline ? buildCatalog({region,defaultId}) : catalog;}});
+  const publish=(requestId,settings,extra={})=>execute('owner','settings.update',{requestId,settings,...extra});
+  const effective=async()=>inferenceSettings(await execute('a','settings.effective',{}));
+  await publish('profile',{modelId:opaque,reasoningEffort:'high'},{scope:'role',target:person.role});
+  await publish('other',{instructions:'Keep working.'},{scope:'role',target:person.role});
+  const before=lists;
+  assert.deepEqual((await effective()).capability,{adapter:'nova-reasoning',efforts:['low','medium','high']});
+  assert.equal(lists,before);
+  const foundation={adapter:'nova-reasoning',efforts:['medium']},responses={adapter:'responses',efforts:['high']};
+  await publish('limited',{modelCapabilities:{[nova]:foundation,[future]:responses},mailModelId:future});
+  assert.equal((await effective()).reasoningEffort,undefined);
+  const owner=await execute('owner','settings.get',{scope:'role',target:person.role});
+  assert.deepEqual(owner.catalog.models.find(m=>m.id===opaque).efforts,['medium']);
+  assert.ok(owner.modelIds.includes(future));
+  assert.equal(catalog.models.some(m=>m.id===future),false);
+  const direct=inferenceSettings(await execute('owner','settings.effective',{}),'mail');
+  assert.deepEqual(direct.capability,responses);
+  assert.equal(direct.converseMaxTokens,undefined);
+  const exact={adapter:'claude-effort',efforts:['high']};
+  const patch={modelCapabilities:{[nova]:foundation,[opaque]:exact}};
+  const {previews}=await execute('owner','settings.preview',{settings:patch,expectedVersion:1,employeeIds:['a']});
+  assert.ok(previews[0].routes.some(r=>r.different && r.next.adapter===exact.adapter));
+  await publish('override',patch);
+  assert.equal((await effective()).reasoningEffort,'high');
+  assert.deepEqual((await effective()).capability,exact);
+  await execute('owner','settings.restore',{requestId:'restore',revision:1});
+  assert.deepEqual((await effective()).capability,foundation);
+  await publish('clear',{modelCapabilities:null});
+  assert.equal((await effective()).capability.adapter,'nova-reasoning');
+  offline=true;
+  const scope={scope:'employee',target:person.id};
+  const offlineSettings=await execute('owner','settings.get',scope);
+  assert.equal(offlineSettings.catalog.models.find(m=>m.id===opaque).adapter,'nova-reasoning');
+  await publish('offline',{reasoningEffort:'medium'},scope);
+  assert.equal((await effective()).reasoningEffort,'medium');
+  await assert.rejects(execute('a','settings.update',{requestId:'agent',settings:patch}),{status:403});
+  await assert.rejects(execute('a','settings.prefer',{requestId:'pref',expectedVersion:0,preferences:patch}),{status:403});
+  await assert.rejects(publish('role',patch,{scope:'role',target:person.role}),{status:400});
+  for(const [index,bad] of [
+    {[future]:{...responses,adapter:'unknown'}},{[future]:{...responses,efforts:['high','high']}},
+    {[future]:{...foundation,efforts:['xhigh']}},{[future]:{...foundation,endpoint:'https://example.invalid'}},
+    {[opaque]:responses},{'https://example.invalid':exact},{[future]:{'adapter':'toString',efforts:[]}},
+  ].entries()) await assert.rejects(publish('bad-'+index,{modelCapabilities:bad}),{status:400});
+});

@@ -1,5 +1,5 @@
 import {interactiveResource} from './browser.mjs';
-import {isChiefExecutive} from './executive.mjs';
+import {productOutput} from './product-outputs.mjs';
 import {transferWorkspaceFile} from './mail-workspace.mjs';
 import {settingRanges} from './company-settings.mjs';
 // The runtime supplies the actor, lease and idempotency keys. Decisions
@@ -14,6 +14,8 @@ export const capabilityFields = {
   'agenda.history':{after:'?string'}, 'agenda.entry':{revision:'integer'}, 'journal.inspect':{turnId:'string',offset:'?integer'},
   'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
   'application.role':{operation:'string',name:'string',service:'string',commit:'?string',branch:'?string',author:'?string',roleId:'?string'},
+  'application.mapping':{operation:'string',queue:'string',functionName:'string',mappingId:'?string',
+    enabled:'?boolean',batchSize:'?integer',commit:'?string',branch:'?string',author:'?string'},
   'application.ecs':{operation:'string',cluster:'string',service:'string',taskDefinitionArn:'string',
     subnets:'array',securityGroups:'array',desiredCount:'integer',targetGroupArn:'?string',containerName:'?string',
     containerPort:'?integer',commit:'?string',branch:'?string',author:'?string'},
@@ -39,9 +41,6 @@ export const capabilityFields = {
   'browser.stop':{sessionId:'string',saveProfile:'?boolean'},
   'mail.send':{to:'string',subject:'string',text:'?mailBody',attachments:'?attachments'},
   'mail.reply':{threadId:'string',messageId:'string',text:'?mailBody',attachments:'?attachments'}, 'mail.list':{}, 'mail.get':{threadId:'string'},
-  'promotion.list':{after:'?string',proposalId:'?string',offset:'?integer'}, 'governance.get':{employeeId:'?string'}, 'promotion.propose':{employeeId:'string',evidenceTaskIds:'?array',evidenceAgendaRevisions:'?integerArray',
-    firstHireCase:'string',projectId:'string',roles:'array',maxDirectReports:'integer'},
-  'promotion.approve':{proposalId:'string'}, 'grant.revoke':{employeeId:'string'},
   'project.create':{name:'string'}, 'project.list':{goalId:'?string',after:'?string'}, 'project.get':{projectId:'string'},
   'project.history':{projectId:'string',after:'?string'}, 'project.attach':{projectId:'string',goalId:'string'},
   'project.review.status':{projectId:'string',taskId:'?string',commitSha:'string'},
@@ -50,9 +49,9 @@ export const capabilityFields = {
   'project.handoff':{projectId:'string',branch:'?string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
 };
 const read = ['capabilities.list','communications.list','communications.read','directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','settings.summary','settings.preferences','knowledge.list','knowledge.read','search',
-  'governance.get','promotion.list','reorg.list','reorg.get','project.list','project.get','project.history','project.review.status'];
+  'reorg.list','reorg.get','project.list','project.get','project.history','project.review.status'];
 const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.resolve','browser.stop','browser.download','browser.screenshot'];
-const write = ['settings.prefer','payment.request','files.write','knowledge.save','knowledge.forget','promotion.propose',
+const write = ['settings.prefer','payment.request','files.write','knowledge.save','knowledge.forget',
   'reorg.propose','reorg.decide','reorg.apply','mail.list','mail.get','mail.send','mail.reply', ...browser];
 
 // The mail broker identifies the enrolled owner and verified company senders.
@@ -67,10 +66,8 @@ export function capabilitiesFor(ctx) {
   const ops = [...read,...write,'messages.receipts','project.create','project.handoff','project.review','project.merge.confirm'];
   if (ctx.directory?.some(person=>person.managerId===ctx.agent.id)) ops.push('agenda.summaries');
   if (ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess === true)
-    ops.push('files.fromWorkspace','files.toWorkspace','application.role','application.ecs');
+    ops.push('files.fromWorkspace','files.toWorkspace','application.role','application.ecs','application.mapping');
   if (ctx.canReadAwsCosts === true) ops.push('cost.report','cost.usage');
-  if (isChiefExecutive(ctx.agent)) ops.push('promotion.approve');
-  if (isChiefExecutive(ctx.agent) || ctx.agent?.canHire) ops.push('grant.revoke');
   // Historical work records can still be resumed by their original callers.
   if (ctx.goal || ctx.task) ops.push('project.attach','task.resume');
   return ops;
@@ -111,7 +108,7 @@ function small(value,budget=10000,maxItems=28) {
 function journalReferences(value = {}) {
   const keys=['id','turnId','revision','version','status','role','peerId','employeeId','agentId','projectId','branch','prNumber',
     'commitSha','sha','previousSha','messageId','conversationId','threadId','to','path','paymentId','proposalId','sessionId','actionId','outcome',
-    'operation','cluster','service','desiredCount'];
+    'operation','cluster','service','desiredCount','mappingId','queue','functionName','batchSize'];
   return Object.fromEntries(keys.filter(key=>['number','string'].includes(typeof value[key])).map(key=>[key,value[key]]));
 }
 
@@ -121,10 +118,16 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     if (!capabilitiesFor(ctx).includes(op)) throw new Error('Unavailable for this turn.');
     const workspace=!!ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess===true;
     const available=name=>workspace && Boolean(process.env['PEROTTINO_PROJECT_'+name]);
+    const products = available('PRODUCTS') ? JSON.parse(process.env.PEROTTINO_PROJECT_PRODUCTS).map(entry => {
+      const {id,customerAuth} = productOutput(entry,process.env.AWS_REGION,process.env.PEROTTINO_PROJECT_DOMAIN);
+      return {id,customerSignUp:!!customerAuth};
+    }) : [];
+    const mappedHttps = available('HTTPS_PUBLISHER_ARN') && available('HTTPS_SITES');
     return {actions:ctx.allowed ?? capabilitiesFor(ctx),workspace,
       ...(workspace && {guide:'/app/reference/WORKSPACE.md',residentTools:'/app/reference/RESIDENT-TOOLS.md',
         projectsWriter:Boolean(process.env.GH_TOKEN),dns:available('ZONE_ID') && available('DNS_ROLE_ARN'),
-        publicHttps:available('HTTPS_PUBLISHER_ARN'),customerSignUp:available('CUSTOMER_AUTH'),
+        products,mappedHttps,publicHttps:mappedHttps || products.length > 0,
+        customerSignUp:available('CUSTOMER_AUTH') || products.some(p=>p.customerSignUp),
         note:'Configuration indicates availability only. Verify permissions, release state and the actual customer journey.'})};
   }
   if (op === 'files.fromWorkspace' || op === 'files.toWorkspace') {
@@ -192,32 +195,6 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
       ...(end<ids.length && {next:{proposalId:proposal.id,offset:end}})});
     while (end>offset && Buffer.byteLength(JSON.stringify(page()))>23_000) end=offset+Math.floor((end-offset)/2);
     return page();
-  }
-  if (op === 'promotion.list') {
-    const {offset,...selector}=input;
-    if(offset!==undefined && !selector.proposalId) return {error:'Continue proposal details with the proposalId and offset supplied in next.'};
-    const page=await execute(op,{...selector,limit:8});
-    // Keep whole proposals and their cursor together. The generic result clipper
-    // could previously discard a pending proposal or its evidence silently.
-    while(page.proposals.length>1 && Buffer.byteLength(JSON.stringify(page))>23_000) {
-      page.proposals.pop();
-      page.next=page.proposals.at(-1).id;
-    }
-    if(!page.proposals.length || (offset===undefined && Buffer.byteLength(JSON.stringify(page))<=23_000)) return page;
-    // A single large proposal can exceed a journal receipt. Page only the
-    // immutable details, so approval or expiry cannot shift a continuation.
-    const {firstHireCase,roles,artifacts,...summary}=page.proposals[0];
-    const chunk=textChunk(JSON.stringify({firstHireCase,roles,artifacts}),offset ?? 0);
-    if(chunk.error) return chunk;
-    return {...page,proposals:[{...summary,details:chunk.text,
-      ...(chunk.nextOffset && {next:{proposalId:summary.id,offset:chunk.nextOffset}})}]};
-  }
-  if (op === 'promotion.propose' || op === 'promotion.approve') {
-    const receipt=await call(op,input);
-    if(Buffer.byteLength(JSON.stringify(receipt))<=23_000) return receipt;
-    // Keep the new grant intact even when the evidence needs a separate read.
-    const {id,employeeId,status}=receipt.proposal;
-    return {...receipt,proposal:{id,employeeId,status},detail:'Use promotion.list with proposalId to read the complete proposal.'};
   }
   if (op === 'settings.prefer') {
     const {field,expectedVersion}=input;

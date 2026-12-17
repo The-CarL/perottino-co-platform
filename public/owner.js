@@ -2,14 +2,14 @@
 
 let workforce, lastComplete, staleTimer;
 const integrationLabels={
-  writer:'Project writes',reviewer:'Independent GitHub approval',deploy:'Fargate and WebSocket deployment',
+  writer:'Project writes',reviewer:'Independent GitHub approval',deploy:'Managed HTTPS publication',
   mail:'External email',login:'Customer sign-in',
 };
 function hiringBlocked() {
   if(!workforce)return '';
   if(!workforce.enabled)return 'Hiring unavailable while the company is disabled.';
   if(workforce.suspended)return 'Hiring unavailable while the company is suspended.';
-  return workforce.remaining===0?'All seats are occupied. Paused employees still count.':'';
+  return workforce.remaining===0?'The company has reached its headcount limit. Paused employees still count.':'';
 }
 function markStale() {
   const stamp=byId('workforce-time');
@@ -38,7 +38,7 @@ function showWorkforce(info) {
   const stamp=el('small',{id:'workforce-time'},'Checked '+date(observedAt));
   const copy=el('div',{},
     el('strong',{},state+' · '+available+' able to work'),
-    el('small',{},occupied+' of '+employeeLimit+' seats occupied · '+paused+' individually paused · '+(info.local?'Local simulator':label(info.runtime)+' runtime')),
+    el('small',{},occupied+' of '+employeeLimit+' employees · '+paused+' individually paused · '+(info.local?'Local simulator':label(info.runtime)+' runtime')),
     suspended?el('span',{},pending?'Waiting for confirmed shutdown. Refresh before resuming.':
       'Employee work is on hold. Queued instructions wait for company resume.'):null,
     missing.length?el('span',{class:'health-warning'},'Incomplete health checks for '+missing.length+
@@ -100,10 +100,6 @@ async function loadDecisions(target,token) {
     ['Payments',async()=>{
       for(const r of await collect('payment.list','requests'))if(r.status==='requested')
         add('Payment request',r.employeeId,r.createdAt,'Expense awaits a decision',()=>paymentDialog(r.id));
-    }],
-    ['Promotions',async()=>{
-      for(const p of await collect('promotion.list','proposals'))if(p.status==='pending')
-        add('Promotion',p.employeeId,p.createdAt,'Hiring authority awaits approval',()=>proposalDialog(p));
     }],
     ['Reorganizations',async()=>{
       let after;
@@ -179,23 +175,14 @@ async function exceptionPage(token) {
 function capacityPanel() {
   const people=activeEmployees();
   const headcount=people.length;
-  const summary=workforce?workforce.occupied+' of '+workforce.employeeLimit+' seats occupied · '+
-    workforce.paused+' paused · '+workforce.remaining+' seats available':headcount+' occupied · Deployment limit unknown';
+  const summary=workforce?workforce.occupied+' of '+workforce.employeeLimit+' employees · '+
+    workforce.paused+' paused · '+workforce.remaining+' hires available':headcount+' employees · Deployment limit unknown';
   return panel('Hiring capacity',el('div',{class:'ops-body'},el('strong',{},summary),
     hiringBlocked()?sectionNote(hiringBlocked()):null,
-    sectionNote('Paused employees occupy seats. Each running employee adds dedicated compute plus usage charges.'),
+    sectionNote('Any active employee can hire. Only a current manager can dismiss a direct report and their team. The owner can intervene at any time.'),
+    sectionNote('Paused employees count toward the limit. Each running employee uses dedicated compute and incurs usage charges.'),
     el('a',{href:routeTo('settings',{tab:'costs'})},'Check spend before hiring')));
 }
-function grantCapacity(employeeId,grant,policy) {
-  const reports=activeEmployees().filter(p=>p.managerId===employeeId).length;
-  const room=Math.max(0,Math.min(grant.maxDirectReports,policy.maxDirectReports)-reports);
-  const scope=workforce?.remaining;
-  const block=!grant.active?'Grant revoked':person(employeeId)?.desiredState!=='active'?'Employee paused':
-    hiringBlocked() || (room===0?'Direct report limit reached':'');
-  const bound=scope==null?'Company limit unknown':room===scope?'Both limits':room<scope?'Direct report limit':'Company seats';
-  return [['Direct reports',reports],['Remaining hires',block?'0 · '+block:scope==null?'Unknown':Math.min(room,scope)+' · '+bound]];
-}
-
 async function rolloutOverview(employees,output,button) {
   const groups=new Map();
   button.disabled=true;

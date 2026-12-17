@@ -24,11 +24,10 @@ async function fixture(t) {
   const run = (actor, op, data) => createCompanyService({store, records, control,
     reorgContext:actor === 'owner' ? {} : {companyGate:false, binding:{id:actor,generation:1}},
   }).execute(actor, op, {requestId:randomUUID(), ...data});
-  const hire = async (manager, role, grant) => (await run(manager, 'employee.hire', {
-    role, projectId:'edition', ...grant,
+  const hire = async (manager, role) => (await run(manager, 'employee.hire', {
+    role, projectId:'edition',
   })).employee;
-  await run('owner','policy.set',{maxDirectReports:5, allowCeoPromotions:false, allowHiringDelegation:true});
-  const lead = await hire('ceo','Editor',{hiringRoles:['Writer'], maxDirectReports:2});
+  const lead = await hire('ceo','Editor');
   const writer = await hire(lead.id,'Writer');
   const designer = await hire('ceo','Designer');
   const receiver = await hire('ceo','Producer');

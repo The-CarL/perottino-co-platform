@@ -19,7 +19,14 @@ test('bootstrap creates separate retained project credential slots and leaves th
   for (const [id,name,output] of slots) {
     const secret = template.Resources[id];
     assert.equal(secret.Type, 'AWS::SecretsManager::Secret');
-    assert.equal(secret.Properties.Name, name);
+    const prefix = template.Parameters.ResourceNamePrefix;
+    assert.equal(prefix.Default, 'perottino-co');
+    const pattern = new RegExp('^(?:' + prefix.AllowedPattern + ')$');
+    assert.match('another-installation-prod', pattern);
+    assert.doesNotMatch('bad/prefix', pattern);
+    assert.equal(secret.Properties.Name['Fn::Sub'].replace('${ResourceNamePrefix}', prefix.Default), name);
+    assert.equal(secret.Properties.Name['Fn::Sub'].replace('${ResourceNamePrefix}', 'another-installation-prod'),
+      name.replace('perottino-co', 'another-installation-prod'));
     assert.equal(secret.DeletionPolicy, 'Retain');
     assert.equal(secret.UpdateReplacePolicy, 'Retain');
     assert.deepEqual(Object.keys(secret.Properties).sort(), ['Description','Name']);

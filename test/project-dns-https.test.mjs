@@ -195,3 +195,27 @@ test('employee publishes via a new CNAME stack, resumes safely, checks propagati
   delete dependencies.resolve;
   assert.equal((await publishSite({ ...site, action: 'disable' }, dependencies)).enabled, false);
 });
+
+test('publisher and origin follow the same workload region while CloudFront keeps its us-east-1 certificate', async () => {
+  const region = 'eu-west-1';
+  const regionConfig = {...config,region};
+  const resources = publisherTemplate(regionConfig,provenance).Resources;
+  const locals = projectDnsAccess({...installation,region,projectDns});
+  const site = siteTarget(['publish',host],{...worker,...locals.env,AWS_REGION:region});
+  assert.equal(site.publisher,'arn:aws:lambda:'+region+':'+account+':function:'+resources.Publisher.Properties.FunctionName);
+  assert.throws(()=>siteTarget(['publish',host],{...worker,...locals.env}));
+  const variables = {...resources.Publisher.Properties.Environment.Variables,SITES:env.SITES,AWS_REGION:region};
+  const resource = 'arn:aws:lambda:'+region+':'+account+':function:'+functionName;
+  assert.equal(resources.PublisherPermissions.Properties.PolicyDocument.Statement[1].Resource[0],resource);
+  const {aws,writes} = fixture();
+  aws.tags = async ({Resource})=>{assert.equal(Resource,resource);return {Tags:tags};};
+  aws.url = async ()=>({FunctionArn:resource,AuthType:'NONE',FunctionUrl:'https://'+origin+'/'});
+  await assert.rejects(publish(payload,variables,aws),/function URL/);
+  await assert.rejects(publish(payload,{...variables,AWS_REGION:'us-east-1'},aws),/region/);
+  assert.deepEqual(writes,[]);
+  const hostname = 'sample.lambda-url.'+region+'.on.aws';
+  aws.url = async ()=>({FunctionArn:resource,AuthType:'NONE',FunctionUrl:'https://'+hostname+'/'});
+  await publish(payload,variables,aws);
+  assert.equal(writes[0].DistributionConfig.Origins.Items[0].DomainName,hostname);
+  assert.equal(writes[0].DistributionConfig.ViewerCertificate.ACMCertificateArn,certificateArn);
+});

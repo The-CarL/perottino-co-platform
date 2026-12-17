@@ -1,5 +1,5 @@
 import { BedrockClient, ListFoundationModelsCommand, ListInferenceProfilesCommand } from '@aws-sdk/client-bedrock';
-import { nativeCodexModel, supportedEfforts, validBedrockId } from './bedrock-models.mjs';
+import { catalogModel, validBedrockId } from './bedrock-models.mjs';
 
 // Metadata is discovery, not proof of subscription, quota or tool support.
 // Prefer the profile when a base identifier cannot be invoked on demand.
@@ -14,18 +14,21 @@ function incompatible(model) {
 export function buildCatalog({region,defaultId,foundations,profiles,configured=[]}) {
   const rows=new Map();
   const byId=new Map((foundations ?? []).map(m=>[m.modelId,m]));
-  function add(id,kind,name,provider,reason) {
+  function add(id,kind,name,provider,reason,foundationId) {
     if (!validBedrockId(id) || rows.has(id)) return;
-    rows.set(id,{id,kind,name:name||id,provider:provider||'Bedrock',selectable:!reason,
-      ...(reason && {reason}),efforts:supportedEfforts(id)});
+    rows.set(id,catalogModel({id,kind,name:name||id,provider:provider||'Bedrock',selectable:!reason,
+      ...(reason && {reason}),...(foundationId && {foundationId})}));
   }
   for(const item of profiles ?? []) {
-    const linked=item.models?.map(m=>byId.get(m.modelArn?.split('/').at(-1))).find(Boolean);
+    // A cross-region profile can list the same foundation in several
+    // regions. Do not pick an arbitrary contract for mixed destinations.
+    const ids=new Set((item.models ?? []).map(m=>m.modelArn?.split('/').at(-1)).filter(validBedrockId));
+    const foundationId=ids.size===1 ? [...ids][0] : undefined;
+    const linked=byId.get(foundationId);
     const reason=item.status!=='ACTIVE'?'Inactive inference profile':
-      item.type==='APPLICATION' && nativeCodexModel(linked?.modelId) ?
-        'Use the named OpenAI inference profile for Responses' : incompatible(linked);
+      ids.size>1?'Profile targets multiple foundation models':incompatible(linked);
     add(item.inferenceProfileId,item.type==='APPLICATION'?'application':'profile',
-      item.inferenceProfileName,linked?.providerName,reason);
+      item.inferenceProfileName,linked?.providerName,reason,foundationId);
   }
   for(const m of byId.values()) {
     const reason=incompatible(m) ?? (m.inferenceTypesSupported?.includes('ON_DEMAND')?undefined:
