@@ -16,6 +16,7 @@ import { eventRows, validGuidance } from './company-events.mjs';
 
 import { createCompanyCosts } from './company-costs.mjs';
 import { createCompanyFiles } from './company-files.mjs';
+import { modelRateCard } from './model-rates.mjs';
 import { createOperations } from './owner-operations.mjs';
 import { createSettings } from './company-settings.mjs';
 import { createKnowledge } from './company-knowledge.mjs';
@@ -63,7 +64,7 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
   }
   const governance = createGovernance({records,store});
   const files = adapters.blobs && createCompanyFiles({records,blobs:adapters.blobs,employee,listEmployees});
-  const settings = createSettings({records,employee,rateCard:adapters.rateCard,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
+  const settings = createSettings({records,employee,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
   const mail = createCompanyMail({records,store,getRun,attachments:files && createMailAttachments(files),...adapters.mail,transport:adapters.mailTransport?.(records)});
   const inbox=residentInbox({conversations,mail,records});
   function checkLease(actor,source,token) {
@@ -210,6 +211,11 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       return files.execute(actor,op,input);
     }
     if(op.startsWith('payment.')) return payments.execute(actor,op,input);
+    if(op==='settings.get' && actor==='owner') {
+      const current=await settings.execute(actor,op,input);
+      const {profiles}=adapters.rateCard ?? modelRateCard;
+      return {...current,unpriced:current.modelIds.filter(id=>!Object.hasOwn(profiles,id))};
+    }
     if(op.startsWith('settings.')) return settings.execute(actor,op,input);
     if(op.startsWith('knowledge.')) return knowledge.execute(actor,op,input);
     if(op.startsWith('agenda.')) return agenda.execute(actor,op,input);

@@ -1,4 +1,3 @@
-import { modelRateCard } from './model-rates.mjs';
 import { defaultCompanyPrinciples } from './company-principles.mjs';
 import { createHash } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
@@ -28,7 +27,7 @@ function sameBinding(previous,person) {
   return Boolean(previous && person && previous.generation===(person.generation ?? null) && previous.taskArn===(person.taskArn ?? null));
 }
 
-export function createSettings({records,employee,modelIds,rateCard=modelRateCard,now=Date.now}) {
+export function createSettings({records,employee,modelIds,now=Date.now}) {
   if(!modelIds?.length) throw new Error('Missing Bedrock model configuration');
   const defaults={companyPrinciples:defaultCompanyPrinciples,modelId:modelIds[0],reasoningEffort:'high',xhighModelIds:[],
     pulseSeconds:15,emailPollSeconds:15,groupPollSeconds:15,configPollSeconds:30,initiativeSeconds:120,dependencySeconds:120,
@@ -163,7 +162,7 @@ export function createSettings({records,employee,modelIds,rateCard=modelRateCard
     const current=await records.get('settings',sk);
     if(op==='settings.preferences') return {preferences:current?.settings ?? {},version:current?.revision ?? 0,limits};
     if(op==='settings.get') return {settings:current?.settings ?? {},version:current?.revision ?? 0,modelIds,
-      unpriced:modelIds.filter(id=>!Object.hasOwn(rateCard.profiles,id)),defaults,ranges:settingRanges,activities:inferenceActivities,reasoningEfforts,
+      defaults,ranges:settingRanges,activities:inferenceActivities,reasoningEfforts,
       xhighModelIds:enabledProfiles(sk==='company'?current:await records.get('settings','company'))};
     if(op==='settings.history') {
       const page=await records.list(pk,{limit:40,...(input.after&&{after:input.after})});

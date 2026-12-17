@@ -95,6 +95,7 @@ test('partial run estimates preserve raw usage and owner allowance, without inve
   const info=await owner('operations.readiness');
   assert.equal(info.allowance,80.25);
   assert.deepEqual(info.models.map(m=>m.priced),[true,false]);
+  assert.deepEqual((await owner('settings.get')).unpriced,[other]);
   for(const id of [model,other])await execute('dev','cost.record',{callId:randomUUID(),model:id,
     inputTokens:1_000_000,cachedInputTokens:0,outputTokens:0,status:'succeeded',activity:'standby',trigger:'pulse'});
   const {totals}=await owner('operations.spend');
