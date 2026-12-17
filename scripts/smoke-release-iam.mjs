@@ -143,6 +143,8 @@ function scenarios({ account, region, scope, zoneId }, { prefix, platform, roles
   worker('runtime pass', 'iam:PassRole', roles.ProjectRuntimeRole.arn, { 'iam:PassedToService': 'lambda.amazonaws.com' });
   worker('queue', 'sqs:CreateQueue sqs:TagQueue', queue, create);
   worker('cluster', 'ecs:CreateCluster', arn('ecs', 'cluster/' + name), create);
+  worker('cluster tags','ecs:TagResource',task['ecs:cluster'],{...create,'ecs:CreateAction':'CreateCluster'});
+  worker('task execution role','iam:PassRole',appRole,pass);
   worker('registration', 'ecs:RegisterTaskDefinition', def, { ...create, 'ecs:compute-compatibility': ['FARGATE'], 'ecs:privileged': false });
   worker('registration tags', 'ecs:TagResource', def, { 'ecs:CreateAction': 'RegisterTaskDefinition' });
   worker('direct service', 'ecs:CreateService', service, { ...create, ...task }, 'deny');
@@ -172,6 +174,7 @@ function scenarios({ account, region, scope, zoneId }, { prefix, platform, roles
   api('task inspection', 'ecs:DescribeTaskDefinition', '*');
   api('fargate pass', 'iam:PassRole', appRole, pass);
   api('service', 'ecs:CreateService', service, { ...create, ...task });
+  api('service tags','ecs:TagResource',service,{...create,'ecs:CreateAction':'CreateService'});
   api('service update', 'ecs:UpdateService', service, { ...owned, ...task });
   api('foreign cluster', 'ecs:CreateService', arn('ecs', 'service/' + foreign + '/' + name), { ...create, ...task,
     'ecs:cluster': arn('ecs', 'cluster/' + foreign) }, 'deny');
@@ -200,12 +203,15 @@ function assessment(test, reply) {
     const specific = row?.ResourceSpecificResults ?? [];
     const exact = specific.length ? specific.length === 1 && specific[0].EvalResourceName === test.resource &&
       specific[0].EvalResourceDecision === row.EvalDecision : row?.EvalResourceName === test.resource;
-    const boundary = (specific[0]?.PermissionsBoundaryDecisionDetail ?? row?.PermissionsBoundaryDecisionDetail)?.AllowedByPermissionsBoundary;
+    const decisions = [row,...specific].map(r=>r?.PermissionsBoundaryDecisionDetail?.AllowedByPermissionsBoundary)
+      .filter(value=>typeof value==='boolean');
+    const conflict = new Set(decisions).size > 1;
+    const boundary = conflict ? undefined : decisions[0];
     const complete = rows?.length === 1 && exact && !reply.IsTruncated && !reply.Marker &&
       ['allowed', 'explicitDeny', 'implicitDeny'].includes(row.EvalDecision);
     const decision = complete ? row.EvalDecision : 'unknown';
     const match = (decision === 'allowed') === (test.expect === 'allow');
-    const outcome = !complete || missing.length || (boundary===false && decision==='allowed') ? 'incomplete'
+    const outcome = !complete || missing.length || conflict || (boundary!==true && decision==='allowed' && match) ? 'incomplete'
       : match ? 'pass' : 'mismatch';
     return { role:test.role, check:test.label, action, expect:test.expect, decision, outcome,
       boundary: typeof boundary === 'boolean' ? boundary : 'unreported', ...(missing.length && { missing }),

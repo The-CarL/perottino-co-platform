@@ -75,6 +75,7 @@ function fixture(guarded = false) {
       const decision = deny ? 'implicitDeny':'allowed';
       return { EvalActionName:action,EvalDecision:decision,MatchedStatements:['private-policy'],
         EvalResourceName:resource==='*'?'*':'arn-template',
+        ...(resource==='*' && {PermissionsBoundaryDecisionDetail:{AllowedByPermissionsBoundary:true}}),
         ...(resource!=='*' && {ResourceSpecificResults:[{EvalResourceName:resource,EvalResourceDecision:decision,
           PermissionsBoundaryDecisionDetail:{AllowedByPermissionsBoundary:true}}]}) };
     })};
@@ -120,6 +121,13 @@ test('only read operations simulate scoped workflows on the three deployed ident
     assert.deepEqual(one('cognito-idp:DescribeUserPoolDomain').ResourceArns,['*']);
     assert.equal(one('route53:ListResourceRecordSets'),undefined);
     assert.ok(one('dynamodb:Query').ResourceArns[0].endsWith(f.prefix+'test/index/status'));
+    for (const [role,createAction] of [['WorkerRole','CreateCluster'],['ManagerRole','CreateService']]) {
+      const probes=f.simulations.filter(s=>s.PolicySourceArn===f.roles[role].Arn);
+      assert.ok(probes.some(s=>s.ActionNames.includes('ecs:TagResource') && s.ContextEntries.some(c=>
+        c.ContextKeyName==='ecs:CreateAction' && c.ContextKeyValues[0]===createAction)));
+      assert.ok(probes.some(s=>s.ActionNames.includes('iam:PassRole') && s.ContextEntries.some(c=>
+        c.ContextKeyName==='iam:PassedToService' && c.ContextKeyValues[0]==='ecs-tasks.amazonaws.com')));
+    }
     const def = one('ecs:RegisterTaskDefinition');
     assert.ok(def.ResourceArns[0].endsWith(f.prefix+'test:1'));
     assert.ok(def.ContextEntries.some(c=>c.ContextKeyName==='ecs:compute-compatibility' &&
@@ -214,7 +222,7 @@ test('incomplete simulator evidence and missing context are separate from confir
     if(r.EvalActionName==='lambda:ListEventSourceMappings') r.MissingContextValues=['aws:SourceVpc'];
     if(r.EvalActionName==='ecs:DescribeTaskDefinition') data.IsTruncated=true;
     if(r.EvalActionName==='ecs:RegisterTaskDefinition') r.ResourceSpecificResults[0].EvalResourceName='different';
-    if(r.EvalActionName==='ecs:TagResource') throw Object.assign(new Error('private details'),{code:'InvalidInput'});
+    if(r.EvalActionName==='ecs:TagResource' && r.ResourceSpecificResults[0]?.EvalResourceName.includes('task-definition/')) throw Object.assign(new Error('private details'),{code:'InvalidInput'});
     return data;
   });
   assert.equal(report.mismatch,1);
@@ -222,4 +230,20 @@ test('incomplete simulator evidence and missing context are separate from confir
   assert.equal(report.incomplete,5);
   assert.deepEqual(report.results.flatMap(r=>r.missing??[]).sort(),['aws:PrincipalOrgID','aws:SourceVpc']);
   assert.doesNotMatch(JSON.stringify(report), /private/);
+});
+
+test('a positive result requires consistent evidence from the attached permissions boundary',async()=>{
+  const f=fixture();
+  const report=await smoke(target,async (...args)=>{
+    const data=await f.aws(...args);
+    const row=data.EvaluationResults?.[0];
+    if(row?.EvalDecision==='allowed' && row.EvalActionName==='ecs:DeregisterTaskDefinition')
+      delete row.PermissionsBoundaryDecisionDetail;
+    if(row?.EvalActionName==='ecs:RegisterTaskDefinition')
+      row.PermissionsBoundaryDecisionDetail={AllowedByPermissionsBoundary:false};
+    return data;
+  });
+  assert.equal(report.mismatch,0);
+  assert.deepEqual(report.results.filter(r=>r.outcome==='incomplete').map(r=>r.action),
+    ['ecs:RegisterTaskDefinition','ecs:DeregisterTaskDefinition']);
 });
