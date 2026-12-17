@@ -19,7 +19,7 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
     {id:'ceo',handle:'mara',name:'Mara',role:'CEO',managerId:null,desiredState:'active'},
     {id:'kai',handle:'kai',name:'Kai Costa',role:'Engineer',managerId:'ceo',desiredState:'active'},
   ];
-  const company = createCompanyService({records,store:{listEmployees:()=>people, employee:id=>people.find(p=>p.id===id)}});
+  const company = createCompanyService({records,store:{listEmployees:()=>people, reorgSnapshot:()=>({people,version:1}), employee:id=>people.find(p=>p.id===id)}});
   const command = (actor,op,input) => company.execute(actor,op,input);
   const mara = (await command('owner','conversations.dm',{peerId:'ceo'})).conversation;
   const kai = (await command('ceo','conversations.dm',{peerId:'kai'})).conversation;
@@ -200,6 +200,7 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
     document.dispatchEvent(new Event('visibilitychange'));
   });
   const beforeHidden = visited.length;
+  await command('kai','payment.request',{requestId:'hidden-queue',reason:'Renew testing subscription.'});
   await page.clock.fastForward(120000);
   assert.equal(visited.length,beforeHidden,'a hidden dashboard should stay idle');
   await page.evaluate(() => {
@@ -209,8 +210,11 @@ test('shipping Gateway handler scopes My chats to the owner and audits inspectio
   await agendas.getByText('Verify the updated timetable',{exact:true}).waitFor();
   assert.equal(await agendas.locator('.item-line a').count(),14,'the loaded second page survives a refresh');
   assert.equal(await agendaLink.evaluate(link=>link===document.activeElement),true);
-  assert.ok(visited.slice(beforeHidden).every(path=>['directory','agenda.summaries','activity.timeline']
-    .map(op=>'/api/company/'+op).includes(path)));
+  // A stale decision queue is refreshed alongside the agendas. No mailbox,
+  // approval action or live GitHub check is needed to discover the new item.
+  await page.getByText('1 awaiting action',{exact:true}).waitFor();
+  const expected=['directory','agenda.summaries','activity.timeline','payment.list','promotion.list','reorg.list','project.list'];
+  assert.deepEqual(new Set(visited.slice(beforeHidden)),new Set(expected.map(op=>'/api/company/'+op)));
   await agendaLink.click();
   await page.getByText('Publish service bulletin',{exact:true}).waitFor();
   await page.getByText('Review the staging page',{exact:true}).waitFor();
