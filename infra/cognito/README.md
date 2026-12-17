@@ -1,8 +1,10 @@
-# Customer sign-up for hosted applications
+# Optional shared Cognito sign-up for hosted applications
 
-An operator deploys one durable Cognito **user pool** per installation and a separate public app client for each approved application. Customers can register with their email address (including a Gmail address), confirm a code, sign in, reset a forgotten password and sign out. Optional Google federation adds a separate **Continue with Google** journey. A Gmail address alone does not enable that button.
+This guide describes the optional platform-managed directory. Employees choose whether their product uses it. They can also operate a separate [project-owned pool](../WORKSPACE.md#cognito-options) within their AWS scope or choose another identity design. The operator procedures below apply only to this shared integration.
 
-The pool is independent of employee identities, company mail, dashboard authentication, and assessment data. Registration does not grant an AWS role, an employee account or access to the owner console. Clients in this pool share a customer directory and Cognito's managed login session. Each app must check its own client ID and keep its own user data. Use a separate installation and login domain if customer populations must be isolated.
+For this integration an operator deploys a durable Cognito **user pool** and a separate public app client for each participating application. Customers can register with their email address (including a Gmail address), confirm a code, sign in, reset a forgotten password and sign out. Optional Google federation adds a separate **Continue with Google** journey. A Gmail address alone does not enable that button.
+
+The pool is independent of employee identities, company mail, dashboard authentication, and assessment data. Registration does not grant an AWS role, an employee account or access to the owner console. Clients in this pool share a customer directory. Managed login also shares a browser session across clients in the same login domain. Each app must check its own client ID and keep its own user data. Separate directories can isolate customer populations. Plan for identity and data continuity before migrating existing users.
 
 ## Prepare a release
 
@@ -54,30 +56,36 @@ node infra/cognito/synth.mjs client "$PRIVATE/client.json" "$PROVENANCE" > "$PRI
 
 The optional client settings `callbackPath` and `logoutPath` default to `/auth/callback` and `/`. For example, a support app can set them to `/customers/return` and `/desk/`. Use distinct literal, absolute paths without a hostname, query, fragment, wildcard, dot segments or encoding. Keep trailing slashes exact. Regenerate the plan after choosing the routes. The operator verifier checks both paths against the deployed stack outputs and Cognito registration.
 
-Deploy this second plan with its own stack identity and tags. Reuse that stack for updates to this app. The client includes a managed login branding resource, an authorization code grant, no client secret, short access and ID token lifetimes, refresh rotation and token revocation. The default example registers `https://game.apps.co.example.test/auth/callback` and `https://game.apps.co.example.test/` in this example. There is no wildcard, localhost or user-provided return destination.
+Deploy this second plan with its own stack identity and tags. Reuse that stack for updates to this app. The [client template](synth.mjs) includes native Secure Remote Password (SRP) sign-in and an OAuth authorization code grant with managed login branding. It has no client secret, short access and ID token lifetimes, refresh rotation and token revocation. The default example registers `https://game.apps.co.example.test/auth/callback` and `https://game.apps.co.example.test/`. There is no wildcard, localhost or user-provided return destination.
 
 ## Verify and hand off
 
-Run the read-only verification against the actual deployment credentials. It checks caller account, installation tags, stack names and outputs, user pool settings, domain activation, MFA, client settings, managed login branding and optional Google mapping. It does not create test accounts or exercise email delivery. Use an AWS CLI version that understands all these features. A failed check must stop publication.
+Run the read-only verification against the actual deployment credentials. It checks caller account, installation tags, stack names and outputs, user pool settings, domain activation, MFA, client settings, managed login branding and optional Google mapping. It does not create test accounts or exercise email delivery. Use an AWS CLI version that understands all these features. A failed check must stop publication of this client configuration.
 
 ```sh
 node infra/cognito/verify.mjs "$PRIVATE/client.json" "$PROVENANCE" > "$PRIVATE/verified-client.json"
 ```
 
-Only after a successful exit, combine the six public fields with the product’s independently verified HTTPS origin as described in [product outputs](../PRODUCT-OUTPUTS.md). The operator can supply multiple applications at release time or hand off individual outputs later. Verify each client and match it to the application before use. The release record and private operator inputs stay outside employee workspaces.
+Only after a successful exit, combine the six public fields with the product’s independently verified HTTPS origin as described in [product outputs](../PRODUCT-OUTPUTS.md). The operator can supply multiple applications at release time or hand off individual outputs later. Verify each client and match it to the application before use. The six fields omit flows, password policy and MFA settings. For in-app forms, share those verified nonsecret requirements separately with the product team. The release record and private operator inputs stay outside employee workspaces.
 
 Existing single-site releases may keep `customerAuth` alongside `projectDns` unchanged. This form uses the original callback and logout defaults, and checks the mapped site list when present. The runtime still supplies these six public fields as `PEROTTINO_PROJECT_CUSTOMER_AUTH`. Use a product output for custom paths or an independent host.
 
 | Field | Application use |
 | --- | --- |
-| `ClientId` | Select this application in OAuth and validate the client binding on tokens. |
+| `ClientId` | Select this application for SDK or OAuth requests and validate the client binding on tokens. |
 | `Issuer` | Pin token issuer and obtain the issuer's signing keys. |
-| `LoginOrigin` | Use Cognito's managed login, token, revocation and logout endpoints. |
-| `CallbackUrl` | Serve this exact HTTPS path and reuse it for code exchange. |
-| `LogoutUrl` | After local sign-out, request Cognito logout with this exact return URL. |
-| `GoogleEnabled` | The string `"true"` enables Google. The string `"false"` means native sign-in only. |
+| `LoginOrigin` | For hosted flows, use Cognito's managed login, token, revocation and logout endpoints. |
+| `CallbackUrl` | For a redirect, serve this exact HTTPS path and reuse it for code exchange. |
+| `LogoutUrl` | When ending a hosted session, request Cognito logout with this exact return URL. |
+| `GoogleEnabled` | The string `"true"` indicates that Google is configured. The string `"false"` means native accounts only. |
 
-Use authorization code with **S256 PKCE** on every journey. A public app client alone cannot enforce the browser's use of PKCE. The app must create a fresh verifier, state and nonce for each request, check state before one-time code exchange and validate the nonce in the ID token. Request only `openid email`. The app must verify signatures, issuer, expiration, token use and audience or client ID at its trust boundary. Require a verified email when appropriate and use the issuer and subject as the stable account identifier. Keep tokens out of logs, shared files and analytics. Clear the callback query promptly, avoid caching redirect responses and revoke refresh credentials on logout. The callback and any API authentication remain application responsibilities.
+## Choosing a sign-in experience
+
+**In-app forms.** The template enables `ALLOW_USER_SRP_AUTH`. With the verified public client, a supported SDK can use `USER_SRP_AUTH` for native sign-in without a hosted redirect. Use the public user-pool APIs for registration, confirmation, resending codes and password recovery. Handle the configured password policy and MFA challenges. Keep pool administration credentials out of the app. With token rotation enabled, use a compatible SDK or `GetTokensFromRefreshToken` for refresh. The older `REFRESH_TOKEN_AUTH` flow is incompatible with rotation.
+
+**Managed login.** For hosted redirects, including any enabled Google federation, use authorization code with **S256 PKCE**. A public app client alone cannot enforce the browser's use of PKCE. The app must create a fresh verifier, state and nonce for each request, check state before one-time code exchange and validate the nonce in the ID token. Request only `openid email`. Clear the callback query promptly and avoid caching redirect responses. See the [optional Node example](../../examples/customer-auth/README.md).
+
+**Both approaches.** Verify signatures, issuer, expiration, token use and audience or client ID at the application's trust boundary. Require a verified email when appropriate and use the issuer and subject as the stable account identifier. Enforce access controls on the server. Keep credentials, codes and tokens out of logs, shared files and analytics. End application sessions, revoke refresh credentials and close any managed login session on logout.
 
 ## Optional Google sign-in
 
@@ -88,6 +96,6 @@ Use authorization code with **S256 PKCE** on every journey. A public app client 
 
 ## Acceptance and lifecycle
 
-On a deployed HTTPS application, use an authorized fresh test mailbox. Run native registration, email verification, sign-out, fresh sign-in, a forgotten-password reset with a second code and re-entry with the changed password. When required, enroll an authenticator and verify the next login. Check signed-in state survives reload, sign-out returns to this application, and two test accounts retain separate records. When enabled, verify Google redirect and return with an approved test identity. Record outcomes, timing and sanitized error categories. Omit addresses, codes, tokens and callback query strings from shared evidence.
+Follow the owner’s testing scope. For a full live acceptance test on a deployed HTTPS application, use an authorized fresh test mailbox. Run native registration, email verification, sign-out, fresh sign-in, a forgotten-password reset with a second code and re-entry with the changed password. When required, enroll an authenticator and verify the next login. Check signed-in state survives reload, sign-out returns to this application, and two test accounts retain separate records. When offered, verify Google redirect and return with an approved test identity. Record outcomes, timing, sanitized error categories and any deferred steps. Omit addresses, codes, tokens and callback query strings from shared evidence.
 
 An assessment reset does not delete this directory. Pool deletion protection and retention preserve accounts. Client stacks have separate lifetimes. Before an app hostname is released or reused, include its login client and branding in the reviewed retirement plan to prevent a stale OAuth callback. Keep customer data removal and operator credential changes separate from worker cleanup. If deployment is interrupted, reconcile CloudFormation events and retained resources before retrying.

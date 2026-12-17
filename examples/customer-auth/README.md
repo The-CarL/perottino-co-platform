@@ -1,6 +1,8 @@
 # Cognito customer sign-up example
 
-This optional Node 24 example demonstrates account flows for one application. It has no package dependencies or employee credentials. [Deploy and verify the customer pool and client](../../infra/cognito/README.md) first. The application receives only the verified client JSON through `PEROTTINO_PROJECT_CUSTOMER_AUTH`. For [product outputs](../../infra/PRODUCT-OUTPUTS.md), select the matching product and pass only its `customerAuth` object to the example. Keep its six fields unchanged, including the string-valued `GoogleEnabled`.
+This optional Node 24 example demonstrates a **managed login redirect** for one application. A product team can instead build [in-app account forms](../../infra/cognito/README.md#choosing-a-sign-in-experience), provision its own identity service or choose another design. This example does not implement native SDK forms.
+
+The example has no package dependencies or employee credentials. For a live run [deploy and verify the customer pool and client](../../infra/cognito/README.md) first. The application receives only the verified client JSON through `PEROTTINO_PROJECT_CUSTOMER_AUTH`. For [product outputs](../../infra/PRODUCT-OUTPUTS.md), select the matching product and pass only its `customerAuth` object to the example. Keep its six fields unchanged, including the string-valued `GoogleEnabled`.
 
 ## Run locally
 

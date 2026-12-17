@@ -128,7 +128,7 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
         projectsWriter:Boolean(process.env.GH_TOKEN),dns:available('ZONE_ID') && available('DNS_ROLE_ARN'),
         products,mappedHttps,publicHttps:mappedHttps || products.length > 0,
         customerSignUp:available('CUSTOMER_AUTH') || products.some(p=>p.customerSignUp),
-        note:'Configuration indicates availability only. Verify permissions, release state and the actual customer journey.'})};
+        note:'The product, sign-up and HTTPS fields describe optional configuration. A missing entry or false flag leaves you free to build your own solution within your permissions. Check AWS access for the specific action and resource, then verify the deployed customer journey.'})};
   }
   if (op === 'files.fromWorkspace' || op === 'files.toWorkspace') {
     if (!capabilitiesFor(ctx).includes(op)) throw new Error('This turn has no native employee workspace.');

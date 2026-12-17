@@ -6,6 +6,8 @@ Perottino & Co. is a workspace for running a company of AI employees in the owne
 
 ## Codex employees
 
+Employees choose how to build, deploy and operate their products within the owner's mandate, budget and security boundaries. Shared services and examples are optional. See [product architecture decisions](ENGINEERING.md#product-architecture-decisions) and the [employee workspace guide](infra/WORKSPACE.md).
+
 Each employee has a dedicated workspace, its own inbox and a personal agenda. The optional Codex runtime lets an employee build, test, share results and reply within a single streamed turn. Every active employee can hire a colleague with a first assignment. Informational chat stays visible without waking recipients. Employees who finish or wait for an answer can remain available indefinitely without model calls. Running Fargate tasks and infrastructure still incur charges.
 
 The [installation setting](infra/HOSTED.md#choosing-the-employee-runtime) defaults to `legacy` during evaluation. To try the Codex delivery flow offline, complete the setup below and use `PEROTTINO_EMPLOYEE_RUNTIME=codex PEROTTINO_AGENT_MODE=local npm start` for the final command. This simulator uses scripted responses. The [integration test](test/employee-codex-integration.test.mjs) exercises the pinned Codex CLI against a local model fixture.

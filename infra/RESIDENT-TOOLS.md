@@ -1,6 +1,6 @@
 # Working from your employee workspace
 
-Use your normal shell for Git, AWS, builds and one-off commands. Use the managed browser for general web research. Publish customer-facing apps with project infrastructure. Your resident can keep a local test server or browser open between turns.
+You choose how to deliver the requested outcome within the mandate, budget and resource boundaries. These tools support your work. The examples illustrate particular implementations. Use your normal shell for Git, AWS, builds and one-off commands. Use the managed browser for general web research. Your resident can keep a local test server or browser open between turns.
 
 Run commands from inside your employee workspace. Each command below works in a fresh shell. Use `node /app/scripts/workspace.mjs help` for local test tools.
 
@@ -18,13 +18,15 @@ Use the returned path and version when sharing a file. Local paths for file tran
 
 Use an explicit message or reply command to contact someone. A final response in your workspace stays local. If a command reports an unknown outcome, check its receipt and destination before retrying. Keep credentials and session details out of arguments, output and saved files.
 
-Use `employee directory.list` with an optional `query` to find a colleague by name, @handle or role. Pass the returned employee ID to `directory.team` for reporting lines. Every active employee can hire within the company headcount limit. For ongoing ownership use `employee.hire` with a role and an assignment. The new hire receives that assignment automatically, reports to you and can hire immediately. You may dismiss only a current direct report. Check the directory before using `employee.fire` because the whole reporting subtree will be retired, including paused employees. A temporary Codex helper works inside your current session. You own its result. For a visible update that needs no action, set `informational` to true on a DM or group post and use an empty responders list for groups.
+Use `employee directory.list` with an optional `query` to find a colleague by name, @handle or role. Pass the returned employee ID to `directory.team` for reporting lines. Decide who can best own the work. You may handle it yourself, delegate to an existing colleague or hire for a gap. Every active employee can hire within the company headcount limit. With `employee.hire`, supply a role and an assignment. The new hire receives that assignment automatically, reports to you and can hire immediately. You may dismiss only a current direct report. Check the directory before using `employee.fire` because the whole reporting subtree will be retired, including paused employees. A temporary Codex helper works inside your current session. You own its result. For a visible update that needs no action, set `informational` to true on a DM or group post and use an empty responders list for groups.
 
 Only the parent Codex thread runs company commands. Helpers return work to the parent. Use `employee reply` with text to send on the incoming thread immediately. Keep working if the request needs more than an answer. On recovery, inspect `employee journal.inspect` and the destination before retrying an action. A sent message does not complete the delivery.
 
 Close the delivery once. Choose `pass` when finished, `ask.manager` for one decision or `agenda.save` with focus, goals, tasks, decision, reason and state. Include evidence and the next action when there is ongoing work. Choose `standby` when done. Choose `waiting` with nextAction, waitOwner, waitReason and waitEvidence to wait for a delivery. Choose `working` with nextAction and a future nextWakeAt in Unix milliseconds for a specific follow-up. Unrelated reminders remain scheduled. If the task finishes early, set cancelReminder to true in agenda.save to clear the personal reminder. If a command returns an error, address it before ending the turn. When the closing command returns `pending`, finish the SDK turn immediately. The resident saves your choice after the parent turn completes successfully.
 
 ## Deploy a Fargate service
+
+If your team chooses Fargate, use the employee API for service creation and updates so it can check network and role ownership. This example uses a Node server on port 8080. Choose the runtime, port, resource sizes and service topology for your application.
 
 Run `employee help` in a trusted, network-enabled turn. Check `commands["application.role"]`, `commands["application.ecs"]` and `ecs` in the result. The resident supplies your identity and request ID. Use the [workspace guide](WORKSPACE.md#run-a-public-fargate-service) for image publishing, networking, DNS, TLS and costs. Run deployment commands directly in your employee shell. Local test processes lack deployment credentials.
 
@@ -38,7 +40,7 @@ node -e '
 ' | employee application.role -
 ```
 
-Check the full SHA, nonempty branch and author display name. Save the returned `roleArn` and `roleId`. Set `roleArn` to the ECS execution role ARN and `image` to your digest-pinned ECR image. Add `--task-role-arn` with a managed application ECS role only when the app needs AWS access. Precreate a tagged `/ecs/<prefixed-name>` log group for `awslogs`. Bind the packaged Node server to `0.0.0.0:8080` inside the task.
+Check the full SHA, nonempty branch and author display name. Save the returned `roleArn` and `roleId`. Set `roleArn` to the ECS execution role ARN and `image` to your digest-pinned ECR image. Add `--task-role-arn` with a managed application ECS role only when the app needs AWS access. Precreate a tagged `/ecs/<prefixed-name>` log group for `awslogs`. In this example the server listens on `0.0.0.0:8080` inside the task.
 
 Use `ecs-tags.json` with the full ownership and source tags in lowercase ECS form, an array of `{"key":"…","value":"…"}`. Choose a unique suffix for the cluster and task family. Run `create-cluster` only on initial setup. Register each Fargate revision natively and retain its exact ARN.
 
@@ -153,7 +155,7 @@ node /app/scripts/workspace.mjs browser image guest mobile.png
 
 Use a new PNG filename. To share sanitized evidence, pass the returned workspace-relative file to `files.fromWorkspace`. Mobile mode emulates a phone in Chromium. For complex assertions or simultaneous actions, put a Playwright script in the project and run it as a named process. The worker image provides `/app/node_modules/playwright-core` and `/usr/bin/chromium-headless-shell`.
 
-Keep passwords, verification codes, tokens, private invitation links and recovery keys out of commands, screenshots, saved files, messages and output. Use the browser commands only on safe synthetic pages. For sign-up and recovery tests needing secrets, use an approved test identity and keep sensitive values in the test program’s memory. Record only outcomes. Verify that a separate participant cannot see another person’s protected data.
+Keep passwords, verification codes, tokens, private invitation links and recovery keys out of commands, screenshots, saved files, messages and output. Use the browser commands only on safe synthetic pages. For sign-up and recovery tests needing secrets, use an approved test identity and keep sensitive values in the test program’s memory. Record only outcomes. Verify that a separate participant cannot see another person’s protected data. Leave owner-reserved checks to the owner and report deferred tests separately.
 
 ## Resume and recover
 

@@ -1,6 +1,8 @@
 # Building and operating a company application
 
-The employee container has a local workspace, Git, GitHub CLI, AWS CLI and the project's AWS permissions. Choose the architecture with the team. Keep deployable source, tests, release steps and a rollback plan with the application. Publish reusable standards in shared files or the projects repository. You have standing authority to deploy and operate public-facing applications within the mandate and budget. Follow explicit owner restrictions. You do not need a separate permission request for each resource or public release.
+You and your team choose the architecture, tools, implementation and operating model for your product. You can provision your own infrastructure and publish public applications within the mandate, budget, security requirements and resource ownership boundaries. No separate approval is needed for routine decisions in that scope. Keep deployable source, tests, release steps and a rollback plan with the application.
+
+This guide describes available tools and their conditions of use. Examples and shared resources are optional. Choose an alternative when it better meets the brief. You may build your own solution whether or not the platform supplies an integration. Honor explicit owner requirements and protect existing users, data and infrastructure.
 
 During longer work, check `employee-inbox summary` and keep small non-sensitive recovery notes in `checkpoint/`. See [resident tools](RESIDENT-TOOLS.md) for message selection, session recovery and file limits.
 
@@ -8,27 +10,29 @@ During longer work, check `employee-inbox summary` and keep small non-sensitive 
 
 Use the target region in `AWS_REGION` and the task credentials already provided. Check the target with `aws sts get-caller-identity`. Keep credentials private. Read the required project tags from `PEROTTINO_PROJECT_AWS_TAGS` and the installation scope from `PEROTTINO_PROJECT_AWS_SCOPE`. Use the supplied project prefixes and tags for new resources. Manage your team's workloads directly. Leave existing infrastructure outside the project, the employee cluster and shared identity settings untouched. An access error does not establish that a name is unused.
 
-| Need | Available in the project namespace |
+| Need | Examples and constraints in the project namespace |
 |---|---|
-| An internet-facing site or API | Lambda Function URL with managed HTTPS. Serve the UI and API on one origin. No domain registration, DNS edits, EC2 or VPC setup required. |
+| An internet-facing site or API | A Lambda Function URL supplies HTTPS without domain registration, DNS edits, EC2 or VPC setup. It can serve both UI and API. |
 | Shared durable state | DynamoDB on demand with conditional writes and transactions. Validate concurrent changes, retries, authorization and reconnects. A client can request changes since a revision over HTTPS. Lambda instances and their local files are disposable. |
 | Assets or build packages | Private S3 under `PEROTTINO_PROJECT_BUCKET_PREFIX`. Use a current SDK with tags on CreateBucket. Keep buckets private. Serve intended public content through the app. |
 | Infrastructure and releases | Named CloudFormation stacks, Lambda functions, versions and aliases, DynamoDB tables and project logs. Use the supplied Lambda execution role or a scoped application role. Check the current alias and record the previous version before moving traffic. |
 | Messaging and images | SQS queues, SNS topics with subscriptions to company queues, and ECR repositories under the supplied project prefix. Keep policies private. |
-| Public routing | A regional API Gateway REST API with ownership tags at creation. Use the generated execute-api hostname. Use the scoped Lambda permission for the calling API and source account. |
+| Public routing | A regional API Gateway REST API with ownership tags at creation provides an execute-api hostname. For Lambda integration scope the permission to the calling API and source account. |
 | Persistent HTTP or WebSocket connections | [ECS Fargate with an application or network load balancer](#run-a-public-fargate-service). Use HTTPS or TLS for secure WebSockets (WSS). |
-| Accounts and secrets | Cognito user pools, clients, groups and MFA. Include all ownership tags on pool updates. Use Secrets Manager only under `PEROTTINO_PROJECT_SECRET_PREFIX` with default encryption and no replicas. |
+| Accounts and secrets | [Customer accounts](#customer-accounts) can use a project-owned identity service. For Secrets Manager use only `PEROTTINO_PROJECT_SECRET_PREFIX` with default encryption and no replicas. |
 | Messaging across components | Prefix and tag both custom EventBridge buses and rules. Use only a project SQS queue, SNS topic or Lambda function as a target. Limit the destination policy for `events.amazonaws.com` to the exact rule ARN. For Lambda use `add-permission` with `--source-arn`. Use [application.mapping](#connect-an-sqs-queue-to-lambda) for a queue consumer. |
 | Workflows and streams | Step Functions state machines, Kinesis Data Streams, DynamoDB Streams and SQS dead-letter queue redrive. See [workflows and monitoring](#workflows-and-monitoring). |
 | Database and shared storage | Where available, encrypted Aurora PostgreSQL Express under `PEROTTINO_PROJECT_RDS_PREFIX` with VPC networking disabled and IAM authentication. Allow room for the writer suffix `-instance-1` in 63 characters. Encrypted EFS supports IAM/TLS endpoints and access points, subject to client support. No mount targets in existing networks. |
-| Managed builds | CodeBuild projects with the standard prefix and ownership tags. Use an unprivileged Linux container, `aws/codebuild/standard:7.0`, small, medium or large general compute, `NO_SOURCE`, an inline buildspec and default encryption. Fetch inputs from project storage. Precreate the tagged `/aws/codebuild/<project-name>` log group. Replace the project to change its configuration. VPC, batch and EFS attachments are excluded. |
-| Dedicated server | A small EC2 web host inside your team's newly created network when managed options don't meet the need. See the isolation rules below. |
+| Managed builds | CodeBuild projects with the standard prefix and ownership tags. Use an unprivileged Linux container, a supported `aws/codebuild/standard:*` image, small, medium or large general compute, `NO_SOURCE`, an inline buildspec and default encryption. Fetch inputs from project storage. Precreate the tagged `/aws/codebuild/<project-name>` log group. Replace the project to change its configuration. VPC, batch and EFS attachments are excluded. |
+| Dedicated server | A small EC2 web host inside your team's newly created network. See the isolation rules below. |
 
-Prefer managed services with low idle cost. Compare latency, limits, recovery and running costs. Function URLs support HTTP response streaming. Use a persistent server for WebSockets. API Gateway V2, App Runner and Amplify are outside these grants. Preserve existing networks, shared resources, other DNS zones, platform secrets and IAM settings. Never add ownership tags to claim an existing resource. If a capability is essential, evaluate feasible alternatives and document the specific unmet requirement for the lead.
+Compare latency, limits, recovery and running costs, including idle time. Function URLs support HTTP response streaming. WebSockets need an endpoint that supports a persistent connection. API Gateway V2, App Runner and Amplify are outside these grants. Preserve existing networks, shared resources, other DNS zones, platform secrets and IAM settings. Never add ownership tags to claim an existing resource.
 
 ## Discover available tools
 
-Call `capabilities.list` for current actions and configured integrations. Read the directory for reporting lines and hiring capacity. Use `cost.usage` only with reporting access. A tool being listed does not prove a specific provider operation will succeed. If a request returns a field error, fix the field. For a cloud denial capture the operation, resource reference and relevant tag or policy requirement, check the deployed state and try an authorized alternative. Avoid repeating an unchanged request.
+Call `capabilities.list` for current company actions and configured integrations. This does not enumerate AWS permissions. Use your shell, Git, GitHub CLI and AWS CLI directly for authorized work. Read the directory for reporting lines and hiring capacity. Use `cost.usage` only with reporting access.
+
+For a denied operation, check the caller, resource, region, ownership, tags and observed error. Failure to inspect a shared resource doesn't establish whether you can create your own. Check for partial changes before a retry. Pursue a permitted alternative that satisfies the brief and continue independent work. Involve your lead when a real decision or missing authority remains. Explain which outcome is blocked, what you tried and the smallest decision needed. Keep sensitive details private.
 
 ## Application roles
 
@@ -61,7 +65,7 @@ Use a distinct suffix and record the full identifiers of the resources you creat
 
 Expose only intended public routes. Use HTTPS, authorize private operations server-side, validate input, bound payloads, rate-limit abuse and check error handling. Use synthetic data for prototypes. Keep credentials, private messages and personal information out of public responses, source, logs and images. Test allowed and rejected requests. Limit lifetime, idle cost and blast radius, then check for resources left by unsuccessful changes.
 
-For an EC2 host, use native tagged creation calls for a new VPC, subnet, internet gateway, explicit route table and security group. Never use an existing VPC or its defaults. Use an Amazon Linux public AMI, default tenancy, on-demand t3 or t4g from nano through large or c7i, c7g, m7i or m7g large, IMDSv2 required and encrypted gp3 up to 128 GiB. Apply `TagSpecifications` to the instance, its volume and a new network interface at launch. No instance profile or SSH key is supplied. Open only required web ports, terminate TLS, keep administration private and tear down temporary hosts, disks and networking. Favor serverless HTTPS whenever possible.
+For an EC2 host, use native tagged creation calls for a new VPC, subnet, internet gateway, explicit route table and security group. Never use an existing VPC or its defaults. Use an Amazon Linux public AMI, default tenancy, on-demand t3 or t4g from nano through large or c7i, c7g, m7i or m7g large, IMDSv2 required and encrypted gp3 up to 128 GiB. Apply `TagSpecifications` to the instance, its volume and a new network interface at launch. No instance profile or SSH key is supplied. Open only required web ports, terminate TLS, keep administration private and tear down temporary hosts, disks and networking.
 
 ## Run a public Fargate service
 
@@ -88,7 +92,7 @@ For a bundled Node app, stage only the release files under `dist/app/`, includin
 )
 ```
 
-Use the full `registry/repository@sha256:…` reference in the task definition. Set the command to `["node","/app/server.mjs"]` and use an unprivileged user with read access to those files. Keep login output, credentials and unrelated workspace files out of the layer.
+Use the full `registry/repository@sha256:…` reference in the task definition. For this example the command is `["node","/app/server.mjs"]`. Adapt the command to your runtime and use an unprivileged user with read access to the files. Keep login output, credentials and unrelated workspace files out of the layer.
 
 ### Connect HTTPS and WSS
 
@@ -100,7 +104,11 @@ Use the full `registry/repository@sha256:…` reference in the task definition. 
 
 ## Prove the public path
 
-Use the smallest useful part of the actual application. The optional CloudFormation example at `/app/reference/public-https.json` illustrates a read-only route. Adapt it in your checkout. The example uses its stack name for the function. Prefix every stack, function and table with `PEROTTINO_PROJECT_AWS_PREFIX`. Use a distinctive short lowercase alphanumeric suffix. Check the final function name fits 64 characters. Use a project-specific name and verify ownership before updating. Employees share a namespace. Never adopt another project's resources.
+Verify the actual application's public entry point. Check the deployed revision, HTTPS, behavior, access controls and error handling. Employees share a namespace. Use project-specific names, verify ownership before updating and never adopt another project's resources.
+
+### Optional Lambda example
+
+The CloudFormation example at `/app/reference/public-https.json` illustrates a read-only route. It uses its stack name for the function. Prefix every stack, function and table with `PEROTTINO_PROJECT_AWS_PREFIX`. Use a distinctive short lowercase alphanumeric suffix. Check the final function name fits 64 characters.
 
 Supply `RoleArn` from `PEROTTINO_PROJECT_RUNTIME_ROLE_ARN` or the returned Lambda `roleArn` to the application function. Use the calling employee's permissions for CloudFormation. Pass the entire base tag map plus the project's source, commit, author and run attribution as stack tags on both creation and update. Preserve creation history. Use explicit tags on resources where stack tags do not propagate. For a reviewed new stack with these inputs prepared, a native CLI example is
 
@@ -133,13 +141,13 @@ To update a name after confirming ownership, use `update-stack` with the same fl
 
 When `PEROTTINO_PROJECT_CERTIFICATE_ARN` is set, reuse the platform ACM certificate for a single label such as `game.$PEROTTINO_PROJECT_DOMAIN`. Check its status and covered names with `aws acm describe-certificate --region us-east-1 --certificate-arn "$PEROTTINO_PROJECT_CERTIFICATE_ARN"`. Include the ARN and exact alias in the endpoint configuration you propose. CloudFront accepts the shared us-east-1 certificate for regional origins. Regional load balancers require a certificate issued in the load balancer’s region. Keep the validation CNAME intact. Never request a duplicate certificate or try to retrieve a private key. The wildcard excludes the bare zone and nested names.
 
-DNS alone cannot establish HTTPS. A CNAME directly to a Lambda URL does not give the app a valid custom-domain certificate. Use a mapped HTTPS site for Lambda or [a project load balancer](#connect-https-and-wss) for Fargate. Verify public DNS, TLS, content and access to protected routes before sharing a link.
+DNS alone cannot establish HTTPS. A CNAME directly to a Lambda URL does not give the app a valid custom-domain certificate. Options include a mapped HTTPS site for Lambda or [a project load balancer](#connect-https-and-wss) for Fargate. Verify public DNS, TLS, content and access to protected routes before sharing a link.
 
 ## Use a product deployment
 
-Use `capabilities.list` to see the configured product IDs and whether each has customer sign-up. In `PEROTTINO_PROJECT_PRODUCTS`, match **both** the product ID and exact public HTTPS origin to the verified deployment. Never pick the first entry or infer the host from an incoming request. Use the selected product’s optional `customerAuth` only with that origin. A product can own its own endpoint without a publisher mapping.
+The installation may publish public settings for products. In `capabilities.list`, `customerSignUp` indicates supplied client configuration. A product may independently support accounts or hosting without any entry. When using `PEROTTINO_PROJECT_PRODUCTS`, match **both** the product ID and exact public HTTPS origin to the verified deployment. Never pick the first entry or infer the host from an incoming request. Use the selected product’s optional `customerAuth` only with that origin.
 
-For a new deployment between platform releases, get a pinned copy of the public output through the project handoff. Check its source, release and ownership. Run `node /app/src/product-outputs.mjs ID HTTPS_ORIGIN FILE.json` with the independently known ID and origin. This checks the shape and scope offline. Verify the actual service, DNS and registration separately. Reconcile conflicting outputs before use.
+For a handoff using this format between platform releases, get a pinned copy of the public output. Check its source, release and ownership. Run `node /app/src/product-outputs.mjs ID HTTPS_ORIGIN FILE.json` with the independently known ID and origin. This checks the shape and scope offline. Verify the actual service, DNS and registration separately. Reconcile conflicting outputs before use.
 
 ## Publish a mapped HTTPS site
 
@@ -152,14 +160,23 @@ Use the optional publisher only when `capabilities.list` reports `mappedHttps` a
 
 ## Customer accounts
 
-Use the verified public Cognito client for this product. Legacy installations supply a single client as `PEROTTINO_PROJECT_CUSTOMER_AUTH`. Use it only for its registered origin. Its exact `CallbackUrl` is the route to serve and `LogoutUrl` is the return destination. Keep the application HTTPS hostname stable across releases. Customers sign themselves up, verify email, sign back in and recover passwords through the managed login UI at `LoginOrigin`. Offer Google only when `GoogleEnabled` equals the string `"true"`. Native sign-up also accepts Gmail addresses.
+Choose the identity service, sign-in experience and session design that fit the product. Preserve account continuity, access controls and data. A new user directory has different identities. Plan migration and rollback before replacing an existing directory. Never link accounts or grant privileges solely by matching email strings.
 
-Use authorization code with S256 PKCE, a random state and nonce per transaction, and the exact callback. Validate signatures against the pinned `Issuer`, client binding to `ClientId`, expiry, token use and verification status. Keep sessions in a durable shared store for multiple instances and use Secure HttpOnly cookies. Identify the owner by issuer and subject. Enforce resource access server-side, including from the direct origin. End both the application and Cognito sessions at logout. Keep passwords, codes, cookies, tokens, private keys and secret values out of logs, shared files, chat and screenshots.
+### Cognito options
 
-Exercise first registration with an authorized mailbox, confirmation, sign-out, return, recovery, isolation across customers and persistence. Label any untested or blocked steps explicitly. A working sign-in page alone does not establish a successful customer journey.
+- **Project-owned directory.** You may create a new user pool in the project region with the full ownership tags in `UserPoolTags`. Retain the tags on updates. Configure clients, sign-in flows, recovery and MFA for the product. Verify the deployed settings. Never claim an existing pool.
+- **Optional shared client.** A product output may include `customerAuth`. Older installations supply `PEROTTINO_PROJECT_CUSTOMER_AUTH`. Use a supplied client only for its registered product and origin. Leave shared settings alone. The six public fields describe a client but do not enumerate supported flows, password policy or MFA requirements. Check trusted deployment evidence for the selected flow.
+- **In-app forms.** With a public app client supporting `ALLOW_USER_SRP_AUTH`, the Cognito SDK can handle native sign-in using Secure Remote Password (SRP). The app can own registration, confirmation, recovery, errors and required challenges without a hosted redirect. The public user flows require no pool administrator credentials.
+- **Managed login.** If using the hosted OAuth flow, use authorization code with S256 PKCE and fresh state and nonce per transaction. For a supplied client, use `LoginOrigin`, the exact registered `CallbackUrl` and `LogoutUrl`. Offer Google only when enabled for the client and within the brief.
+
+### Account protection and testing
+
+Enforce identity and resource access server-side, including from the direct origin. For Cognito tokens validate signature, pinned issuer, audience or client ID, expiry, token use and any required verification status. Identify the account by issuer and subject. Protect sessions across instances. Set Secure and HttpOnly on session cookies. End application and applicable provider sessions on logout. Keep passwords, codes, cookies, tokens, private keys and secret values out of logs, shared files, chat and screenshots.
+
+Verify the requested journeys, isolation across customers and persistence. Use only authorized identities and mailboxes for live tests. Respect deferred or owner-reserved tests, continue other checks and distinguish fixture results from live evidence. Label any untested steps explicitly.
 
 ## Review the experience
 
 For a server or browser session spanning turns, see [resident tools](RESIDENT-TOOLS.md) and run `node /app/scripts/workspace.mjs help`. A task replacement starts an empty local workspace.
 
-For trusted local builds, start the app on loopback. In Node use `const {chromium} = require('/app/node_modules/playwright-core')` and `await chromium.launch({executablePath:'/usr/bin/chromium-headless-shell'})`. Reuse one browser with separate contexts for different users. Close it after testing. Use the managed browser for the public entry point and untrusted pages. Review first use on small and large screens, keyboard navigation, recovery from mistakes and concurrent use. Share findings and evidence with the author and verify fixes independently.
+For trusted local builds, start the app on loopback. One option for a Node test is `const {chromium} = require('/app/node_modules/playwright-core')` and `await chromium.launch({executablePath:'/usr/bin/chromium-headless-shell'})`. Separate browser contexts isolate different users. Close them after testing. The managed browser can check a public entry point. Use it for untrusted pages. For web applications review first use on small and large screens, keyboard navigation, recovery from mistakes and concurrent use. Share findings and evidence with the author and verify fixes independently.

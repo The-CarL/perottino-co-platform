@@ -88,7 +88,14 @@ test('capabilities expose product IDs and sign-up availability only to trusted w
   assert.equal(info.mappedHttps,false);
   assert.equal(info.publicHttps,true);
   assert.equal(info.customerSignUp,true);
+  assert.match(info.note,/optional configuration/);
   assert.ok(!JSON.stringify(info).includes(customerAuth.ClientId));
+  delete process.env.PEROTTINO_PROJECT_PRODUCTS;
+  const unconfigured = await useCapability('capabilities.list',{},{ctx});
+  assert.equal(unconfigured.customerSignUp,false);
+  assert.equal(unconfigured.publicHttps,false);
+  assert.match(unconfigured.note,/false flag.*build your own solution.*permissions/);
+  assert.deepEqual(unconfigured.actions,info.actions);
   const restricted = await useCapability('capabilities.list',{},{ctx:{...ctx,nativeWorkspace:false}});
   assert.equal(restricted.products,undefined);
 });

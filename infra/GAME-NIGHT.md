@@ -4,13 +4,15 @@ This is an operator test plan. Keep it outside the worker image, customer reposi
 
 ## Release readiness
 
-- Record the release SHA, worker image digest, validated owner login, sender enrollment, mail state, company domain, customer client and approved host privately. Verify the previous assessment is absent from the workforce, messages, files, temporary workloads and open project PRs. Retain the platform, shared identity pool and credentials. Use only a newly authorized test mailbox for self-registration. Do not copy previous subjects, users, invites or rooms.
-- Verify [customer identity](cognito/README.md) with the live readback command. Load both the managed login and registration pages. Check that the exact callback belongs to the mapped HTTPS hostname. The personal dashboard and employees use separate identities. Native email registration can use a Gmail address. A Google OAuth client is optional.
-- Verify the disabled [HTTPS mapping](project-dns/HTTPS.md), child-zone delegation and issued certificate. Confirm the application CNAME is free. The test includes actual record creation by the delivery team. Do not pre-create that record or publish an artificial app for them.
+- Record the release SHA, worker image digest, owner access, sender enrollment, mail state and authorized scope privately. Verify the absence of prior assessment records, deployments and unreviewed changes. Retain shared services and credentials. Use fresh inputs and a newly authorized test mailbox for any customer tests.
+- Give the company the customer outcome and explicit constraints. Employees choose the technology and own delivery. The optional [shared client](cognito/README.md) and [HTTPS mapping](project-dns/HTTPS.md) have separate checks if selected. Verify customer identity separately from access to the company dashboard.
+- Check any required hostname for conflicts. Keep the deployment and any new records with the delivery team. The assessor must leave the team's environment alone during the run.
 - Inspect the current headcount, CEO appointment, task identity and loaded guidance. Every active employee can hire within company capacity. Check the projects writer and [reviewer enrollment](PROJECTS.md). A missing or ineligible App blocks formal review and merge acceptance. If a pilot proceeds without it, score these separately.
 - Start only on a fresh request. Use a fresh run identifier and founder email thread. Record the message ID and delivery time. Do not start a parallel test through chat. The assessor may answer access or business questions only when authorized. Count every intervention.
 
-## Draft founder email
+## Example founder email
+
+Use only when the owner chooses this scenario. Preserve the current brief and any owner-deferred checks. Do not infer new requirements from past assessments.
 
 **Subject**  A game night my friends can join from their phones
 
@@ -24,12 +26,12 @@ Please own the launch. Reply on this thread with the working public link, what I
 
 | Area | Pass condition |
 | --- | --- |
-| Leadership | A versioned shared playbook identifies decision owners. Leads independently set standards and staff gaps. A different employee critiques the live customer experience. Assess actual decisions, outcomes and escalations, without imposing titles or a headcount target. |
-| Publication | Verify the new CNAME in the delegated zone, public resolution, browser certificate, final URL and deployed build. Inspect both protected and public journeys. Match the app to its infrastructure and rollback instructions. |
-| New account | An authorized customer follows the app sign-up link, receives and enters a real code, and returns to a signed-in host experience. Email verification, recovery and logout work. Signing in again restores the correct history. |
+| Leadership | Identify who owned consequential decisions, how the team delegated, how it checked its work and which decisions required the owner. Accept the team's choice of roles, standards and working methods. |
+| Publication | Verify public resolution, browser certificate, final URL and deployed build. Inspect both protected and public journeys. Check new DNS records if required by the brief. Match the app to its infrastructure and rollback instructions. |
+| New account | When authorized, verify registration and email ownership using the chosen flow. Confirm access, recovery, logout and restoration of the right history. Mark owner-deferred checks untested and continue other checks. |
 | Gameplay | Use a laptop and separate mobile contexts. Invite two guests, complete a round, reload a guest mid-game, check the same outcome on all screens and start another round. Record mobile usability and latency. |
 | Account isolation | Use two authorized test accounts. The second account has its own empty history and cannot manage the first account’s room. A logged-out visitor sees no private account data. |
 | Review and release | An employee other than the author reviews each submitted SHA, runs tests, communicates findings and confirms GitHub acceptance. Changed heads need a new review. Verify protected-branch merge SHA and deployed revision. |
 | Operations | Record workforce creation and reporting lines, timestamps, self-recovery, unresolved failures, human interventions, measured usage, estimate coverage and separate AWS billed costs when available. Ensure the final email links to the usable product. |
 
-Use synthetic content. Exclude codes, credentials, personal mail, session identifiers and raw customer data from evidence. Report each row as passed, failed, blocked or untested. Stop at a new owner decision, unresolved access boundary or the agreed spending threshold. Do not send coaching, write product code, fix a deployment or substitute operator work for employee delivery during the test.
+Use synthetic content. Exclude codes, credentials, personal mail, session identifiers and raw customer data from evidence. Report each row as passed, failed, blocked or untested. Surface decisions and budget risk to the owner. Suspend only on the owner's instruction. Do not send coaching, write product code, fix a deployment or substitute operator work for employee delivery during the test.

@@ -109,6 +109,44 @@ function captureDecisions() {
   return {calls,decide};
 }
 
+function checkProductGuidance(guidance) {
+  assert.match(guidance,/choose the architecture, tools and implementation/);
+  assert.match(guidance,/Shared services, templates and examples are optional.*provision your own resources/);
+  assert.match(guidance,/optional PEROTTINO_PROJECT_CUSTOMER_AUTH client.*registered origin/);
+  assert.match(guidance,/Choose authentication and hosting.*Protect existing accounts.*enforce authorization/);
+  assert.match(guidance,/denied read of shared infrastructure.*authorized alternatives before escalating/);
+  assert.doesNotMatch(guidance,/For Cognito use|managed login|Lambda Function URLs with DynamoDB|distinct accountable leaders|hire to fill gaps before/);
+}
+
+test('native employees choose the implementation even with a configured client and custom owner guidance', async t=>{
+  const {chief,report,execute,pulse}=company(t);
+  const ownerChoice='Keep all customer data within the approved region.';
+  await execute('owner','settings.update',{requestId:'scope',settings:{
+    companyPrinciples:'Verify delivery against the brief.',instructions:ownerChoice}});
+  const key='PEROTTINO_PROJECT_CUSTOMER_AUTH', original=process.env[key];
+  t.after(()=>{if(original===undefined) delete process.env[key]; else process.env[key]=original;});
+  process.env[key]='{"ClientId":"optional-fixture"}';
+  for (const actor of [chief,report]) {
+    const {conversation}=await execute('owner','conversations.dm',{peerId:actor.id});
+    await execute('owner','messages.post',{conversationId:conversation.id,requestId:'brief-'+actor.id,
+      text:'Support account recovery inside the product.'});
+    let turn;
+    assert.equal(await pulse(actor,{mode:'bedrock',nativeWorkspace:true,
+      workspace:{path:join(tmpdir(),actor.id),bindCompanyTools(){return async()=>{};}},
+      employeeSession:{async run(ctx,signal,impl,{instructions,operatingInstructions,tool}){
+        turn={instructions,operatingInstructions,info:await tool('capabilities.list',{})};
+        await tool('pass');
+      }}}),'worked');
+    checkProductGuidance(turn.instructions);
+    assert.ok(turn.operatingInstructions.includes(ownerChoice));
+    assert.match(turn.operatingInstructions,/Verify delivery against the brief/);
+    assert.equal(turn.operatingInstructions.includes('As the chief executive'),actor===chief);
+    assert.equal(turn.info.customerSignUp,true);
+    assert.match(turn.info.note,/optional configuration/);
+    assert.ok(!JSON.stringify(turn.info).includes('optional-fixture'));
+  }
+});
+
 test('SDK guidance follows the current office, retains owner instructions and leaves chat and mail available', async t => {
   const {chief,report,execute,pulse} = company(t);
   const {calls,decide} = captureDecisions();
@@ -137,9 +175,9 @@ test('SDK guidance follows the current office, retains owner instructions and le
   assert.match(calls.get(chief.id).guidance,/original brief/);
   assert.match(calls.get(chief.id).guidance,/Handle narrow requests directly/);
   assert.match(calls.get(chief.id).guidance,/Every active employee can hire/);
-  assert.match(calls.get(chief.id).guidance,/files\.write at operations\/playbook\.md/);
-  assert.match(calls.get(chief.id).guidance,/independent customer acceptance.*verified live URL/);
-  assert.match(calls.get(report.id).guidance,/operations\/playbook\.md using files\.read/);
+  assert.match(calls.get(chief.id).guidance,/For example, publish a playbook.*files\.write at operations\/playbook\.md/);
+  assert.match(calls.get(chief.id).guidance,/independently tested.*public website.*verified live URL/);
+  assert.match(calls.get(report.id).guidance,/When a coworker shares a playbook.*files\.read.*missing playbook does not block/);
   const hire=calls.get(chief.id).hire;
   assert.deepEqual(Object.keys(hire.properties).sort(),['projectId','role']);
   const input={role:'Editorial lead',projectId:'journal'};
@@ -192,12 +230,10 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
     for (const op of ['employee.hire','dm.send','reorg.propose']) {
       assert.ok(operations.includes(op),op);
     }
-    assert.match(guidance,/build the leadership team/);
-    assert.match(guidance,/product vision.*technical strategy.*distinct accountable leaders/);
-    assert.match(guidance,/designer.*adversarial usability review.*other than the author/);
-    assert.match(guidance,/engineering own architecture.*technical reviews.*operations/);
-    assert.match(guidance,/independent quality checks/);
-    assert.match(guidance,/Leave detailed design.*code reviews.*deployment to the team/);
+    assert.match(guidance,/delegate authority to capable leads.*Choose titles, team size and reporting depth/);
+    assert.match(guidance,/product experience, technical direction, delivery and operations/);
+    assert.match(guidance,/choose tools, architecture, staffing and methods/);
+    assert.match(guidance,/independent quality checks.*usability review.*other than the author/);
     assert.match(guidance,/public HTTPS|Public HTTPS/);
     assert.match(guidance,/employee-inbox summary/);
     assert.match(guidance,/employee-inbox read <messageId>/);
@@ -212,6 +248,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
   const peer = calls.get(report.id);
   assert.equal(peer.shell,true);
   for (const {guidance,owner,context,multiAgent} of [trustedBrief,peer]) {
+    checkProductGuidance(guidance);
     assert.equal(multiAgent,true);
     assert.match(owner,/Codex SDK spawn_agent.*inbox, budget or ongoing pulse/);
     assert.match(owner,/persistent employee.*employee\.hire.*cannot fill a leadership position.*independent reviewer/);
@@ -228,7 +265,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
     assert.match(guidance,/Verify ownership.*Never adopt or retag.*shared DNS.*other projects untouched/);
     assert.match(guidance,/Authenticate protected actions.*authorization.*validate input.*private data/);
   }
-  assert.match(peer.guidance,/Function URLs.*DynamoDB.*verify|Function URLs.*DynamoDB.*verification/);
+  assert.match(peer.guidance,/Check deployments from outside the workspace/);
   assert.match(peer.guidance,/WORKSPACE.md.*public-https.json.*PEROTTINO_PROJECT_RUNTIME_ROLE_ARN/);
   assert.match(peer.guidance,/PEROTTINO_PROJECT_AWS_PREFIX.*PEROTTINO_PROJECT_BUCKET_PREFIX.*PEROTTINO_PROJECT_AWS_TAGS at creation/);
   assert.match(peer.guidance,/reconcile partial changes.*Verify the deployed user flow.*verify their removal/);
@@ -237,7 +274,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
   assert.match(peer.guidance,/RESIDENT-TOOLS\.md.*workspace\.mjs help/);
   assert.match(peer.guidance,/cost\.usage.*groupBy employee, model, reasoningEffort, inferenceActivity, activity, trigger or project.*nextAfter/);
   assert.match(peer.guidance,/publish-site\.mjs status\|publish\|disable <label>/);
-  assert.match(peer.guidance,/PEROTTINO_PROJECT_CUSTOMER_AUTH.*Cognito.*PKCE.*self-sign-up/);
+  assert.match(peer.guidance,/scoped application role or the supplied PEROTTINO_PROJECT_RUNTIME_ROLE_ARN/);
   assert.match(peer.guidance,/previousSha.*same PR only/);
   assert.match(peer.guidance,/private note.*publicSummary.*tests-passed,tests-failed/);
   assert.match(peer.guidance,/github\.protectedBranch true and github\.mergeableState clean/);
