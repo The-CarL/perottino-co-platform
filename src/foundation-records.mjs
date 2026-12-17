@@ -214,6 +214,8 @@ export function makeSqliteRecords({ filename, db: suppliedDb }) {
     return true;
   }
   return {
+    // The local worker must check the company gate synchronously before scheduling.
+    getLocal(pk, sk) { return readRow(select.get(partition(pk), sortKey(sk))); },
     async get(pk, sk) { return readRow(select.get(partition(pk), sortKey(sk))); },
     async list(pk, options) {
       const { prefix, limit, after } = listOptions(options);

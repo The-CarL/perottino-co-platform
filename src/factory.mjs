@@ -596,7 +596,26 @@ export function createEmployeeFactory({ store, state, ecs, config, recordsFor, a
     const records = recordsFor(common.binding, company?.version);
     // All work and queue queries in this one authorized broker command share its run boundary.
     let runSnapshot;
-    const service = createCompanyService({ records, store, adapters, reorgContext:common, employeeLimit:company?.employeeLimit ?? config?.employeeLimit,
+    const service = createCompanyService({ records, store, adapters, reorgContext:common,
+      operations:actor==='owner' ? {
+        status:()=>({enabled:company?.enabled===true,suspended:company?.suspended===true,version:company?.version,
+          runtime:process.env.PEROTTINO_OWNER_RUNTIME ?? 'legacy',release:process.env.PEROTTINO_RELEASE,
+          integrations:JSON.parse(process.env.PEROTTINO_INTEGRATIONS ?? '{}')}),
+        async setSuspended({requestId,suspended,expectedVersion}) {
+          if(!suspended && company?.suspended && (await state.loadStopPending()).size)
+            reject(409,'SHUTDOWN_PENDING');
+          const updated=await state.suspend('portal:'+requestId,suspended,expectedVersion);
+          if(updated.suspended!==suspended) reject(409,'COMPANY_STATE_CHANGED');
+          // Keep the HTTP response within the owner gateway timeout. Scheduled repair
+          // continues a partial drain. The UI distinguishes the gate from compute.
+          if(suspended) {
+            const result=await drain({deadline:Date.now()+10_000});
+            return {suspended,pending:Boolean(result.incomplete || result.pending)};
+          }
+          await repair({budgetMs:10_000,publish:false});
+          return {suspended};
+        },
+      } : undefined, employeeLimit:company?.employeeLimit ?? config?.employeeLimit,
       getRun:() => runSnapshot ??= currentCompanyRun(store),
       loadStopPending: actor === 'owner' && company?.suspended ? state.loadStopPending : undefined,
       heartbeat: data => store.recordPulse(common.binding,data,company.version),

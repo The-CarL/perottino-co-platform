@@ -44,6 +44,16 @@ The chief publishes a versioned operating playbook and teams publish their stand
 
 Keep release evidence and reset inventories in the private operations directory. Track each live readiness result separately from passing local fixtures. Do not initialize a CEO or send a brief during release preparation.
 
+### Owner operations
+
+The dashboard separates the company gate, individual employment state and observed compute. Its owner queue links to existing payment, promotion, reorganization and project review screens. A failed source leaves an explicit gap in the count. The dashboard rechecks decisions at most once per minute while visible. Mailboxes lists current outbound exceptions separately from historical events. Inspect the provider outcome before retrying uncertain mail.
+
+The console follows the existing directory and agenda layout, the documented personal-site typography and Forge controls. The company banner remains visible across sections. Narrow screens stack the panels and retain explicit confirmation for changes. No approval or deployment happens on a dashboard read.
+
+Settings previews resolve company, role, employee and preference overrides through the same routing logic as a live turn. Rollout is measured by worker acknowledgment. On the first edit after a reset, the retained company or role settings become a dated rollback baseline in the same transaction. Earlier deleted history stays unavailable. The spending view uses a per-run planning allowance and the deployment's provisional price assumptions. It never writes an AWS budget.
+
+Run `node --test test/owner-operations.test.mjs test/company-operations-ui.test.mjs test/factory.test.mjs test/infra-hosted.test.mjs` with Chromium and the local DynamoDB endpoint for portal acceptance. Local checks exercise suspension, incomplete observations, owner decisions, fallback routing, retained revisions, partial cost coverage and late mail receipts. Hosted acceptance remains separate. Follow [the release procedure](#hosted-delivery-and-acceptance) and confirm the current gate, revision and configured capabilities before resuming work. A successful synthesis or a configured reviewer slot provides no end-to-end verification.
+
 ## Employee sessions
 
 An acknowledgment must leave the assignment actionable. In native Codex mode, progress replies now use the same mail and chat receipts as explicit sends. The resident commits the parent’s chosen outcome after the SDK finishes. A failed stream returns to the same delivery with its receipts, even if an acknowledgment was sent. The [delivery lifecycle and local regression checks](infra/EMPLOYEE-RUNTIME.md#delivery-lifecycle) cover this change. Hosted acceptance requires a fresh authorized brief. Never replay a closed delivery to validate a release.

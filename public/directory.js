@@ -143,7 +143,8 @@ function directoryPage(token) {
     form('Hire employee', [field('Role', input('role', 160))], 'Hire employee', async (data) => {
       await change('employee.hire', {role: data.get('role')});
       await render();
-    })));
+    }), {disabled:Boolean(hiringBlocked()),title:hiringBlocked() || undefined}));
+  if(hiringBlocked())actions.append(sectionNote(hiringBlocked()));
   content.replaceChildren(el('div', {class: 'directory-tools'},
     el('div', {class: 'directory-toggle', role: 'group', 'aria-label': 'Directory view'}, chartButton, listButton), search), view);
   draw();

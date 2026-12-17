@@ -38,11 +38,17 @@ const usageCount = n => n == null ? 'Unknown' : n.toLocaleString();
 const usageDollars = n => n == null ? 'Unavailable' : n > 0 && n < 0.0001 ? '<$0.0001'
   : n.toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:4});
 
+function priceCoverage(row) {
+  const calls=row.calls+row.subagentTurns, priced=row.pricedCalls+row.pricedSubagentTurns;
+  const partial=priced<calls || Boolean(row.partialCalls||row.legacyCalls||row.missingCacheCalls);
+  const text=calls?priced+' of '+calls+' calls priced ('+(100*priced/calls).toFixed(1)+'%)':'No recorded calls';
+  return {partial,text};
+}
 function usageSplit(row) {
   const unknownHelpers=row.partialCalls || row.legacyCalls;
   const metric=(label,tokens,usd,absent)=>({
     label,tokens:absent?'None':usageCount(tokens),
-    estimate:absent?null:el('small',{},usd==null?'Estimate unavailable':'Est. '+usageDollars(usd)),
+    estimate:absent?null:el('small',{},usd==null?'Estimate unavailable':(priceCoverage(row).partial?'Partial · ':'')+'Est. '+usageDollars(usd)),
   });
   return [
     metric('Direct tokens',row.directTokens,row.directEstimatedUsd,!row.calls),
@@ -77,6 +83,8 @@ function modelUsageContent(report) {
   result.append(el('dl',{class:'usage-totals'},metrics.map(({label,tokens,estimate})=>
     el('div',{},el('dt',{},label),el('dd',{},tokens,estimate)))));
   const warnings=[];
+  const coverage=priceCoverage(totals);
+  result.append(sectionNote(coverage.text+(coverage.partial?' · Partial estimate. Missing usage can increase spend.':'')));
   const missing=totals.missingUsageCalls+totals.missingSubagentTurns;
   const unpriced=totals.calls+totals.subagentTurns-totals.pricedCalls-totals.pricedSubagentTurns-missing;
   if (totals.partialCalls) warnings.push('Some traces were incomplete. Totals include only recorded usage.');
@@ -156,7 +164,9 @@ function modelUsagePanel(token) {
 }
 
 async function companyCostsPage(body,token) {
-  body.append(modelUsagePanel(token));
+  const plan=el('div',{class:'ops-body'},sectionNote('Checking spend coverage…'));
+  body.append(panel('Assessment spend',plan),modelUsagePanel(token));
+  void spendView(plan).catch(error=>plan.replaceChildren(el('p',{class:'error'},error.message)));
   const start=textControl('start','',{type:'date'}),end=textControl('end','',{type:'date'});
   const result=el('div',{'aria-live':'polite'});
   const reportButton=btn('Run report',async()=>{
@@ -167,7 +177,13 @@ async function companyCostsPage(body,token) {
     result.replaceChildren(el('p',{},'Loading report…'));
     try{
       const {report}=await api('cost.report',args);
-      if(token===revision) result.replaceChildren(costReportContent(report));
+      if(token===revision) {
+        result.replaceChildren(costReportContent(report));
+        const latest=plan.querySelector('.billing-observation');
+        if(latest)latest.textContent='AWS report · '+(report.amount==null?'Unknown':report.amount+' USD')+
+          ' · '+(report.start??'')+' to '+(report.end??'')+' (exclusive) · '+label(report.status)+
+          ' · Checked '+date(report.asOf||Date.now())+' · Latest tagged day '+(report.coverage?.lastTaggedDay||'unknown');
+      }
     }catch(error){
       if(token===revision)result.replaceChildren(el('p',{},error.message));
     }finally{reportButton.disabled=false;}
@@ -197,4 +213,36 @@ async function companyCostsPage(body,token) {
   }
   who.onchange=()=>run(load);
   await load();
+}
+
+async function spendView(target) {
+  const [info,usage]=await Promise.all([api('operations.readiness'),api('operations.spend')]);
+  const t=usage.totals;
+  if(info.runId!==(usage.runId??null))throw Error('Company run changed. Refresh the page.');
+  const coverage=t?priceCoverage(t):{partial:true,text:'No active run'};
+  const elapsed=(Date.now()-Date.parse(info.startedAt))/86400000;
+  const usd=t?.estimatedUsd;
+  const partial=coverage.partial||usd==null;
+  const missing=info.models.filter(m=>!m.priced).map(m=>m.id);
+  const allowance=info.allowance;
+  const amount=partial||allowance==null?null:allowance-usd;
+  const price=(title,value)=>el('div',{class:'ops-price'},el('span',{},title),el('strong',{},value));
+  target.replaceChildren(
+    price('Model allowance · current run',allowance==null?'Not set':usageDollars(allowance)),
+    price(partial?'Recorded model spend · partial':'Estimated model spend',usd==null?'Unknown':usageDollars(usd)),
+    price('Estimated allowance remaining',amount==null?'Unknown':usageDollars(amount)),
+    price('Average model spend per day',!partial&&elapsed>=1?usageDollars(usd/elapsed):'Unknown'),
+    sectionNote(coverage.text+' · '+(info.startedAt?'Run started '+date(info.startedAt):'No verified start time')),
+    el('p',{class:'billing-observation'},'Tagged AWS spend · Run the AWS report below to check the latest billing date.'),
+    sectionNote('Rates are provisional. Billing lags and can overlap with model costs. The model allowance is a planning amount, not an AWS spending limit. Daily averages require a full day.'),
+    el('strong',{},'Rate coverage'),
+    ...info.models.map(m=>el('div',{class:m.priced?'sub':'health-warning'},m.id+' · '+(m.priced?'Priced':'Unpriced'))));
+  if(missing.length)target.append(el('p',{class:'health-warning'},'Add rates before enabling '+missing.join(', ')+'.'));
+  if(info.runId)target.append(btn('Set model allowance',()=>{
+    const control=textControl('usd',allowance??'',{type:'number',step:'0.01',min:0.01,required:false});
+    form('Model allowance',[field('Current run allowance (USD)',control),
+      sectionNote('For tracking only. Clear to remove. No changes to AWS billing or access.')],'Save allowance',
+      saveAndClose(()=>change('operations.allowance',{runId:info.runId,expectedVersion:info.version,
+        usd:control.value===''?null:Number(control.value)})));
+  }));
 }

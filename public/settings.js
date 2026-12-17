@@ -37,7 +37,7 @@ function settingTitle(key) {
 }
 
 function configurationGroups(scope, activities) {
-  return [
+  const groups = [
     ['Model and access', ['modelId','reasoningEffort','networkAccess', ...(scope==='company' ? ['xhighModelIds'] : [])],
       scope==='company' ? profileHelp : 'Extra high effort is available only for profiles approved in Company defaults.'],
     ['Messages and configuration', ['pulseSeconds','emailPollSeconds','groupPollSeconds','configPollSeconds','inboxAwareness'],
@@ -50,6 +50,13 @@ function configurationGroups(scope, activities) {
     ['Model by source', ['chatModelId','mailModelId','initiativeModelId']],
     ['Guidance', configDocuments.filter(key => scope==='company' || key!=='companyPrinciples')],
   ];
+  if(workforce?.runtime==='codex') {
+    const legacy=new Set(['maxSteps','autoContinue','initiativeSeconds','dependencySeconds','standbySeconds']);
+    for(const group of groups)group[1]=group[1].filter(key=>!legacy.has(key));
+    groups.push(['Legacy fallback only', [...legacy],
+      'These values do not limit native Codex tool calls or spend. Native turns use session duration, inactivity recovery and explicit reminders.']);
+  }
+  return groups;
 }
 
 function settingValue(key, value) {
@@ -123,10 +130,12 @@ async function settingsPage(token) {
   if (token !== revision) return;
   const affected = roster.filter(
     (a) =>
-      a.desiredState === 'active' &&
-      (scope === 'company' || (scope === 'role' ? a.role === target : a.id === target)),
+      a.desiredState !== 'fired' &&
+      (scope === 'company' || (scope === 'role' ? a.role.trim().toLowerCase() === target.trim().toLowerCase() : a.id === target)),
   );
   const groups = configurationGroups(scope, config.activities);
+  const applied=el('div',{'aria-live':'polite'});
+  const adoption=btn('Check rollout',()=>rolloutOverview(affected,applied,adoption));
   const scopeDetails = groups.map(([title, keys, help]) => {
     const values = keys.map(key => {
       const explicit = Object.hasOwn(config.settings, key);
@@ -139,14 +148,16 @@ async function settingsPage(token) {
   body.append(
     panel(scope === 'company' ? 'Company defaults' : 'Scoped configuration',
       el('div', { class: 'resource-body' },
-        sectionNote('Revision ' + config.version + ' · ' + affected.length + ' active ' +
+        workforce ? sectionNote(label(workforce.runtime)+' runtime · '+config.modelIds.length+
+          (config.modelIds.length===1?' configured model. Additional profiles require deployment and price verification.':' configured models.')):null,
+        sectionNote('Revision ' + config.version + ' · ' + affected.length + ' ' +
           (affected.length === 1 ? 'employee' : 'employees') + ' in this scope.'),
         el('div', { class: 'actions' },
           btn('Edit configuration', () => editScope(args, config, affected, groups), { class: 'primary' }),
           scope === 'company' ? btn('Edit employee preference limits', () => editPreferenceLimits(config)) : null,
-          btn('Revision history', () => settingsHistory(args, config.version)),
+          btn('Revision history', () => settingsHistory(args, config.version)),adoption,
           scope === 'employee' ? btn('Effective settings', () => effectiveSettingsDialog(target)) : null),
-        scope === 'employee' ? appliedSettings(effective) : null)),
+        applied,scope === 'employee' ? appliedSettings(effective) : null)),
     el('div', {class:'config-overview'}, ...scopeDetails,
       scope === 'company' ? panel('Employee preference limits', el('div', {class:'resource-body config-values'},
         preferenceList(config.settings.preferenceLimits, 'Employees use the configured values.'))) : null),
@@ -193,12 +204,8 @@ function editScope(args, config, affected, groups) {
   const sections = groups.map(([title,keys,help]) =>
     el('section', {class:'config-group'}, el('h3',{},title), help && sectionNote(help),
       el('div',{class:title==='Guidance' ? 'config-documents' : 'config-controls'}, keys.map(editor))));
-  form('Publish agent configuration', [
-    sectionNote('Clear a field to restore inheritance. Employees adopt changes at the next configuration check.'),
-    sectionNote(affected.length>6 ? 'Applies to '+affected.length+' active employees.' :
-      affected.length ? 'Applies to ' + affected.map(a=>a.name).join(', ') + '.' : 'No active employees in this scope.'),
-    ...sections,
-  ], 'Publish configuration', saveAndClose(async data => {
+  const preview=el('div',{class:'preview-impact','aria-live':'polite'});
+  function changes(data) {
     const settings = {};
     for (const [,keys] of groups) {
       for (const key of keys) {
@@ -215,20 +222,59 @@ function editScope(args, config, affected, groups) {
       }
     }
     if (!Object.keys(settings).length) throw Error('Change a setting before publishing.');
-    await change('settings.update', { ...args, settings, expectedVersion:config.version });
+    return settings;
+  }
+  const impact=btn('Preview impact',async()=>{
+    impact.disabled=true;
+    const node=impact.closest('form');
+    try {
+      if(!node.reportValidity())return;
+      const settings=changes(new FormData(node));
+      const draft=JSON.stringify(settings);
+      preview.replaceChildren(sectionNote('Checking employee overrides…'));
+      const rows=[];
+      for(let i=0;i<Math.max(1,affected.length);i+=8){
+        if(!node.isConnected)return;
+        const batch=await api('settings.preview',{...args,expectedVersion:config.version,settings,
+          employeeIds:affected.slice(i,i+8).map(a=>a.id)});
+        rows.push(...batch.previews);
+      }
+      if(JSON.stringify(changes(new FormData(node)))===draft) {
+        preview.replaceChildren(...previewChanges(rows,settings));
+        preview.scrollIntoView({block:'nearest'});
+      }
+    } catch(error) {
+      preview.replaceChildren(el('p',{class:'error'},error.message));
+    } finally { impact.disabled=false; }
+  });
+  form('Publish agent configuration', [
+    config.unpriced?.length?el('p',{class:'health-warning'},'Unpriced profiles · '+config.unpriced.join(', ')+'. Using these profiles makes cost estimates incomplete.'):null,
+    sectionNote('Clear a field to restore inheritance. Employees adopt changes at the next configuration check.'),
+    sectionNote(affected.length>6 ? 'Applies to '+affected.length+' employees, including any paused employees.' :
+      affected.length ? 'Applies to ' + affected.map(a=>a.name).join(', ') + '.' : 'No employees in this scope.'),
+    ...sections,
+    impact,preview,
+  ], 'Publish configuration', saveAndClose(async data => {
+    await change('settings.update', { ...args, settings:changes(data), expectedVersion:config.version });
   }));
+  impact.closest('form').addEventListener('input',()=>preview.replaceChildren());
 }
 async function settingsHistory(args, version) {
   const list = await collect('settings.history', 'revisions', args);
+  const first=list.at(-1);
+  const boundary=version>0&&(!first||first.version>1);
   showDialog(
     'Configuration revisions',
+    boundary?sectionNote('Current revision '+version+'. '+(first?'Available history begins at revision '+first.version+' on '+date(first.at)+'. ':
+      'The current settings were retained without their history. The next edit saves this revision as a baseline. ')+
+      'Assessment resets clear earlier history. Missing revisions cannot be restored.'):null,
     resourceList(
       list,
       (r) =>
         el(
           'li',
           { class: 'row' },
-          el('strong', {}, 'Revision ' + r.version),
+          el('strong', {}, 'Revision ' + r.version+(r.baseline?' · Retained baseline':'')),
           sectionNote(date(r.at)),
           facts(Object.entries(r.settings).map(([k,v]) => k === 'preferenceLimits'
             ? ['Employee preference limits', preferenceList(v, 'No adjustable settings.')] : [settingTitle(k), settingValue(k,v)])),
@@ -245,7 +291,7 @@ async function settingsHistory(args, version) {
               )
             : null,
         ),
-      'No published revisions yet.',
+      version?'No earlier revisions are available.':'No published revisions yet.',
     ),
   );
 }
@@ -326,6 +372,7 @@ async function policyPage(body, token) {
   const { policy } = await api('policy.get');
   if (token !== revision) return;
   body.append(
+    capacityPanel(),
     panel(
       'Company policy',
       el(
@@ -374,7 +421,7 @@ function editPolicy(p) {
   );
 }
 async function employeeAuthority(employeeId) {
-  const { grant } = await api('governance.get', { employeeId });
+  const { grant, policy } = await api('governance.get', { employeeId });
   const controls = el('div', { class: 'actions' });
   if (grant?.active)
     controls.append(
@@ -421,6 +468,8 @@ async function employeeAuthority(employeeId) {
           ['Project', grant.projectId === '*' ? 'All projects' : grant.projectId],
           ['Permitted roles', grant.roles.includes('*') ? 'All roles' : grant.roles.join(', ')],
           ['Direct report limit', grant.maxDirectReports],
+          ['Delegation depth', grant.delegationDepth ?? (isChiefExecutive(person(employeeId))?'Company policy':'No onward grant')],
+          ...grantCapacity(employeeId,grant,policy),
         ])
       : sectionNote('Individual contributor. No hiring grant.'),
     controls,

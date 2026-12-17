@@ -10,6 +10,7 @@ import { bucketName, infrastructureNames } from './naming.mjs';
 import { resourceTags } from './foundation.mjs';
 import { isValidEmployeeLimit, maxCompanyEmployees } from '../src/headcount.mjs';
 
+import {rateCardFor} from '../src/model-rates.mjs';
 const functions = {
   WebFn: ['owner-console', 'Serve the owner chat console and authenticate portal requests.'],
   OwnerFn: ['owner-api', 'Handle authenticated owner commands for company operations.'],
@@ -91,6 +92,9 @@ function validate(c) {
 
 export function synthHosted(config, provenance, outdir) {
   const { repo, profile,models,resources } = validate(config);
+  const rates=rateCardFor(models.map(m=>m.id),config.modelRates);
+  for(const {id} of models)if(!Object.hasOwn(rates.profiles,id))
+    console.warn('Unpriced model '+id+'. Cost totals will be partial. Set modelRates before enabling the profile.');
   const overrides = Object.fromEntries(Object.entries(provenance.overrides ?? {}).filter(([id]) => !retiredIds.has(id)));
   const tags = resourceTags({ ...provenance, overrides }, Object.keys(components));
   const scope = tags.Hosted['factory:s'];
@@ -285,6 +289,7 @@ export function synthHosted(config, provenance, outdir) {
   const factoryConfig = { PEROTTINO_COST_ACCOUNT:account, PEROTTINO_PAYMENT_SLOT_LABEL:names.label('payment-method'), PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1', PEROTTINO_STATE_TABLE: state.ref,
     PEROTTINO_PROJECTS_REPOSITORY:projectsRepo, PEROTTINO_FILES_BUCKET:files.ref, PEROTTINO_PROJECTS_GIT_ARN:arn(gitWorker),
     PEROTTINO_BEDROCK_MODEL:config.bedrockModel,PEROTTINO_BEDROCK_MODELS:models.map(m=>m.id).join(','),
+    ...(config.modelRates && {PEROTTINO_MODEL_RATES:JSON.stringify(config.modelRates)}),
     ...(config.browserProfiles?.length && {PEROTTINO_BROWSER_PROFILES:JSON.stringify(config.browserProfiles)}),
     ...(config.mailDomain && {PEROTTINO_MAIL_DOMAIN:config.mailDomain}),
     ...(config.mailOutbound===true && config.mailDomain && {PEROTTINO_MAIL_OUTBOUND:'1'}),
@@ -293,7 +298,15 @@ export function synthHosted(config, provenance, outdir) {
     PEROTTINO_PUBLIC_SUBNET_IDS: config.publicSubnetIds.join(','), PEROTTINO_SECURITY_GROUP_ID: groupId,
     PEROTTINO_EMPLOYEE_TASK_LABEL: names.label('employee'), PEROTTINO_EMPLOYEE_LIMIT: employeeLimit };
   const factory = fn('FactoryFn', 'src/factory.handler', factoryRole, factoryConfig, 240);
-  const owner = fn('OwnerFn', 'src/factory.owner', factoryRole, factoryConfig, 60);
+  const owner = fn('OwnerFn', 'src/factory.owner', factoryRole, {
+    ...factoryConfig,
+    PEROTTINO_OWNER_RUNTIME:config.employeeRuntime ?? 'legacy',
+    PEROTTINO_INTEGRATIONS:JSON.stringify({
+      writer:Boolean(gitSecret),reviewer:reviewerSecret?'slot':false,
+      deploy:Boolean(config.projectDns?.sites && Object.keys(config.projectDns.sites).length),
+      mail:Boolean(config.mailDomain && config.mailOutbound),login:Boolean(config.customerAuth),
+    }),
+  }, 60);
   const manager = fn('ManagerFn', 'src/factory.manager', factoryRole, {
     ...factoryConfig, PEROTTINO_PROJECT_AWS_PREFIX:projects.prefix, PEROTTINO_PROJECT_AWS_TAGS:JSON.stringify(workloadTags),
     PEROTTINO_PROJECT_ROLE_POLICY_ARN:appPolicy.arn, PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:config.permissionsBoundaryArn,

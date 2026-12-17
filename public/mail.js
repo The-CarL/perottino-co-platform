@@ -9,6 +9,8 @@ function mailModeLabel(mode) {
   );
 }
 async function mailPage(token, inspect = false) {
+  if(!inspect && routeOption('view')==='exceptions')return exceptionPage(token);
+  if(!inspect)actions.append(el('a',{href:routeTo('mail',{view:'exceptions'})},'Outbound exceptions'));
   const selected = routeOption('employeeId') || '';
   let toolbar;
   if (inspect) {

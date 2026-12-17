@@ -241,7 +241,7 @@ test('the resident task runs at the configured size with no incoming network con
   assert.deepEqual(props(r, 'WorkerSecurityGroup').SecurityGroupEgress.map(e => e.ToPort), [80, 443]);
 });
 
-test('the employee runtime switch changes only the dedicated task environment', t => {
+test('the employee runtime switch updates the worker and the read-only owner runtime label', t => {
   const { employeeRuntime, ...config } = sample();
   assert.equal(employeeRuntime, 'legacy');
   const current = render(t, config).template.Resources;
@@ -251,6 +251,10 @@ test('the employee runtime switch changes only the dedicated task environment', 
   const flag = worker.Environment.find(({ Name }) => Name === 'PEROTTINO_EMPLOYEE_RUNTIME');
   assert.equal(flag.Value, 'codex');
   worker.Environment = worker.Environment.filter(v => v !== flag);
+  const owner=props(next,'OwnerFn').Environment.Variables;
+  assert.equal(owner.PEROTTINO_OWNER_RUNTIME,'codex');
+  assert.equal(props(current,'OwnerFn').Environment.Variables.PEROTTINO_OWNER_RUNTIME,'legacy');
+  owner.PEROTTINO_OWNER_RUNTIME='legacy';
   assert.deepEqual(next, current);
   for (const value of ['native', '', true, null]) {
     assert.throws(() => render(t, { ...config, employeeRuntime: value }), /employeeRuntime/);
@@ -285,6 +289,8 @@ test('ECS injects the writer when configured and only the Git Lambda can read th
   for (const [options, expected] of [[withoutGit,[]],[{...withoutGit,projectsGitSecretArn:writer},[writer]],[config,[writer,reviewer]]]) {
     const r = render(t, options).template.Resources;
     const vars = props(r,'GitFn').Environment.Variables;
+    const checks=JSON.parse(props(r,'OwnerFn').Environment.Variables.PEROTTINO_INTEGRATIONS);
+    assert.equal(checks.reviewer,options.projectsGitReviewerSecretArn?'slot':false);
     assert.equal(vars.PEROTTINO_PROJECTS_GIT_SECRET_ARN, options.projectsGitSecretArn);
     assert.equal(vars.PEROTTINO_PROJECTS_GIT_REVIEWER_SECRET_ARN, options.projectsGitReviewerSecretArn);
     assert.deepEqual(grants(r,'GitRole').filter(s=>s.Action==='secretsmanager:GetSecretValue').map(s=>s.Resource),expected);

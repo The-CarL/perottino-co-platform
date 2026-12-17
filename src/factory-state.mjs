@@ -125,7 +125,7 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
       }
       conflict('SUCCESSION_CONFLICT');
     },
-    async suspend(requestId, suspended) {
+    async suspend(requestId, suspended, expectedVersion) {
       const receipt = key('OWNER#' + requestId);
       for (let i = 0; i < 4; i++) {
         const previous = await get(receipt.sk);
@@ -135,6 +135,8 @@ export function createFactoryState({ tableName = process.env.PEROTTINO_STATE_TAB
         }
         const company = await this.company();
         if (!company?.enabled) throw Object.assign(new Error('No enabled company'), { status: 409 });
+        if (expectedVersion !== undefined && expectedVersion !== company.version)
+          throw Object.assign(new Error('Company state changed. Refresh before continuing.'), {status:409});
         const next = { ...company, suspended, version: company.version + 1, epoch: company.epoch + Number(company.suspended !== suspended) };
         try {
           await db.send(new TransactWriteCommand({ TransactItems: [

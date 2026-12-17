@@ -61,6 +61,7 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
     return (actor, op, input, permit) => {
       const operation = op.slice('employee.'.length);
       if (operation === 'hire') {
+        if (held()) throw Object.assign(new Error('Company suspended.'),{status:409});
         if (actor !== 'owner' && (!binding || actor !== binding.id)) throw denied();
         const employee = store.hireCompanyEmployee(actor, binding?.generation, input, permit);
         wake();
@@ -77,7 +78,27 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
     };
   }
 
-  const company = createCompanyService({ records, store, adapters, control: controlFor() });
+  const holdKey='local-control';
+  const hold=()=>records.getLocal(holdKey,'company');
+  const held=()=>hold()?.suspended===true;
+  const operations={
+    status:()=>({enabled:true,local:true,version:hold()?.version ?? 0,suspended:held(),runtime:codex?'codex':'legacy',
+      integrations:{writer:false,reviewer:false,mail:false,deploy:false,login:false}}),
+    async setSuspended({requestId,expectedVersion,suspended}) {
+      const prior=await records.get('local-control-requests',requestId);
+      if(prior?.suspended===suspended && held()===suspended)return {suspended};
+      if(prior || !await records.transact([
+        {pk:holdKey,sk:'company',expect:expectedVersion||null,value:{suspended}},
+        {pk:'local-control-requests',sk:requestId,expect:null,value:{suspended}},
+      ])) throw Object.assign(new Error('Refresh the company state.'),{status:409});
+      if(suspended) {
+        pending.clear();
+        for(const id of new Set([...residents.keys(),...active.keys()])) suspend(id);
+      } else wake();
+      return {suspended};
+    },
+  };
+  const company = createCompanyService({ records, store, adapters, operations, control: controlFor() });
   function suspend(id) {
     pending.delete(id);
     nextPulse.delete(id);
@@ -116,7 +137,7 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
     function check() {
       signal.throwIfAborted();
       const current = store.employee(person.id);
-      if (current?.desiredState !== 'active' || current.generation !== person.generation) throw denied();
+      if (held() || current?.desiredState !== 'active' || current.generation !== person.generation) throw denied();
     }
     // Recheck the binding inside each SQLite write transaction, including after asynchronous model/tool calls.
     const guarded = { get: records.get, list: records.list, transact: changes => records.transact(changes, check) };
@@ -138,7 +159,7 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
     });
   }
   function pump() {
-    while (!stopping && pending.size) {
+    while (!stopping && pending.size && !held()) {
       const id = pending.values().next().value;
       pending.delete(id);
       const person = store.employee(id);
@@ -160,7 +181,7 @@ export function createLocalCompany({ dataDir, store, mode = 'local', nativeWorks
     }
   }
   function wake(onlyDue=false) {
-    if (stopping) return;
+    if (stopping || held()) return;
     if (!onlyDue) scanAll = true;
     if (scheduled) return;
     scheduled = setImmediate(() => {

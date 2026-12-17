@@ -50,8 +50,8 @@ export function createProjectReviews({records,work,git,project,claimed,request,n
   async function status(actor,input) {
     const {h,current,state}=await target(actor,input);
     const review=state?.review??null,merge=state?.merge??null;
-    const result={review,merge,current,approved:current && !merge && independentlyApproved(h,review)};
-    if (!current || merge || !h.native) return result;
+    const result={review,merge,current,...(actor==='owner'&&state?.mergeRefusedAt&&{mergeRefusedAt:state.mergeRefusedAt}),approved:current && !merge && independentlyApproved(h,review)};
+    if (!current || merge || !h.native || (actor==='owner' && input.storedOnly===true)) return result;
     try {
       if (typeof git?.reviewReadiness==='function') {
         const github=await git.reviewReadiness(h,result.approved ? review : undefined);
@@ -158,7 +158,7 @@ export function createProjectReviews({records,work,git,project,claimed,request,n
         // A conclusive rejection permits a revised PR. For an unknown provider outcome,
         // retain the approved intent and let the next worker reconcile the exact PR.
         const denied=[400,403,409,422].includes(error?.status);
-        changes=[write(pk,h.sha,state,denied?{review:state.review}:{review:state.review,merge:pending})];
+        changes=[write(pk,h.sha,state,denied?{review:state.review,mergeRefusedAt:new Date(now()).toISOString()}:{review:state.review,merge:pending})];
         if (denied) changes.push(write(catalog,p.id,p,unlocked),
           ...eventRows('project.merge_refused',audit(pending.mergedBy,h,'refused'),dispatchId));
         if (await records.transact(changes)) throw error;

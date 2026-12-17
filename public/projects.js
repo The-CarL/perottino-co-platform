@@ -155,7 +155,7 @@ async function handoffDialog(p, h) {
 }
 async function reviewPanel(p, taskId, commitSha, body) {
   const args = { projectId: p.id, ...(taskId && { taskId }), commitSha };
-  const { review, merge } = await api('project.review.status', args);
+  const { review, merge, mergeRefusedAt } = await api('project.review.status', args);
   const reviewDetails = [
     ['Decision', review ? (review.decision === 'approve' ? 'Approved' : 'Changes requested') : 'Awaiting review'],
     ['Reviewer', review && nameOf(review.reviewerId)],
@@ -164,7 +164,7 @@ async function reviewPanel(p, taskId, commitSha, body) {
     ['GitHub publication', review?.reason === 'reviewer_unconfigured' ? 'Reviewer App enrollment required' : review?.publicationStatus && label(review.publicationStatus)],
     ['GitHub decision', review?.publication?.url && label(review.publication.state.toLowerCase())],
     ['GitHub review', review?.publication?.url && webLink(review.publication.url, 'View review on GitHub')],
-    ['Merge', merge && label(merge.status)],
+    ['Merge', mergeRefusedAt?'Refused · '+date(mergeRefusedAt):merge && label(merge.status)],
     ['Merged by', merge?.mergedBy && nameOf(merge.mergedBy)],
     ['Confirmed by', merge?.confirmedBy && nameOf(merge.confirmedBy)],
     ['Merge commit', merge?.mergeSha],

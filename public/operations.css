@@ -1,7 +1,7 @@
 /* Company operations */
 .agenda-filters {
   display: grid;
-  grid-template-columns: repeat(6,minmax(0,1fr));
+  grid-template-columns: repeat(7,minmax(0,1fr));
   gap: 8px;
   margin-bottom: 18px;
 }
@@ -110,4 +110,46 @@ form:has(.config-group) .form-actions {
   .config-values dt { font-weight:600; }
   form:has(.config-group) .form-actions { bottom:-14px; }
   .unread-table :is(th,td) { padding:.5rem .15rem; font-size:.8rem; }
+}
+
+/* Owner controls share the existing portal palette and reading order. */
+.workforce, .ops-grid, .check-line, .ops-price {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.workforce, .ops-grid { margin-bottom: 18px; }
+.workforce {
+  padding: 14px 18px;
+  background: #edf4ed;
+  border: 1px solid var(--line);
+  border-left: 4px solid #34764f;
+  border-radius: 12px;
+}
+.workforce.on-hold { background: #faf3e6; border-left-color: #9a7530; }
+.workforce small, .check-line small, .workforce span, .ops-body small, .ops-price small { display:block; color: var(--soft); }
+.workforce .control-wrap { text-align:right; }
+.workforce .health-warning { color:#8a340c; }
+.ops-grid { grid-template-columns: repeat(2,minmax(0,1fr)); align-items:stretch; }
+.ops-body { padding: 14px 18px; min-width:0; overflow-wrap:anywhere; }
+.ops-body summary, .preview-impact summary { cursor:pointer; font-weight:600; }
+.ops-body .actions { margin-top: 12px; }
+.check-line, .ops-price { border-top: 1px solid var(--line); padding: 10px 0; }
+.ops-price strong { font-variant-numeric:tabular-nums; }
+.preview-impact { overflow-wrap:anywhere; }
+.preview-impact details { border-top:1px solid var(--line); padding:10px 0; }
+.preview-impact p { margin: 5px 0; }
+@media (max-width: 1150px) {
+  .agenda-filters { grid-template-columns:repeat(4,minmax(0,1fr)); }
+}
+@media (max-width: 840px) {
+  .ops-grid { grid-template-columns:minmax(0,1fr); }
+  .agenda-filters { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@media (max-width: 560px) {
+  .agenda-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .workforce,.check-line,.ops-price { grid-template-columns:minmax(0,1fr); }
+  .workforce .control-wrap { text-align:left; }
+  .ops-body { padding: 12px; }
 }

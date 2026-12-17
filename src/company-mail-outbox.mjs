@@ -76,7 +76,7 @@ export async function recordMailReceipt({records,id,provider,status,from,to,at=D
 function failureChanges(m,kind,now,diagnostic) {
   const retry=(kind==='throttled' || kind==='preparation') && m.attempts<4;
   const status=retry?'queued':kind==='uncertain'?'uncertain':'failed';
-  const changes=[rowFor(m,{status,deliveryError:diagnostic??null}),
+  const changes=[rowFor(m,{status,deliveryError:diagnostic??null,...(m.lastAttemptAt&&{lastAttemptAt:m.lastAttemptAt})}),
     ...mailActivity('mail.status',m,'mail-sender',m.sender,status,diagnostic?.cause??diagnostic?.code)];
   if(retry) {
     const due=now()+60_000*(2**(m.attempts-1));
@@ -152,7 +152,7 @@ async function dispatchOne(q,{records,store,domain,transport,attachments,now=Dat
   // A reassigned office alias must never send on behalf of its previous holder.
   const directory=await store.listEmployees();
   const from=mailRoute(m.from,domain,directory)?.id===person.id ? m.from : person.handle+'@'+domain;
-  const preparedMessage={...mailValue(m),from,attempts:q.attempts+1};
+  const preparedMessage={...mailValue(m),from,attempts:q.attempts+1,lastAttemptAt:new Date(now()).toISOString()};
   let prepared,diagnostic;
   if(m.attachments?.length && !contents) diagnostic={code:'AttachmentReadFailed'};
   else if(transport.prepare) {
@@ -168,7 +168,7 @@ async function dispatchOne(q,{records,store,domain,transport,attachments,now=Dat
     if(diagnostic) {
       // No SendEmail attempt is possible yet. Record the retry or terminal failure in
       // one transaction so even a lost response cannot leave a phantom sending intent.
-      const {status,changes}=failureChanges({...m,attempts:preparedMessage.attempts},'preparation',now,diagnostic);
+      const {status,changes}=failureChanges({...m,attempts:preparedMessage.attempts,lastAttemptAt:preparedMessage.lastAttemptAt},'preparation',now,diagnostic);
       if(await guarded.transact([drop(q),...changes]))
         operationFailure('mail.dispatch',{...ids,attempt:preparedMessage.attempts,status,reason:'store'});
       return true;

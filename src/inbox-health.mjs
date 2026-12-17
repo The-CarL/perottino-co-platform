@@ -91,6 +91,8 @@ export async function directoryHealth(records,agents,profiles,loadStopPending) {
       employeeId:id,sessionId:hold.sessionId,actionId:hold.actionId,op:hold.op,at:hold.at,
       outcome:'unknown',...(hold.busyUntil>Date.now() && {busyUntil:hold.busyUntil}),
     }] : holds ? [] : null;
-    agent.health={compute,chat:chat?.get(id)?.status??'unknown',mail:mail?.get(id)?.status??'unknown',unresolved};
+    const unavailable=[pulseState==='unavailable'&&compute!=='suspended'&&'Pulse',!chat&&'Chat',!mail&&'Mail',!holds&&'Browsers',pending===null&&'Shutdown'].filter(Boolean);
+    agent.health={compute,chat:chat?.get(id)?.status??'unknown',mail:mail?.get(id)?.status??'unknown',unresolved,
+      ...(unavailable.length&&{unavailable})};
   }
 }

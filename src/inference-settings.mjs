@@ -23,7 +23,7 @@ const rank=origin=>({employee:3,role:2,company:1})[origin?.split('#')[0]] ?? 0;
 
 // Among equally specific owner settings, activity wins over the source, then
 // the base model. A narrower owner pin always wins over a broader override.
-export function inferenceSettings(runtime,kind,activity) {
+export function inferenceSettings(runtime,kind,activity,explain=false) {
   const {settings,origins={}}=runtime;
   const route=inferenceActivities.includes(activity) ? activity : undefined;
   function choose(...keys) {
@@ -38,5 +38,6 @@ export function inferenceSettings(runtime,kind,activity) {
   // An owner can narrow this list while older role settings or preferences
   // still request xhigh. A switch of profile must also recheck the opt-in.
   const reasoningEffort=effort==='xhigh' && !settings.xhighModelIds?.includes(modelId) ? 'high' : effort;
+  if(explain)return {modelId,reasoningEffort,fallback:effort!==reasoningEffort};
   return {modelId,reasoningEffort,...(route && {inferenceActivity:route})};
 }

@@ -246,6 +246,7 @@ async function render() {
     const directory = await api('directory');
     if (token !== revision) return;
     roster = directory.agents || [];
+    showWorkforce(directory.operations);
     if (currentPage==='dashboard' || (currentPage==='activity' && routeOption('kind')!=='aws.denied'))
       actions.append(el('a',{href:routeTo('activity',{kind:'aws.denied'})},'AWS permission failures'));
     if (!['messages', 'admin'].includes(currentPage)) actions.append(btn('Refresh', render));
@@ -266,6 +267,7 @@ async function render() {
     if (currentPage === 'messages' || currentPage === 'admin') await chatPage(currentPage === 'admin', token);
   } catch (error) {
     if (token === revision) {
+      markStale();
       content.replaceChildren(empty('The workspace could not be loaded.'), btn('Retry', render));
       notify(error.message);
     }
@@ -500,7 +502,7 @@ async function activityPage(token) {
   const kinds=['turn.started','turn.interrupted','turn.deferred','model.failed','aws.denied','native.shell','native.file','native.subagent','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved','browser.action','browser.resolved'];
   const kind=textControl('kind',filters.kind,{required:false,max:80});
   kind.setAttribute('list','activity-kinds');
-  const statuses=['started','succeeded','rejected','failed','interrupted','denied','unknown'];
+  const statuses=['started','succeeded','rejected','failed','interrupted','denied','unknown','queued','sending','sent','delivered','bounced','complained','uncertain','refused'];
   if(filters.status&&!statuses.includes(filters.status)) statuses.push(filters.status);
   const outcome=optionSelect('status',[['','All outcomes'],...statuses.map(s=>[s,label(s)])],filters.status,false);
   const timeInput = key => {
@@ -684,7 +686,7 @@ async function profile(a) {
       btn(label(operation) + ' employee', async () => {
         await change('employee.' + operation, { agentId: a.id });
         await render();
-      }),
+      },{disabled:operation==='resume' && workforce?.suspended}),
     );
     if (!isChiefExecutive(a))
       controls.append(btn('Fire employee', () => confirmFiring(a.id), {class: 'danger'}));

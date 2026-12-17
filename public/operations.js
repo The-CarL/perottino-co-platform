@@ -11,11 +11,14 @@ const agendaSignalLabels = {
 
 function agendaState(agenda,employee) {
   if (employee.desiredState==='paused' || employee.desiredState==='fired') return employee.desiredState;
+  if(employee.health?.compute==='suspended')return 'suspended';
   return agenda.state || (agenda.waitingForDirection ? 'waiting' : 'unreported');
 }
 
 function needsAttention(employee,agenda) {
   const {compute,chat,mail,unresolved} = employee.health || {};
+  if(employee.health?.unavailable?.length)return true;
+  if(compute==='suspended')return Boolean(unresolved?.length);
   return Boolean(agenda.recoveries?.length || agenda.lastDecision?.deferred || agenda.signals?.length || unresolved?.length ||
     [compute,chat,mail].some(value=>['overdue','delayed','uncertain','stop_pending'].includes(value)));
 }

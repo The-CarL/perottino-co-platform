@@ -3,12 +3,8 @@ import { validModelUsage } from './model-usage.mjs';
 import { inCompanyRun } from './company-run.mjs';
 import { eventRows } from './company-events.mjs';
 
-// Provisional assessment assumptions. Apply only to the exact profile at read
-// time so updating a price never requires rewriting or estimating raw usage.
-export const modelRateCard = Object.freeze({
-  version:'pilot-v1', unit:'USD per million tokens', provisional:true,
-  profiles:Object.freeze({'us.openai.gpt-6.2-sol':Object.freeze({input:2.20,cachedInput:0.11,output:11})}),
-});
+import {modelRateCard} from './model-rates.mjs';
+export {modelRateCard};
 
 const reportDimensions = ['employee','model','reasoningEffort','inferenceActivity','activity','trigger','project'];
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');

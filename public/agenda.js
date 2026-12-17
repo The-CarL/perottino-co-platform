@@ -20,7 +20,7 @@ function observeAgendaView(token, refresh) {
     try {
       if (available()) await refresh(available);
     } catch (error) {
-      if (available()) notify(error.message);
+      if (available()) { markStale(); notify(error.message); }
     } finally {
       busy = false;
       schedule();
@@ -67,6 +67,7 @@ function employeeHealth(employee) {
       measure('Unresolved browser actions', pending
         ? el('a', { href: routeTo('browsers', { employeeId: employee.id }) }, pending + ' unknown · Review')
         : pending === 0 ? 'None' : 'Unknown')),
+    employee.health?.unavailable?.length ? el('p',{class:'health-warning'},'Health data unavailable · '+employee.health.unavailable.join(', '),' · ',link('activity','Review activity')) : null,
     pending ? el('ul', { class: 'action-ids' }, unresolved.map((action) =>
       el('li', {}, label(action.op), ' · ', date(action.at), ' · Action ID ', el('code', {}, action.actionId)))) : null);
 }
@@ -101,7 +102,7 @@ async function dashboard(token) {
   const pageSize = 12;
   let visibleCount = pageSize, version = 0, lastRows, lastActivity, current = [], plans = new Map(), filter = 'all';
   const stats = el('div', {class:'agenda-filters', role:'group', 'aria-label':'Filter employee agendas'});
-  const metrics = [['all','Employees'],['working','Working'],['waiting','Waiting'],['standby','Standby'],['paused','Paused'],['attention','Needs attention']];
+  const metrics = [['all','Employees'],['working','Working'],['waiting','Waiting'],['standby','Standby'],['suspended','Suspended'],['paused','Paused'],['attention','Needs attention']];
   const counts = new Map();
   for (const [key,name] of metrics) {
     const count = el('strong');
@@ -176,13 +177,20 @@ async function dashboard(token) {
     }
   }
   blank.hidden = more.hidden = true;
-  content.replaceChildren(shutdown, stats, el('div', { class: 'dashboard-grid' },
+  const overview=ownerOverview(token);
+  content.replaceChildren(shutdown, stats, overview.wrapper, el('div', { class: 'dashboard-grid' },
     panel('Employee agendas', el('div', {}, list, blank, el('div', { class: 'page-more' }, more)), link('directory', 'Org chart')),
     panel('Recent activity', activity, link('activity', 'View activity'))));
   await load(roster);
   if (token === revision) observeAgendaView(token, async (available) => {
-    const { agents } = await api('directory');
-    if (available()) await load(agents, available);
+    const { agents, operations } = await api('directory');
+    if (available()) {
+      await load(agents,available);
+      if(available()) {
+        showWorkforce(operations);
+        void overview.refresh();
+      }
+    }
   });
 }
 
@@ -267,10 +275,11 @@ async function agendaPage(token) {
       current.state,current.signals,current.nextWakeAt,current.waitingForDirection,current.recoveries]);
     if (current.revision !== lastRevision || healthSnapshot !== lastStatus) {
       const reminder = personalReminder(current);
+      const work=workSummary(current,true,person);
       focus.replaceChildren(
         status(agendaState(current,person)),
         el('p', {}, current.focus || (current.revision ? 'No current focus.' : 'No agenda recorded yet.')),
-        workSummary(current,true,person),
+        ...(work ? [work] : []),
         ...(current.waitingForDirection ? [directionWait(current)] : []),
         employeeHealth(person),
         facts([

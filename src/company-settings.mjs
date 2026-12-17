@@ -1,3 +1,4 @@
+import { modelRateCard } from './model-rates.mjs';
 import { defaultCompanyPrinciples } from './company-principles.mjs';
 import { createHash } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
@@ -27,7 +28,7 @@ function sameBinding(previous,person) {
   return Boolean(previous && person && previous.generation===(person.generation ?? null) && previous.taskArn===(person.taskArn ?? null));
 }
 
-export function createSettings({records,employee,modelIds,now=Date.now}) {
+export function createSettings({records,employee,modelIds,rateCard=modelRateCard,now=Date.now}) {
   if(!modelIds?.length) throw new Error('Missing Bedrock model configuration');
   const defaults={companyPrinciples:defaultCompanyPrinciples,modelId:modelIds[0],reasoningEffort:'high',xhighModelIds:[],
     pulseSeconds:15,emailPollSeconds:15,groupPollSeconds:15,configPollSeconds:30,initiativeSeconds:120,dependencySeconds:120,
@@ -79,7 +80,7 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
     return {ownerVersion:ownerVersion(scopes,rows),
       checks:scopes.map((sk,i)=>({pk:'settings',sk,expect:rows[i]?.version ?? null,checkOnly:true,value:null}))};
   }
-  async function resolve(actor,input,summary=false) {
+  async function resolve(actor,input,summary=false,overlay) {
     const id=input.employeeId ?? actor;
     if(actor!=='owner' && id!==actor && !summary) fail(403,'Cannot inspect another employee’s configuration.');
     if(typeof id!=='string' || !/^[\w-]{1,128}$/.test(id) || (id==='owner' && (summary || actor!=='owner'))) fail(400,'Invalid employee.');
@@ -90,6 +91,12 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
       Promise.all(scopes.map(scope=>records.get('settings',scope))),
       person && records.get('settings','preferences#'+id),person && records.get('settings-applied',id),
     ]);
+    if(overlay) {
+      const index=scopes.indexOf(overlay.sk);
+      if(index<0) fail(409,'Scope changed. Refresh the preview.');
+      if((rows[index]?.revision??0)!==overlay.expectedVersion) fail(409,'Settings changed. Refresh the preview.');
+      rows[index]=overlay;
+    }
     const settings={...defaults};
     const origins=Object.fromEntries(Object.keys(defaults).map(k=>[k,'default']));
     const instructions=[];
@@ -156,18 +163,19 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
     const current=await records.get('settings',sk);
     if(op==='settings.preferences') return {preferences:current?.settings ?? {},version:current?.revision ?? 0,limits};
     if(op==='settings.get') return {settings:current?.settings ?? {},version:current?.revision ?? 0,modelIds,
-      defaults,ranges:settingRanges,activities:inferenceActivities,reasoningEfforts,
+      unpriced:modelIds.filter(id=>!Object.hasOwn(rateCard.profiles,id)),defaults,ranges:settingRanges,activities:inferenceActivities,reasoningEfforts,
       xhighModelIds:enabledProfiles(sk==='company'?current:await records.get('settings','company'))};
     if(op==='settings.history') {
       const page=await records.list(pk,{limit:40,...(input.after&&{after:input.after})});
-      return {revisions:page.items.map(r=>({version:r.revision,settings:r.settings,at:r.at})),...(page.next&&{next:page.next})};
+      return {revisions:page.items.map(r=>({version:r.revision,settings:r.settings,at:r.at,...(r.baseline&&{baseline:true})})),...(page.next&&{next:page.next})};
     }
-    if(!['settings.update','settings.restore','settings.prefer'].includes(op)) fail(404,'Unknown settings operation.');
-    const requestId=checkRequest(input.requestId), request=personal?'settings-request#'+actor:'settings-request';
+    const preview=op==='settings.preview';
+    if(!preview&&!['settings.update','settings.restore','settings.prefer'].includes(op)) fail(404,'Unknown settings operation.');
+    const requestId=preview?null:checkRequest(input.requestId), request=personal?'settings-request#'+actor:'settings-request';
     const patch=personal?input.preferences:input.settings;
     const signature=fingerprint([sk,op,patch ?? null,input.revision ?? null,input.expectedVersion ?? null]);
     const replay=async()=>{const row=await records.get(request,requestId);if(row && row.signature!==signature) fail(409,'Settings requestId already used.');return row?.result;};
-    const done=await replay();if(done)return done;
+    if(!preview){const done=await replay();if(done)return done;}
     if(personal && (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion<0)) fail(400,'Supply the current preferences version.');
     if(input.expectedVersion!==undefined && input.expectedVersion!==(current?.revision ?? 0)) fail(409,'Configuration was changed by another publisher.');
     let settings;
@@ -198,8 +206,32 @@ export function createSettings({records,employee,modelIds,now=Date.now}) {
       }
     }
     const revision=(current?.revision ?? 0)+1, value={settings,revision,at:new Date(now()).toISOString()};
+    if(preview) {
+      const ids=input.employeeIds;
+      if(!Array.isArray(ids)||ids.length>8||ids.some(id=>typeof id!=='string'||id==='owner'))fail(400,'Preview up to eight employees at once.');
+      const previews=await Promise.all(ids.map(async employeeId=>{
+        const {result:before}=await resolve(actor,{employeeId});
+        const {result:after}=await resolve(actor,{employeeId},false,{sk,...value,expectedVersion:input.expectedVersion});
+        const changed=Object.keys(patch).filter(k=>k==='instructions'?fingerprint(before.instructions)!==fingerprint(after.instructions):
+          JSON.stringify(before.settings[k])!==JSON.stringify(after.settings[k]));
+        const routes=['message','mail','pulse'].flatMap(source=>[null,...inferenceActivities].map(activity=>{
+          const previous=inferenceSettings(before,source,activity,true),next=inferenceSettings(after,source,activity,true);
+          const different=previous.modelId!==next.modelId||previous.reasoningEffort!==next.reasoningEffort;
+          return {source,activity,previous,next,different};
+        }));
+        return {employeeId,changed,routes};
+      }));
+      return {previews};
+    }
     const result=personal?{preferences:settings,version:revision}:{settings,version:revision};
-    if(await records.transact([{pk:'settings',sk,expect:current?.version ?? null,value},
+    // A clean assessment retains the live company/role row but drops history.
+    // The first edit saves only that still-visible baseline, never deleted data.
+    const baseline=[];
+    if(current?.revision && (sk==='company'||sk.startsWith('role#')) && !await records.get(pk,historyKey(current.revision))) {
+      baseline.push({pk,sk:historyKey(current.revision),expect:null,
+        value:{revision:current.revision,settings:current.settings,at:value.at,baseline:true}});
+    }
+    if(await records.transact([{pk:'settings',sk,expect:current?.version ?? null,value},...baseline,
       {pk,sk:historyKey(revision),expect:null,value},{pk:request,sk:requestId,expect:null,value:{signature,result}},
       ...eventRows(personal?'settings.preference_saved':'settings.published',{actor},requestId)])) return result;
     return (await replay()) ?? fail(409,'Retry after refreshing the settings.');

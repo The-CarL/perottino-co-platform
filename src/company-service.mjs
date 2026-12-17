@@ -16,6 +16,7 @@ import { eventRows, validGuidance } from './company-events.mjs';
 
 import { createCompanyCosts } from './company-costs.mjs';
 import { createCompanyFiles } from './company-files.mjs';
+import { createOperations } from './owner-operations.mjs';
 import { createSettings } from './company-settings.mjs';
 import { createKnowledge } from './company-knowledge.mjs';
 import { createGovernance } from './company-governance.mjs';
@@ -49,11 +50,12 @@ function profile(row) {
     runtimeStatus: row.runtimeStatus ?? (desiredState === 'active' ? activeStatus : desiredState) };
 }
 
-export function createCompanyService({ records, store, employeeLimit = store.employeeLimit, control, heartbeat, loadStopPending, adapters = {}, reorgContext = {}, getRun = () => currentCompanyRun(store) }) {
+export function createCompanyService({ records, store, employeeLimit = store.employeeLimit, operations, control, heartbeat, loadStopPending, adapters = {}, reorgContext = {}, getRun = () => currentCompanyRun(store) }) {
   const employee = id => store.employee(id);
   const listEmployees = () => store.listEmployees ? store.listEmployees() : store.directory();
   const ceoId = () => store.ceoId ? store.ceoId() : 'ceo';
-  const costs = createCompanyCosts({ records, employee, getRun, report:adapters.costReport });
+  const costs = createCompanyCosts({ records, employee, getRun, rateCard:adapters.rateCard, report:adapters.costReport });
+  const ops=createOperations({records,operations,getRun,employeeLimit,rateCard:adapters.rateCard,modelIds:adapters.modelIds});
   const conversations = createConversations({ records, employee, getRun });
   async function canReadSource(actor, source) {
     try { await conversations.execute(actor,'messages.get',source); return true; }
@@ -61,7 +63,7 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
   }
   const governance = createGovernance({records,store});
   const files = adapters.blobs && createCompanyFiles({records,blobs:adapters.blobs,employee,listEmployees});
-  const settings = createSettings({records,employee,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
+  const settings = createSettings({records,employee,rateCard:adapters.rateCard,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
   const mail = createCompanyMail({records,store,getRun,attachments:files && createMailAttachments(files),...adapters.mail,transport:adapters.mailTransport?.(records)});
   const inbox=residentInbox({conversations,mail,records});
   function checkLease(actor,source,token) {
@@ -109,7 +111,9 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       for (let i = 0; i < rows.length; i += 16) {
         await Promise.all(rows.slice(i,i + 16).map(async (row, j) => {
           if (row.desiredState!=='active') return;
-          const pulse = await store.getPulse(row.id);
+          let pulse;
+          try {pulse=await store.getPulse(row.id);}
+          catch {agents[i+j].pulseState='unavailable';return;}
           agents[i+j].pulseState=pulseStatus(row,pulse);
           if (currentPulse(row,pulse)) agents[i+j].lastPulseAt=new Date(pulse.at).toISOString();
         }));
@@ -163,6 +167,10 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       throw problem(400,'Invalid company command.');
     const caller=actor==='owner' ? null : await employee(actor);
     if (actor !== 'owner' && caller?.desiredState !== 'active') throw problem(403,'Employee access denied.');
+    if (op.startsWith('operations.')) {
+      requireOwner(actor);
+      return ops.execute(op,input);
+    }
     if (op === 'telemetry.links') {
       requireOwner(actor);
       return {links:adapters.observability ?? null};
@@ -187,6 +195,11 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
     if (op.startsWith('cost.')) return costs.execute(actor,op,input);
     if (op === 'directory' || op === 'directory.list') {
       const roster=await directory(actor === 'owner',caller?.id);
+      if (actor==='owner' && operations) {
+        roster.operations=await ops.status(roster.agents);
+        if (roster.operations.local && roster.operations.suspended)
+          for (const agent of roster.agents) if(agent.desiredState==='active')agent.health.compute='suspended';
+      }
       // Directory discovery is optional. The report checks the grant again before reading AWS.
       if(actor!=='owner') roster.canReadAwsCosts=await costs.canRead(actor).catch(()=>false);
       return roster;

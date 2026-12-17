@@ -6,10 +6,11 @@ import {localBlobs,s3Blobs} from './company-files.mjs';
 import {createRemoteProjectGit} from './project-git.mjs';
 import {createLocalProjectGit} from './project-git-local.mjs';
 import {createLocalMailTransport} from './company-mail-outbox.mjs';
+import { rateCardFor } from './model-rates.mjs';
 function configuration(env) {
   const modelIds=(env.PEROTTINO_BEDROCK_MODELS ?? env.PEROTTINO_BEDROCK_MODEL ?? 'us.openai.gpt-6-sol').split(',');
   const profiles=JSON.parse(env.PEROTTINO_BROWSER_PROFILES ?? '[]');
-  return {modelIds,profiles};
+  return {modelIds,profiles,rateCard:rateCardFor(modelIds,env.PEROTTINO_MODEL_RATES && JSON.parse(env.PEROTTINO_MODEL_RATES))};
 }
 function browserAdapter(config,makeProvider,readDocument) {
   let provider;

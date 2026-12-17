@@ -278,3 +278,111 @@ test('an interrupted delivery shows retry progress in the dashboard and clears o
   await fits();
   assert.deepEqual(errors,[]);
 });
+
+test('owner sees suspension, checks, decisions, effective configuration and partial spend across the console',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const people=[
+    {id:'ceo',handle:'lee',name:'Lee Howard',role:'CEO',desiredState:'active'},
+    {id:'dev',handle:'cam',name:'Cam Voss',role:'Engineer',managerId:'ceo',desiredState:'active'},
+  ];
+  const state={version:1,suspended:true,enabled:true,local:true,release:'abcd',runtime:'codex',
+    integrations:{writer:true,reviewer:false,mail:true,deploy:true,login:false}};
+  let broken=false;
+  const list=records.list;
+  records.list=async (pk,opts)=>{
+    if(broken&&pk==='inbox-health#chat')throw Error('Read unavailable');
+    return list(pk,opts);
+  };
+  const modelIds=['us.openai.gpt-6.2-sol','us.openai.gpt-6-astra'];
+  const company=createCompanyService({records,employeeLimit:3,adapters:{modelIds},
+    store:{listEmployees:()=>people,reorgSnapshot:()=>({people,version:1}),employee:id=>people.find(p=>p.id===id),getPulse:()=>({at:Date.now(),summary:'idle'})},
+    operations:{status:()=>state,setSuspended:({suspended,expectedVersion})=>{
+      assert.equal(expectedVersion,state.version++);
+      state.suspended=suspended;
+      return {suspended};
+    }}});
+  await records.transact([{pk:'work:tasks',sk:'spec',expect:null,value:{id:'spec',assigneeId:'dev',status:'done',
+    review:{decision:'accept'},evidence:['Accepted work']}}]);
+  await company.execute('dev','promotion.propose',{employeeId:'dev',projectId:'demo',requestId:'proposal',
+    evidenceTaskIds:['spec'],firstHireCase:'Test commissioned features.',roles:['Tester'],maxDirectReports:1});
+  await company.execute('dev','payment.request',{requestId:'expense',reason:'Subscription to a testing service.'});
+  for(const model of modelIds)await company.execute('dev','cost.record',{model,callId:randomUUID(),
+    inputTokens:1_000_000,cachedInputTokens:0,outputTokens:0,status:'succeeded',activity:'standby',trigger:'pulse'});
+  const {origin,page,errors,button,fits}=await ownerPortal(t,company);
+  const modal=page.locator('#dialog');
+  const visit=hash=>page.goto(origin+'/chat#'+hash);
+  const see=text=>page.getByText(text,{exact:true}).first().waitFor();
+  await visit('dashboard');
+  await see('Company suspended · 0 able to work');
+  await see('2 awaiting action');
+  assert.deepEqual(await page.getByText(/Incomplete ·/).allTextContents(),[]);
+  assert.equal(await button(/Needs attention/).textContent(),'0Needs attention');
+  assert.equal(await button(/Suspended/).textContent(),'2Suspended');
+  await page.getByText(/checks outstanding/).click();
+  await see('Independent GitHub approval');
+  await see('Unavailable · Setup required');
+  await fits();
+  await page.setViewportSize({width:360,height:740});
+  await fits();
+  await button(/Payment request.*Expense/).click();
+  await button('Decline request').click();
+  await modal.getByRole('button',{name:'Decline request'}).click();
+  await see('1 awaiting action');
+  await button(/Promotion.*Hiring authority/).click();
+  await button('Approve promotion').click();
+  await button('Confirm approval').click();
+  await see('0 awaiting action');
+  assert.equal((await company.execute('owner','payment.list')).requests[0].status,'declined');
+  assert.equal((await company.execute('owner','promotion.list')).proposals[0].status,'approved');
+  await visit('settings');
+  await button('Check rollout').click();
+  await see('Suspended (2)');
+  await page.getByText(/Lee Howard · Awaiting first pulse/).first().waitFor();
+  await visit('directory');
+  await button('Hire employee').waitFor();
+  assert.ok(await button('Hire employee').isDisabled());
+  await button('Resume company').click();
+  await modal.getByRole('button',{name:'Resume company'}).click();
+  await see('Company running · 2 able to work');
+  await button('Hire employee').waitFor();
+  assert.ok(await button('Hire employee').isEnabled());
+  broken=true;
+  await visit('dashboard');
+  await page.getByText(/Incomplete health checks for 2/).waitFor();
+  await button(/2\s*Needs attention/).waitFor();
+  broken=false;
+  await page.reload();
+  await button(/0\s*Needs attention/).waitFor();
+  await visit('settings');
+  await see('Legacy fallback only');
+  await button('Check rollout').click();
+  await see('Awaiting first pulse (2)');
+  await button('Edit configuration').click();
+  await modal.getByLabel('Engineering model',{exact:true}).selectOption(modelIds[1]);
+  await button('Preview impact').click();
+  await see('2 of 2 employees with changed settings');
+  await fits();
+  await button('Cancel').click();
+  await visit('settings?tab=costs');
+  await page.getByText(/1 of 2 calls priced \(50.0%\)/).first().waitFor();
+  await button('Set model allowance').click();
+  await modal.getByLabel(/Current run allowance/).fill('50');
+  await button('Save allowance').click();
+  await page.locator('.ops-price').filter({hasText:'$50'}).waitFor();
+  assert.match(await page.locator('.ops-price').filter({hasText:'remaining'}).innerText(),/Unknown/);
+  await fits();
+  const threadId='a'.repeat(64),createdAt=new Date().toISOString();
+  await records.transact([{pk:'mail-threads',sk:threadId,expect:null,value:{createdAt,runId:'ceo'}},
+    ...['failed','bounced','complained','uncertain'].map((status,i)=>{
+      const id=String(i).repeat(64);
+      return {pk:'mail-messages',sk:id,expect:null,value:{id,threadId,sender:'dev',direction:'outbound',
+        status,attempts:1,lastAttemptAt:createdAt,createdAt}};
+    })]);
+  await visit('dashboard');
+  await page.getByRole('link',{name:'Outbound exceptions'}).click();
+  await button(/Uncertain.*Do not resend/).waitFor();
+  assert.equal(await page.locator('.ops-body .resource-list li').count(),4);
+  await fits();
+  assert.deepEqual(errors,[]);
+});

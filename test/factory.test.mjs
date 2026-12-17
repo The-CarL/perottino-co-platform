@@ -841,3 +841,25 @@ test('a pause never replays an ambiguous launch and still stops a task which app
     assert.deepEqual((await f.state.lostPage()).items,[]);
     assert.equal(f.launches.length,2);
   });
+
+test('owner portal fences stale requests and waits for shutdown before resuming the workforce',{skip:!endpoint},async t=>{
+  const f=await fixture(t,true);
+  assert.equal((await f.custom('Create')).Status,'SUCCESS');
+  const owner=(op,input={})=>f.factory.owner({operation:'company',command:{op,input},requestId:randomUUID()});
+  const snapshot=async()=>(await owner('directory')).result.operations;
+  const before=await snapshot(),task=f.tasks.get((await f.state.run('ceo')).arn);
+  assert.equal(before.enabled,true);
+  const control=(suspended,expectedVersion,requestId)=>owner('operations.control',{suspended,expectedVersion,requestId});
+  assert.equal((await control(true,before.version,'portal-hold')).result.suspended,true);
+  assert.equal(task.desiredStatus,'STOPPED');
+  const held=await snapshot();
+  assert.equal(held.available,0);
+  assert.equal(held.suspended,true);
+  assert.equal((await control(false,held.version,'too-early')).status,409);
+  await f.stopped(task);
+  assert.equal((await control(false,before.version,'stale-resume')).status,409);
+  assert.ok((await snapshot()).suspended);
+  assert.equal((await control(false,held.version,'resume')).result.suspended,false);
+  assert.equal((await snapshot()).suspended,false);
+  assert.equal(f.launches.length,2);
+});
