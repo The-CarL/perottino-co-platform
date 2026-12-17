@@ -269,6 +269,8 @@ At the owner’s direction, the DynamoDB company table was deleted without a dat
 
 ## Northern Virginia assessment
 
+Release `e1976e7` passed the local suite and packaged container checks. The hosted deployment preserved the company and its data while suspended. The [read-only IAM check](infra/PORTABILITY.md#read-only-iam-release-check) confirmed all 32 expected allows. Of 11 denied operations, five returned incomplete simulator context. A separate inspection of the deployed identity policies found no matching grant for those five operations. The release did not launch a product or an employee test. Keep installation details and raw receipts private.
+
 During the assessment phase, a new live end-to-end test requires a clean company. Complete the scoped operational reset and remove the previous assessment’s generated resources and test branches before commissioning a CEO. The acceptance check looks for empty operational state, an empty file-version listing, a drained mail queue, and no old project endpoints or open test PRs. Platform releases and ordinary employee restarts preserve state. [Assessment reset](infra/ASSESSMENT-RESET.md)
 
 The owner can approve clearing the entire assessment data scope for a requested test. Use one operator invocation with `--reset-scope` on a drained, suspended company. It includes records arriving before the final inventory, including every stored version of raw mail. Keep the final manifest for exact recovery. Explicitly verify that the dashboard and mail service have been restored, then commission one CEO. New work starts from a fresh owner message. [Run and verify a live assessment](infra/ASSESSMENT-RESET.md#run-a-live-email-assessment)

@@ -51,6 +51,18 @@ function fixture(guarded = false) {
     const [resource] = input.ResourceArns;
     assert.deepEqual(context['aws:RequestedRegion'],[region]);
     assert.deepEqual(context['aws:PrincipalArn'],[roles[role].Arn]);
+    for (const tag of roles[role].Tags) assert.deepEqual(context['aws:PrincipalTag/'+tag.Key],[tag.Value]);
+    assert.deepEqual(context['aws:PrincipalAccount'],[account]);
+    assert.deepEqual(context['aws:PrincipalType'],['AssumedRole']);
+    assert.deepEqual(context['aws:SecureTransport'],['true']);
+    assert.deepEqual(context['aws:PrincipalIsAWSService'],['false']);
+    if (input.ActionNames.some(a=>a==='ecs:CreateService' || a==='ecs:UpdateService')) {
+      const cluster=resource.split(':service/')[1].split('/')[0];
+      assert.deepEqual(context['ecs:cluster'],['arn:aws:ecs:'+region+':'+account+':cluster/'+cluster]);
+    }
+    if (input.ActionNames.includes('route53:ChangeResourceRecordSets')) {
+      assert.deepEqual(context['route53:ChangeResourceRecordSetsActions'],['UPSERT']);
+    }
     return {EvaluationResults:input.ActionNames.map(action=>{
       const deny = action.startsWith('route53:') || resource.includes('unrelated-smoke') ||
         context['lambda:FunctionArn']?.[0].includes('unrelated-smoke') ||

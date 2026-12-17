@@ -83,7 +83,7 @@ function scenarios({ account, region, scope }, { prefix, roles }) {
   const create = request(tags), owned = keys('Resource', tags);
   const integration = { ...tags, 'perottino:integration': 'sqs-lambda' };
   const destination = { 'lambda:FunctionArn': fn };
-  const task = { 'ecs:task-definition': def };
+  const task = { 'ecs:task-definition': def, 'ecs:cluster': arn('ecs', 'cluster/' + name) };
   const pass = { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' };
   const appRole = 'arn:aws:iam::' + account + ':role/factory/' + scope + '/work/' + prefix +
     'e' + 'a'.repeat(Math.min(16, 63 - prefix.length));
@@ -116,13 +116,17 @@ function scenarios({ account, region, scope }, { prefix, roles }) {
   api('fargate pass', 'iam:PassRole', appRole, pass);
   api('service', 'ecs:CreateService', service, { ...create, ...task });
   api('service update', 'ecs:UpdateService', service, { ...owned, ...task });
-  api('foreign cluster', 'ecs:CreateService', arn('ecs', 'service/' + foreign + '/' + name), { ...create, ...task }, 'deny');
+  api('foreign cluster', 'ecs:CreateService', arn('ecs', 'service/' + foreign + '/' + name), { ...create, ...task,
+    'ecs:cluster': arn('ecs', 'cluster/' + foreign) }, 'deny');
   runtime('application logs', 'logs:CreateLogStream logs:PutLogEvents', log + ':log-stream:test');
   runtime('index', 'dynamodb:Query', table + '/index/status', owned);
   runtime('queue consumption', 'sqs:ReceiveMessage sqs:DeleteMessage sqs:GetQueueAttributes', queue, owned);
   for (const probe of [worker, api, runtime]) {
     probe('unrelated project', 'lambda:UpdateFunctionCode', other, owned, 'deny');
-    probe('parent DNS', 'route53:ChangeResourceRecordSets', 'arn:aws:route53:::hostedzone/Z0000000000000', {}, 'deny');
+    probe('parent DNS', 'route53:ChangeResourceRecordSets', 'arn:aws:route53:::hostedzone/Z0000000000000', {
+      'route53:ChangeResourceRecordSetsNormalizedRecordNames':['private.example.test'],
+      'route53:ChangeResourceRecordSetsRecordTypes':['A'], 'route53:ChangeResourceRecordSetsActions':['UPSERT'],
+    }, 'deny');
   }
   runtime('unrelated table', 'dynamodb:PutItem', arn('dynamodb', 'table/' + foreign), owned, 'deny');
   return tests;
@@ -162,8 +166,14 @@ export async function smoke(options, aws = cli) {
   const results = [];
   for (const test of scenarios(options, before)) {
     const role = before.roles[test.role];
-    const context = { 'aws:RequestedRegion': region, 'aws:PrincipalArn': role.arn,
-      'aws:PrincipalTag/factory:s': scope, 'aws:PrincipalTag/perottino:assessment': scope, ...test.context };
+    // IAM does not infer principal tags from the simulated role. The shared
+    // boundary compares its scope with the project ID and environment.
+    const principal = Object.fromEntries(Object.entries(role.tags)
+      .filter(([k,v]) => v && !k.toLowerCase().startsWith('aws:'))
+      .map(([k,v]) => ['aws:PrincipalTag/' + k,v]));
+    const context = { ...principal, 'aws:RequestedRegion': region, 'aws:PrincipalArn': role.arn,
+      'aws:PrincipalAccount': account, 'aws:PrincipalType': 'AssumedRole', 'aws:PrincipalIsAWSService': false,
+      'aws:SecureTransport': true, ...test.context };
     const ContextEntries = Object.entries(context).map(([ContextKeyName,v]) => ({
       ContextKeyName, ContextKeyValues:[v].flat().map(String),
       ContextKeyType:Array.isArray(v) ? 'stringList' : typeof v === 'boolean' ? 'boolean' : 'string',

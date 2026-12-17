@@ -119,6 +119,8 @@ node scripts/smoke-release-iam.mjs --account "$DESTINATION_ACCOUNT" --region "$A
 
 The check validates the stack, scope and release tags and reads the deployed `WorkerRole`, `ManagerRole` and `ProjectRuntimeRole` identities. It compares IAM paths, physical role names, scope, tags and boundary references, then checks the identities again after simulation. It derives the project namespace from the stack output in either naming mode. Keep the target stable throughout the check.
 
+The command passes the verified role tags and the assumed role's account and transport context to IAM. The boundary checks the project ID, environment and scope together. The service requests also include the cluster ARN from the proposed service and its task definition. Omitting either context can produce an explicit denial even when the role has the required grants. Use the deployed commit as the release argument when the checkout contains newer operator scripts.
+
 The simulator receives synthetic requests for logs, tables and indexes, Lambda, SQS, tagged queue mappings, Fargate registration and service placement. It also checks that direct worker placement and mapping, changes to an unrelated workload and direct parent DNS edits are denied. No simulated operation is executed and no test resources are provisioned.
 
 | Exit | Meaning |
@@ -128,6 +130,8 @@ The simulator receives synthetic requests for logs, tables and indexes, Lambda, 
 | `2` | A required read was unavailable or the simulator returned incomplete evidence. |
 
 Inspect `results` for each action. `boundary` records the simulator’s permissions-boundary decision when supplied. `unreported` means that detail was absent. Missing context keys are listed under `missing` and classified as incomplete. Resolve missing evidence before treating an apparent denial as a policy defect. If there are both mismatches and incomplete cases, the exit code is 1 and the report counts both.
+
+IAM can report missing keys for unrelated services on an implicit denial. Keep that result incomplete. Reconcile separately by listing every inline and attached policy on that deployed role, checking the live policy versions, and inspecting all applicable grants including wildcards and exceptions. Confirm that the action has no matching grant or that the resource falls outside every allowed ARN. Record the identity-policy finding separately from the simulation. Never supply invented condition values to force a pass.
 
 Simulation covers the current identity policies with supplied context. It cannot prove which keys a service supplies, service-linked role behavior, application checks inside the employee API, organization policies, endpoint or resource policies, quotas or live deployment success. The runtime sample uses the stack’s shared Lambda execution role. An application-specific Fargate role and its trust still need a separate live check. [IAM simulator limitations](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html)
 
