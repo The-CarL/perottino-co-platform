@@ -77,12 +77,8 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow(namespaced('cloudformation', 'DescribeStacks DescribeStackEvents DescribeStackResource DescribeStackResources ' +
       'ListStackResources GetStackPolicy GetTemplate GetTemplateSummary DescribeChangeSet ExecuteChangeSet ' +
       'DeleteChangeSet ListChangeSets'), stack),
-    allow(namespaced('lambda', 'GetFunction GetFunctionConfiguration GetRuntimeManagementConfig GetFunctionCodeSigningConfig ' +
-      'GetFunctionRecursionConfig GetFunctionScalingConfig GetFunctionConcurrency ListTags GetPolicy GetFunctionUrlConfig ' +
-      'ListFunctionUrlConfigs ListVersionsByFunction ListAliases GetAlias GetFunctionEventInvokeConfig ListFunctionEventInvokeConfigs ' +
-      'ListProvisionedConcurrencyConfigs GetProvisionedConcurrencyConfig'), fn),
-    allow(namespaced('dynamodb', 'ListTagsOfResource GetResourcePolicy DescribeContributorInsights DescribeKinesisStreamingDestination ' +
-      'DescribeTimeToLive DescribeContinuousBackups'), table),
+    allow(['lambda:Get*','lambda:List*'], fn),
+    allow(['dynamodb:Describe*','dynamodb:ListTagsOfResource','dynamodb:GetResourcePolicy'], table),
   ];
 
   function workerStatements(runtimeRoleArn) {
@@ -132,67 +128,77 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     // PutBucketTagging replaces the complete tag set. Use additive tagging instead.
     allow('s3:TagResource', bucket, { StringEquals: s3Owner, StringEqualsIfExists: { ...request, ...existing } }),
     allow('s3:UntagResource', bucket, { StringEquals: s3Owner, ...mutable }),
-    allow(namespaced('s3', 'GetBucketTagging GetBucketVersioning PutBucketVersioning GetBucketPublicAccessBlock ' +
-      'GetBucketOwnershipControls GetAccelerateConfiguration GetLifecycleConfiguration PutLifecycleConfiguration ' +
-      'GetAnalyticsConfiguration GetBucketCORS PutBucketCORS GetInventoryConfiguration GetBucketLogging ' +
-      'GetMetricsConfiguration GetBucketNotification GetReplicationConfiguration GetBucketWebsite GetBucketObjectLockConfiguration ' +
-      'ListTagsForResource GetBucketAbac GetIntelligentTieringConfiguration GetBucketMetadataTableConfiguration ' +
-      'GetBucketDefaultStorageClass GetEncryptionConfiguration PutEncryptionConfiguration ListBucketVersions ' +
-      'ListBucketMultipartUploads DeleteBucket'), bucket, { StringEquals: s3Owner }),
-    allow('s3:DeleteObjectVersion', bucket + '/*', { StringEquals: s3Owner }),
-    ...objects,
+    // S3 ownership is the reserved bucket namespace plus ResourceAccount. Object
+    // operations don't inherit bucket tags. Keep the private bucket perimeter.
+    allow('s3:*', bucket+'/*', { StringEquals: s3Owner }),
+    allow(namespaced('s3','GetBucket* ListBucket* ListTagsForResource DeleteBucket GetLifecycleConfiguration ' +
+      'GetAccelerateConfiguration GetIntelligentTieringConfiguration GetMetricsConfiguration PutMetricsConfiguration ' +
+      'GetEncryptionConfiguration GetInventoryConfiguration GetReplicationConfiguration GetAnalyticsConfiguration ' +
+      'PutBucketVersioning PutLifecycleConfiguration PutBucketCORS PutEncryptionConfiguration'),
+      bucket, { StringEquals: s3Owner }),
+    { Effect:'Deny', Action:namespaced('s3', 'PutBucketPolicy DeleteBucketPolicy PutBucketAcl PutObjectAcl PutObjectVersionAcl ' +
+      'PutBucketPublicAccessBlock PutBucketOwnershipControls PutBucketTagging BypassGovernanceRetention ' +
+      'PutReplicationConfiguration PutBucketObjectLockConfiguration PutObjectRetention PutObjectLegalHold'),
+      Resource:[bucket,bucket+'/*'] },
   ];
   const services = [
     allow(['sqs:CreateQueue', 'sns:CreateTopic', 'ecr:CreateRepository'], [queue, topic, registry], create),
     tag(['sqs:TagQueue', 'sns:TagResource', 'ecr:TagResource'], [queue, topic, registry]),
     allow(['sqs:UntagQueue', 'sns:UntagResource', 'ecr:UntagResource'], [queue, topic, registry], mutable),
-    ...messages,
-    allow(namespaced('sqs', 'DeleteQueue ListQueueTags ListDeadLetterSourceQueues SetQueueAttributes PurgeQueue'), queue, owned),
-    allow(namespaced('sns', 'GetTopicAttributes SetTopicAttributes ListTagsForResource ListSubscriptionsByTopic DeleteTopic'), topic, owned),
-    allow('sns:Subscribe', topic, { StringEquals: { ...existing, 'sns:Protocol': 'sqs' }, StringLike: { 'sns:Endpoint': queue } }),
     allow('ecr:GetAuthorizationToken', '*', regional),
-    allow(namespaced('ecr', 'BatchCheckLayerAvailability BatchDeleteImage BatchGetImage CompleteLayerUpload DeleteLifecyclePolicy ' +
-      'DeleteRepository DescribeImages DescribeImageScanFindings DescribeRepositories GetDownloadUrlForLayer GetLifecyclePolicy ' +
-      'GetRepositoryPolicy InitiateLayerUpload ListImages ListTagsForResource PutImage PutImageScanningConfiguration ' +
-      'PutImageTagMutability PutLifecyclePolicy StartImageScan UploadLayerPart'), registry, owned),
+    // ELB calls both of these against the project network during provisioning.
+    allow(['ec2:GetSecurityGroupsForVpc','ec2:ValidateSecurityGroupQuotasForInterface'],
+      ['vpc','security-group'].map(t=>'arn:aws:ec2:'+region+':'+account+':'+t+'/*'), owned),
+    // Instance and volume operations stay underneath stored ownership. Network
+    // creation and placement check each referenced resource separately.
+    allow('ec2:*', ['instance','volume'].map(t=>'arn:aws:ec2:'+region+':'+account+':'+t+'/*'), owned),
+    {Effect:'Deny', Action:namespaced('ec2','DeleteTags *IamInstanceProfile* ModifyInstanceAttribute ' +
+      'ModifyInstanceMetadataOptions ModifyNetworkInterfaceAttribute AssociateAddress AttachNetworkInterface ' +
+      'AttachVolume DetachVolume DetachNetworkInterface CreateFleet AttachClassicLinkVpc'), Resource:'*'},
+
+    // Existence checks run before AWS has any resource tags to test.
+    allow('ecr:DescribeRepositories', registry),
+    allow('secretsmanager:DescribeSecret', 'arn:aws:secretsmanager:'+region+':'+account+':secret:/factory/'+scope+'/projects/*'),
+    allow(['secretsmanager:ListSecrets','cognito-idp:DescribeUserPoolDomain'], '*', regional),
+    allow('iam:GetRole', [
+      'arn:aws:iam::'+account+':role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS',
+      'arn:aws:iam::'+account+':role/aws-service-role/elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing',
+    ]),
   ];
   const rest = 'arn:aws:apigateway:' + region + '::/restapis';
-  // Lifecycle families are safe to expand on reserved, already-owned
-  // resources. Keep creation, service delegation, publication and ownership
-  // changes on separate grants. Never give a caller a general tagging right.
   const machine = app('states', 'stateMachine:');
+  const groups = [logs, app('logs','log-group:/aws/codebuild/'), app('logs','log-group:/ecs/')];
+  const deny = (Action, Resource, Condition) => ({Effect:'Deny', Action, Resource, ...(Condition && {Condition})});
+  // IAM unions every Allow, including the inline bootstrap grants. Guard exceptions
+  // with explicit denies so a wildcard cannot override an ownership or trust check.
   const publicApi = [
     allow(['states:CreateStateMachine','states:TagResource'], machine,
       { StringEquals: request, StringEqualsIfExists: existing }),
-    allow(namespaced('states', 'DescribeStateMachine* ListStateMachineAliases ListStateMachineVersions UpdateStateMachine* DeleteStateMachine* ' +
-      'CreateStateMachineAlias PublishStateMachineVersion StartExecution StartSyncExecution ListExecutions ListTagsForResource'),
-      machine, owned),
-    // Execution ARNs include the state machine name and do not inherit tags.
-    allow(namespaced('states', 'DescribeExecution DescribeStateMachineForExecution GetExecutionHistory StopExecution RedriveExecution'),
-      app('states', 'execution:') + ':*'),
-    allow([
-      'dynamodb:DescribeTable*', 'dynamodb:ListTagsOfResource', 'dynamodb:GetResourcePolicy', 'dynamodb:*Item',
-      'dynamodb:Query', 'dynamodb:Scan', 'dynamodb:UpdateTimeToLive', 'dynamodb:UpdateContinuousBackups',
-      'lambda:GetFunction*', 'lambda:List*ByFunction', 'lambda:Invoke*', 'lambda:UpdateFunction*',
-      'ecr:DescribeImage*', 'ecr:GetImage*', 'ecr:Batch*', 'ecr:ListImages', 'ecr:PutImage*', 'ecr:*LayerUpload',
-      'sqs:GetQueue*', 'sqs:*Message*', 'sns:GetTopicAttributes', 'sns:ListSubscriptionsByTopic', 'sns:Publish*',
-      'logs:DescribeMetricFilters', 'logs:GetLogGroupFields', 'logs:ListTags*', 'logs:*RetentionPolicy',
-      'logs:PutMetricFilter', 'logs:DeleteMetricFilter',
-      'cloudformation:DescribeStackResource*', 'cloudformation:ListStackResources', 'cloudformation:GetTemplate*',
-      'cloudformation:DetectStackDrift', 'cloudformation:DetectStackResourceDrift',
-    ], [table, fn, registry, queue, topic, logs, stack, app('logs','log-group:/aws/codebuild/'),
-      app('logs','log-group:/ecs/')], owned),
-    // Object APIs apply only to the per-installation bucket names in this account.
-    allow(namespaced('s3', 'GetObject* ListMultipartUploadParts PutObjectTagging PutObjectVersionTagging ' +
-      'DeleteObjectTagging DeleteObjectVersionTagging RestoreObject'),
-      bucket+'/*', { StringEquals:s3Owner }),
-    allow(namespaced('s3', 'GetBucket* ListBucket* GetEncryptionConfiguration GetLifecycleConfiguration ' +
-      'GetMetricsConfiguration PutMetricsConfiguration'),bucket,{StringEquals:s3Owner}),
-    // REST APIs have generated IDs. Their child resources inherit the API's
-    // IAM tags. No generic /tags, domain, account, VPC link or API mapping writes.
+    allow('states:*', machine, owned),
+    allow('states:*', app('states', 'execution:') + ':*'),
+    // These services have disjoint ARN namespaces and the same ownership test.
+    allow(['lambda:*','dynamodb:*','logs:*','ecr:*','sqs:*','sns:*'],
+      [fn,table,...groups,registry,queue,topic], owned),
+    allow(['cloudformation:DescribeStackResource*','cloudformation:DetectStackDrift',
+      'cloudformation:DetectStackResourceDrift'], stack, owned),
+    // REST API child resources inherit the API tags. Exclude account, domain and
+    // VPC link paths, which are not part of a project REST API.
     allow('apigateway:POST', rest, create),
-    allow(namespaced('apigateway', 'GET POST PUT PATCH DELETE'), rest + '/*', owned),
-    { Effect: 'Deny', Action: ['route53:*', 'route53domains:*', 'route53resolver:*'], Resource: '*' },
+    allow('apigateway:*', rest + '/*', owned),
+    deny('lambda:AddPermission', fn,
+      {StringNotEquals:{'lambda:Principal':['*','apigateway.amazonaws.com','events.amazonaws.com']}}),
+    deny(['lambda:PutResourcePolicy','lambda:DeleteResourcePolicy','lambda:EnableReplication','lambda:DisableReplication',
+      'dynamodb:PutResourcePolicy','dynamodb:DeleteResourcePolicy','ecr:SetRepositoryPolicy','ecr:DeleteRepositoryPolicy',
+      'sqs:AddPermission','sns:AddPermission','logs:PutResourcePolicy','logs:DeleteResourcePolicy'], '*'),
+    deny('sns:Subscribe', topic, {StringNotEquals:{'sns:Protocol':'sqs'}}),
+    deny('sns:Subscribe', topic, {StringNotLike:{'sns:Endpoint':queue}}),
+    // Each reserved key is independently immutable. For a partial update only
+    // check the keys actually supplied. Prevent removing a key in any casing.
+    ...Object.entries(request).map(([k,v])=>deny('*','*',{Null:{[k]:'false'},StringNotEquals:{[k]:v}})),
+    deny(['lambda:UntagResource','dynamodb:UntagResource','ecr:UntagResource','logs:UntagResource','logs:UntagLogGroup',
+      'sqs:UntagQueue','sns:UntagResource','states:UntagResource','s3:UntagResource','elasticloadbalancing:RemoveTags'],
+      '*',{'ForAnyValue:StringEqualsIgnoreCase':{'aws:TagKeys':Object.keys(tags)}}),
+    deny(['route53:Change*','route53:Delete*','route53:Create*','route53:Update*','route53domains:*','route53resolver:*'], '*'),
   ];
   return { prefix, bucketPrefix, tags, runtimeStatements, workerStatements, inspection, storage, services, publicApi };
 }

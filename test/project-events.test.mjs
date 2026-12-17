@@ -18,20 +18,23 @@ function matches(pattern, value) {
   return new RegExp('^' + pattern.split('*').map(RegExp.escape).join('.*') + '$').test(value);
 }
 function allowed(statements, action, resource, context) {
-  return statements.some(s => s.Effect === 'Allow' && [s.Action].flat().includes(action) &&
+  const applicable = statements.filter(s => [s.Action].flat().some(a => matches(a, action)) &&
     [s.Resource].flat().some(r => matches(r, resource)) &&
-    Object.entries(s.Condition).every(([op, checks]) => Object.entries(checks).every(([key, expected]) => {
+    Object.entries(s.Condition ?? {}).every(([op, checks]) => Object.entries(checks).every(([key, expected]) => {
       const actual = context[key];
-      if (op === 'Null') return (actual === undefined) === (expected === 'true');
+      if (op === 'Null') return (actual === undefined || (Array.isArray(actual) && !actual.length)) === (expected === 'true');
       if (op === 'StringEqualsIfExists' && actual === undefined) return true;
       if (op === 'ForAllValues:ArnLike') return (actual ?? []).every(v => expected.some(p => matches(p, v)));
       assert.ok(['StringEquals', 'StringEqualsIfExists'].includes(op));
       return expected === actual;
     })));
+  return applicable.some(s => s.Effect === 'Allow') && !applicable.some(s => s.Effect === 'Deny');
 }
 
 test('custom buses and rules require both the project prefix and ownership tags', () => {
-  for (const bad of [{ account: '*' }, { region: '*' }, { scope: '*' }, { prefix: 'other-*-' }, { tags: {} }]) {
+  assert.ok(worker.some(s => s.Effect === 'Allow' && s.Action === 'events:*'));
+  for (const bad of [{ account: '*' }, { region: '*' }, { scope: '*' }, { prefix: 'other-*-' },
+    { prefix: 'another-work-' }, { tags: {} }, { tags: { ...tags, extra: 'optional' } }]) {
     assert.throws(() => projectEventStatements({ ...options, ...bad }));
     assert.throws(() => projectEventRuntimeStatements({ ...options, ...bad }));
   }
@@ -50,9 +53,15 @@ test('custom buses and rules require both the project prefix and ownership tags'
   for (const name of [prefix + 'default-rule', 'unrelated/' + prefix + 'orders', prefix + 'bus/unrelated']) {
     assert.ok(!allowed(worker, 'events:PutRule', arn('events', 'rule/' + name), request));
   }
-  for (const op of ['PutPermission', 'RemovePermission', 'CreateConnection', 'UntagResource']) {
+  for (const op of ['PutPermission', 'RemovePermission', 'UntagResource']) {
     assert.ok(!allowed(worker, 'events:' + op, bus, { ...owned, ...request }));
   }
+  const connection = arn('events', 'connection/' + prefix + 'partner/generated');
+  assert.ok(!allowed(worker, 'events:CreateConnection', connection, { ...owned, ...request }));
+  assert.ok(allowed(worker, 'events:ListRules', bus, owned));
+  assert.ok(!allowed(worker, 'events:DeleteRule', rule.replace(account, '222222222222'), owned));
+  assert.ok(!allowed(worker, 'events:DeleteEventBus', bus.replace(region, 'eu-central-1'), owned));
+  assert.ok(!allowed(worker, 'events:TagResource', bus, { ...owned, 'aws:RequestTag/factory:s': 'foreign' }));
 });
 
 test('existing rules can change without tag replacement and each target must be a local queue, topic or function', () => {
@@ -64,6 +73,7 @@ test('existing rules can change without tag replacement and each target must be 
   const queue = arn('sqs', prefix + 'orders');
   assert.ok(ok([queue, arn('sns', prefix + 'notify'), arn('lambda','function:'+prefix+'api')]));
   assert.ok(!ok(undefined));
+  assert.ok(!ok([]));
   for (const foreign of [arn('sqs', 'existing'), arn('sns', 'existing'), arn('lambda', 'function:owner-api'),
     queue.replace(account, '222222222222'), queue.replace(region, 'us-west-2'), bus]) {
     assert.ok(!ok([foreign]));

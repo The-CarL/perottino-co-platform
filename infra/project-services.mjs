@@ -31,43 +31,38 @@ export function projectServiceRuntimeStatements(options) {
 
 export function projectServiceStatements(options) {
   const { account, region, prefix } = options;
-  const { app, stream, bucket, table, metrics, data, request, owned } = serviceScope(options);
+  const { app, stream, bucket, table, metrics, request, owned } = serviceScope(options);
   const dashboard = 'arn:aws:cloudwatch::' + account + ':dashboard/' + prefix + '*';
   const alarm = app('cloudwatch', 'alarm:');
-  const groups = ['/aws/lambda/', '/aws/codebuild/', '/ecs/'].map(path => app('logs', 'log-group:' + path));
   // These names are reserved for the installation. A tag-on-create check
   // precedes stored ownership. Any conflicting stored tag still blocks it.
   const create = { StringEquals: request, StringEqualsIfExists: owned };
+  const manage = { StringEquals: owned, StringEqualsIfExists: request };
+  // Restrict every alarm state transition, including OK and insufficient data.
+  // A missing list is safe because an alarm without actions only observes.
+  const notifications = { 'ForAllValues:StringLike': { 'cloudwatch:AlarmActions': app('sns') } };
 
   return [
     metrics,
-    allow(['kinesis:CreateStream', 'kinesis:AddTagsToStream', 's3vectors:CreateVectorBucket', 's3vectors:CreateIndex',
+    allow(['kinesis:CreateStream', 'kinesis:AddTagsToStream', 'kinesis:TagResource', 's3vectors:CreateVectorBucket', 's3vectors:CreateIndex',
       's3vectors:TagResource', 'cloudwatch:PutDashboard', 'cloudwatch:TagResource'],
       [stream, bucket, dashboard, alarm], create),
-    // Restrict every alarm state transition, including OK and insufficient data.
-    // A missing list is safe here because an alarm without actions only observes.
-    allow('cloudwatch:PutMetricAlarm', alarm, {
-      ...create, 'ForAllValues:StringLike': { 'cloudwatch:AlarmActions': app('sns') },
-    }),
-    allow([
-      ...data,
-      'kinesis:ListTagsFor*', 'kinesis:ListStreamConsumers', 'kinesis:*StreamRetentionPeriod', 'kinesis:MergeShards', 'kinesis:SplitShard',
-      'kinesis:UpdateMaxRecordSize', 'kinesis:DeleteStream',
-      's3vectors:Get*', 's3vectors:ListIndexes', 's3vectors:ListTagsForResource', 's3vectors:Update*',
-      's3vectors:DeleteIndex', 's3vectors:DeleteVectorBucket',
-      'dynamodb:CreateBackup', 'dynamodb:UpdateContributorInsights', 'dynamodb:SearchVectors',
-      'sqs:*MessageMoveTask*', 'sns:Unsubscribe', 'sns:GetDataProtectionPolicy',
-      'cloudwatch:GetDashboard', 'cloudwatch:DeleteDashboards', 'cloudwatch:DescribeAlarms', 'cloudwatch:DescribeAlarmHistory',
-      'cloudwatch:DeleteAlarms', 'cloudwatch:ListTagsForResource',
-      'logs:StartQuery', 'logs:GetQueryResults', 'logs:GetLogRecord', 'logs:GetLogGroupFields',
-      'logs:PutTransformer', 'logs:GetTransformer', 'logs:DeleteTransformer',
-      // AppSync assigns IDs. Grant API-level operations on pre-tagged APIs only.
-      // TagResource on arbitrary IDs would also allow adopting existing APIs.
-      'appsync:GetGraphqlApi*', 'appsync:GetIntrospectionSchema', 'appsync:*Resolver', 'appsync:ListResolvers',
+    allow('cloudwatch:PutMetricAlarm', alarm, { ...create, ...notifications }),
+    allow(['kinesis:*', 's3vectors:*'], [stream, bucket], manage),
+    allow('cloudwatch:*', [dashboard, alarm], { ...manage, ...notifications }),
+    // Keep ownership intact and exclude policy changes and cross-resource
+    // integrations that cannot enforce the destination restrictions above.
+    { Effect: 'Deny', Resource: '*', Action: [
+      'kinesis:RemoveTagsFromStream', 'kinesis:UntagResource', 'kinesis:PutResourcePolicy', 'kinesis:DeleteResourcePolicy',
+      's3vectors:UntagResource', 's3vectors:PutVectorBucketPolicy', 's3vectors:DeleteVectorBucketPolicy',
+      's3vectors:PutVectorBucketLogging', 'cloudwatch:UntagResource', 'cloudwatch:PutCompositeAlarm', 'cloudwatch:PutLogAlarm',
+    ] },
+    // AppSync assigns IDs. Grant API-level operations on pre-tagged APIs only.
+    // TagResource on arbitrary IDs would also allow adopting existing APIs.
+    allow(['appsync:GetGraphqlApi*', 'appsync:GetIntrospectionSchema', 'appsync:*Resolver', 'appsync:ListResolvers',
       'appsync:*Type', 'appsync:ListTypes', 'appsync:StartSchemaCreation', 'appsync:GetSchemaCreationStatus',
       'appsync:GraphQL', 'appsync:ListDataSources', 'appsync:ListFunctions',
-    ], [stream, bucket, table, app('sqs'), app('sns'), dashboard, alarm, ...groups,
-      'arn:aws:appsync:' + region + ':' + account + ':apis/*'], { StringEquals: owned }),
+    ], 'arn:aws:appsync:' + region + ':' + account + ':apis/*', { StringEquals: owned }),
     // Backups have no resource tag key. Their ARN includes the source table.
     allow(['dynamodb:DescribeBackup', 'dynamodb:DeleteBackup'], table + '/backup/*'),
   ];

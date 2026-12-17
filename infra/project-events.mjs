@@ -1,9 +1,11 @@
 function eventScope({ account, region, scope, prefix, tags }) {
   if (!/^\d{12}$/.test(account) || !/^[a-z]{2}-[a-z]+-\d+$/.test(region) ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,31}$/.test(scope) ||
-      !/^[a-z][a-z0-9-]+-(?:work|app)-$/.test(prefix) || prefix.length >= 64 ||
+      typeof prefix !== 'string' || prefix.length >= 64 ||
+      (prefix !== 'factory-' + scope + '-r-work-' && !/^[a-z][a-z0-9-]{0,31}-app-$/.test(prefix)) ||
       tags?.['factory:s'] !== scope || tags['perottino:assessment'] !== scope ||
-      tags['perottino:purpose'] !== 'project-workload') throw new Error('Invalid project event scope');
+      tags['perottino:purpose'] !== 'project-workload' || Object.keys(tags).length !== 3)
+    throw new Error('Invalid project event scope');
   const arn = (service, kind = '') => 'arn:aws:' + service + ':' + region + ':' + account + ':' + kind + prefix + '*';
   const keys = kind => Object.fromEntries(Object.entries(tags).map(([k, v]) => ['aws:' + kind + 'Tag/' + k, v]));
   return {
@@ -20,18 +22,15 @@ export function projectEventStatements(options) {
   return [
     { Effect: 'Allow', Action: ['events:CreateEventBus', 'events:PutRule', 'events:TagResource'], Resource: [bus, rule],
       Condition: { StringEquals: request, StringEqualsIfExists: owned } },
-    // PutRule also updates existing rules, for which AWS ignores request tags.
-    { Effect: 'Allow', Action: 'events:PutRule', Resource: rule,
-      Condition: { StringEquals: owned, StringEqualsIfExists: request } },
-    { Effect: 'Allow', Action: ['events:DescribeEventBus', 'events:UpdateEventBus', 'events:DeleteEventBus', 'events:PutEvents',
-      'events:DescribeRule', 'events:EnableRule', 'events:DisableRule', 'events:DeleteRule',
-      'events:ListTagsForResource', 'events:ListTargetsByRule', 'events:RemoveTargets'], Resource: [bus, rule],
-      Condition: { StringEquals: owned } },
-    // The destination still needs its own resource policy for events.amazonaws.com.
-    // Require a populated list and validate every destination in a batch.
-    { Effect: 'Allow', Action: 'events:PutTargets', Resource: rule,
-      Condition: { StringEquals: owned, 'ForAllValues:ArnLike': { 'events:TargetArn': targets },
-        Null: { 'events:TargetArn': 'false' } } },
+    // PutRule updates can omit tags. Never let a worker replace ownership,
+    // change bus permissions or attach a target outside the project.
+    { Effect: 'Allow', Action: 'events:*', Resource: [bus, rule],
+      Condition: { StringEquals: owned, StringEqualsIfExists: request,
+        'ForAllValues:ArnLike': { 'events:TargetArn': targets } } },
+    { Effect: 'Deny', Action: ['events:PutPermission', 'events:RemovePermission', 'events:UntagResource'], Resource: '*' },
+    // ForAllValues matches an absent key. Only PutTargets requires a list.
+    { Effect: 'Deny', Action: 'events:PutTargets', Resource: '*',
+      Condition: { Null: { 'events:TargetArn': 'true' } } },
   ];
 }
 

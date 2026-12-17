@@ -45,6 +45,8 @@ export function projectEcsBrokerStatements(options) {
 export function projectComputeStatements(options) {
   const { account, prefix, scope } = options;
   const { resource, cluster, service, definition, allow, request, owned } = computeScope(options);
+  const deployment = kind => resource('ecs', kind + '/') + '/' + prefix + '*/*';
+  const task = resource('ecs', 'task/') + '/*';
   const code = resource('codebuild', 'project/');
   const groups = ['/aws/codebuild/', '/ecs/'].map(path => resource('logs', 'log-group:' + path));
   const build = {
@@ -82,11 +84,17 @@ export function projectComputeStatements(options) {
     allow('codebuild', 'BatchGetProjects BatchGetBuilds ListBuildsForProject StopBuild DeleteProject', code,
       { StringEquals: owned }),
 
-    // Workers can register Fargate revisions directly. RunTask has no subnet
-    // condition and deregistration requires account-wide access. Neither is
-    // delegated. Service tasks inherit their ownership tags from the service.
+    // Name-based discovery works even before there are tags to inspect.
+    allow('ecs', 'DescribeClusters', cluster),
+    allow('ecs', 'DescribeServices', service),
+    allow('ecs', 'ListTasks ListServices', '*', { ArnLike: { 'ecs:cluster': cluster } }),
+
+    // Tag ownership on creation. Task definitions are outside the wildcard:
+    // registration must stay Fargate-only. DescribeTaskDefinition has no ARN
+    // filter and can expose unrelated environments, so the API inspects it.
     allow('ecs', 'CreateCluster', cluster, {
-      StringEquals: request, Null: { 'ecs:capacity-provider': 'true', 'ecs:fargate-ephemeral-storage-kms-key': 'true' },
+      StringEquals: request, StringEqualsIfExists: owned,
+      Null: { 'ecs:capacity-provider': 'true', 'ecs:fargate-ephemeral-storage-kms-key': 'true' },
     }),
     allow('ecs', 'TagResource', cluster, { StringEquals: { 'ecs:CreateAction': 'CreateCluster' } }),
     allow('ecs', 'RegisterTaskDefinition', definition, {
@@ -95,9 +103,23 @@ export function projectComputeStatements(options) {
       Null: { 'ecs:compute-compatibility': 'false' },
     }),
     allow('ecs', 'TagResource', definition, { StringEquals: { 'ecs:CreateAction': 'RegisterTaskDefinition' } }),
-    allow('ecs', 'ListTasks ListServices', '*', { ArnLike: { 'ecs:cluster': cluster } }),
-    allow('ecs', 'DescribeClusters DeleteCluster DescribeServices DeleteService DescribeTasks ListTagsForResource',
-      [cluster, service, resource('ecs', 'task/') + '/*', definition], { StringEquals: owned }),
+    allow('ecs', 'ListTagsForResource DeleteTaskDefinitions', definition, { StringEquals: owned }),
+
+    // Fargate services propagate ownership to their tasks. Both segments of
+    // a long service ARN must be in the installation's workload namespace.
+    allow('ecs', '*', [cluster, service, task, deployment('service-deployment'), deployment('service-revision')], {
+      StringEquals: owned, Null: { 'ecs:capacity-provider': 'true', 'ecs:fargate-ephemeral-storage-kms-key': 'true' },
+    }),
+    // Guard the worker only. The separate placement role checks both ends
+    // of each network attachment. No direct placement, capacity association,
+    // container agent impersonation, remote exec or ownership changes.
+    { Effect: 'Deny', Resource: '*', Action: [
+      'ecs:RunTask', 'ecs:StartTask', 'ecs:ExecuteCommand', 'ecs:CreateService', 'ecs:UpdateService',
+      'ecs:*ExpressGatewayService', 'ecs:CreateTaskSet', 'ecs:UpdateTaskSet', 'ecs:UpdateServicePrimaryTaskSet',
+      'ecs:PutClusterCapacityProviders', 'ecs:UpdateCluster', 'ecs:*ContainerInstance',
+      'ecs:Submit*', 'ecs:PutSystemLogEvents', 'ecs:UntagResource',
+    ] },
+    { Effect: 'Deny', Action: 'ecs:TagResource', Resource: '*', Condition: { Null: { 'ecs:CreateAction': 'true' } } },
 
     // The employee creates the tagged log group before starting a workload.
     // Log stream ARNs inherit the reserved group path, not its IAM tags.

@@ -21,14 +21,14 @@ async function cli(service, operation, input, region) {
   }
 }
 
-async function binding({ account, region, scope, stack, release }, call) {
+async function binding({ account, region, scope, stack, release, workerSource = release }, call) {
   const who = await call('sts', 'get-caller-identity');
   check(who.Account === account && who.Arn?.startsWith('arn:aws:sts::' + account + ':assumed-role/'),
     'Use the approved deployment role in the target account.');
   const { Stacks } = await call('cloudformation', 'describe-stacks', { StackName: stack });
   const current = Stacks?.[0], id = current?.StackId;
-  const validTags = tags => tags['factory:s'] === scope && tags['factory:managed-by'] === 'engineering-factory' &&
-    tags['factory:last-source-commit'] === release && tags['factory:project-id'] + '-' + tags['factory:environment'] === scope;
+  const validTags = (tags, source = release) => tags['factory:s'] === scope && tags['factory:managed-by'] === 'engineering-factory' &&
+    tags['factory:last-source-commit'] === source && tags['factory:project-id'] + '-' + tags['factory:environment'] === scope;
   check(Stacks?.length === 1 && current.StackName === stack &&
     id?.startsWith('arn:aws:cloudformation:' + region + ':' + account + ':stack/' + stack + '/') &&
     ['CREATE_COMPLETE', 'UPDATE_COMPLETE'].includes(current.StackStatus) && validTags(tagsOf(current.Tags)),
@@ -40,6 +40,9 @@ async function binding({ account, region, scope, stack, release }, call) {
   check(guarded || (readable && readable.length <= 32 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(readable) &&
     prefix === readable + '-app-'), 'Missing or invalid project namespace.');
   check(prefix.length <= 60, 'Insufficient space for synthetic workload names.');
+  const platform = { cluster:out.ClusterName, table:out.StateTableName };
+  check(/^[\w-]{1,255}$/.test(platform.cluster ?? '') && /^[\w.-]{3,255}$/.test(platform.table ?? '') &&
+    Object.values(platform).every(name=>!name.startsWith(prefix)), 'Invalid platform resource bindings.');
   const inventory = await call('cloudformation', 'list-stack-resources', { StackName: id });
   check(!inventory.NextToken, 'Incomplete hosted resource inventory.');
   const roles = {};
@@ -55,7 +58,8 @@ async function binding({ account, region, scope, stack, release }, call) {
     check(role?.RoleName === name && role.Path === path && /^AROA[A-Z0-9]{12,124}$/.test(role.RoleId) &&
       role.Arn === 'arn:aws:iam::' + account + ':role' + path + name &&
       (!outputs[key] || role.Arn === out[outputs[key]]) && boundary?.startsWith('arn:aws:iam::' + account + ':policy/') &&
-      validTags(tags) && tags['perottino:assessment'] === scope && tags.Name?.endsWith('-' + purpose) &&
+      validTags(tags, key === 'WorkerRole' ? workerSource : release) &&
+      tags['perottino:assessment'] === scope && tags.Name?.endsWith('-' + purpose) &&
       (!readable || tags.Name === readable + '-' + purpose) &&
       (!tags['aws:cloudformation:stack-id'] || tags['aws:cloudformation:stack-id'] === id),
       key + ' identity, release, boundary or scope mismatch.');
@@ -63,16 +67,18 @@ async function binding({ account, region, scope, stack, release }, call) {
   }
   check(new Set(Object.values(roles).map(r => r.id)).size === 3 &&
     new Set(Object.values(roles).map(r => r.boundary)).size === 1, 'Unexpected role or boundary overlap.');
-  return { id, prefix, roles, updated: current.LastUpdatedTime ?? current.CreationTime };
+  return { id, prefix, platform, roles, updated: current.LastUpdatedTime ?? current.CreationTime };
 }
 
 // Keep the expectations independent of the policy generator. A defect in a
 // synthesized grant must not change what this check expects from the release.
-function scenarios({ account, region, scope }, { prefix, roles }) {
+function scenarios({ account, region, scope, zoneId }, { prefix, platform, roles }) {
   const arn = (service, path) => 'arn:aws:' + service + ':' + region + ':' + account + ':' + path;
   const name = prefix + 'test', foreign = 'unrelated-smoke';
   const fn = arn('lambda', 'function:' + name), other = arn('lambda', 'function:' + foreign);
   const queue = arn('sqs', name), table = arn('dynamodb', 'table/' + name);
+  const repository = arn('ecr', 'repository/' + name);
+  const pool = arn('cognito-idp', 'userpool/' + region + '_Example01');
   const log = arn('logs', 'log-group:/aws/lambda/' + name);
   const def = arn('ecs', 'task-definition/' + name + ':1');
   const service = arn('ecs', 'service/' + name + '/' + name);
@@ -91,6 +97,42 @@ function scenarios({ account, region, scope }, { prefix, roles }) {
   const probe = role => (label, actions, resource, context = {}, expect = 'allow') =>
     tests.push({ role, label, actions: actions.split(' '), resource, context, expect });
   const worker = probe('WorkerRole'), api = probe('ManagerRole'), runtime = probe('ProjectRuntimeRole');
+  // The shell checks names before creation. No resource tags exist yet.
+  worker('cluster discovery', 'ecs:DescribeClusters', task['ecs:cluster']);
+  worker('repository discovery', 'ecr:DescribeRepositories', repository);
+  worker('secret discovery', 'secretsmanager:DescribeSecret',
+    arn('secretsmanager', 'secret:/factory/' + scope + '/projects/test-ABCDEF'));
+  worker('secret metadata discovery', 'secretsmanager:ListSecrets', '*');
+  worker('user pool domain discovery', 'cognito-idp:DescribeUserPoolDomain', '*');
+  if (zoneId) worker('application zone discovery', 'route53:ListResourceRecordSets', 'arn:aws:route53:::hostedzone/' + zoneId);
+  for (const [service, suffix] of [['ecs','ECS'], ['elasticloadbalancing','ElasticLoadBalancing']]) {
+    worker(service + ' service role', 'iam:GetRole',
+      'arn:aws:iam::' + account + ':role/aws-service-role/' + service + '.amazonaws.com/AWSServiceRoleFor' + suffix);
+  }
+  // Include the service's dependent IAM checks as individual observations.
+  worker('user pool creation', 'cognito-idp:CreateUserPool', '*', create);
+  worker('user pool creation tags', 'cognito-idp:TagResource', arn('cognito-idp', 'userpool/*'), create);
+  worker('user pool client', 'cognito-idp:CreateUserPoolClient', pool, owned);
+  const network = { ...owned, 'ec2:Region':region };
+  worker('load balancer VPC check', 'ec2:GetSecurityGroupsForVpc', arn('ec2','vpc/vpc-11111111111111111'), network);
+  worker('load balancer security group check', 'ec2:ValidateSecurityGroupQuotasForInterface',
+    arn('ec2','security-group/sg-11111111111111111'), network);
+  worker('repository operations', 'ecr:PutImage ecr:StartLifecyclePolicyPreview', repository, owned);
+  worker('table operations', 'dynamodb:UpdateTable dynamodb:UpdateContributorInsights', table, owned);
+  worker('function operations', 'lambda:UpdateFunctionCode lambda:PutFunctionConcurrency', fn, owned);
+  // A matching request tag alone must never transfer ownership. Use actual
+  // stack output names only inside simulation, never in the public report.
+  worker('claim existing pool', 'cognito-idp:TagResource', pool, create, 'deny');
+  worker('unowned user pool', 'cognito-idp:DeleteUserPool', pool, {}, 'deny');
+  worker('claim platform table', 'dynamodb:TagResource', arn('dynamodb','table/' + platform.table), create, 'deny');
+  worker('platform table', 'dynamodb:DeleteTable', arn('dynamodb','table/' + platform.table), owned, 'deny');
+  worker('employee cluster', 'ecs:DeleteCluster', arn('ecs','cluster/' + platform.cluster), owned, 'deny');
+  worker('claim unrelated repository', 'ecr:TagResource', arn('ecr','repository/' + foreign), create, 'deny');
+  worker('unrelated repository', 'ecr:DeleteRepository', arn('ecr','repository/' + foreign), owned, 'deny');
+  worker('remove ownership', 'lambda:UntagResource', fn, { ...owned, 'aws:TagKeys':['factory:s'] }, 'deny');
+  worker('replace ownership', 'dynamodb:TagResource', table,
+    { ...owned, ...request({ 'perottino:purpose':'unrelated' }) }, 'deny');
+  worker('foreign ownership', 'dynamodb:DeleteTable', table, { ...owned, 'aws:ResourceTag/factory:s':'unrelated' }, 'deny');
   worker('lambda logs', 'logs:CreateLogGroup logs:TagResource', log, create);
   worker('log retention', 'logs:PutRetentionPolicy', log, owned);
   worker('ecs logs', 'logs:CreateLogGroup', arn('logs', 'log-group:/ecs/' + name), create);
@@ -156,11 +198,13 @@ function assessment(test, reply) {
 }
 
 export async function smoke(options, aws = cli) {
-  const { account, region, scope, stack, release } = options;
+  const { account, region, scope, stack, release, workerSource = release, zoneId } = options;
+  check(zoneId === undefined || /^Z[A-Z0-9]{5,32}$/.test(zoneId), 'Use the application hosted zone ID.');
   check(/^\d{12}$/.test(account) && /^(us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-\d+$/.test(region) &&
     /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,31}$/.test(scope) &&
-    /^[A-Za-z][A-Za-z0-9-]{0,127}$/.test(stack ?? '') && /^[a-f0-9]{40}$/.test(release),
-    'Specify the account, commercial region, project scope, hosted stack name and full release SHA.');
+    /^[A-Za-z][A-Za-z0-9-]{0,127}$/.test(stack ?? '') && /^[a-f0-9]{40}$/.test(release) &&
+    /^[a-f0-9]{40}$/.test(workerSource),
+    'Specify the account, commercial region, scope, hosted stack name and full source SHAs.');
   const call = (service, operation, input = {}) => aws(service, operation, input, region);
   const before = await binding(options, call);
   const results = [];
@@ -191,13 +235,14 @@ export async function smoke(options, aws = cli) {
   }
   check(isDeepStrictEqual(before, await binding(options, call)), 'Stack or role identity changed during simulation. Discard the results.');
   const counts = Object.fromEntries(['pass','mismatch','incomplete'].map(key => [key,results.filter(r=>r.outcome===key).length]));
-  return { release, ...counts, results };
+  return { release, workerSource, ...counts, results };
 }
 
 if (import.meta.main) {
   try {
-    const options = Object.fromEntries(['account','region','scope','stack','release'].map(k=>[k,{type:'string'}]));
-    const report = await smoke(parseArgs({ options }).values);
+    const options = Object.fromEntries(['account','region','scope','stack','release','worker-source','zone-id'].map(k=>[k,{type:'string'}]));
+    const { 'worker-source':workerSource, 'zone-id':zoneId, ...target } = parseArgs({ options }).values;
+    const report = await smoke({ ...target, workerSource, zoneId });
     console.log(JSON.stringify(report));
     process.exitCode = report.mismatch ? 1 : report.incomplete ? 2 : 0;
   } catch (error) {

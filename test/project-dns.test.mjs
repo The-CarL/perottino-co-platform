@@ -19,7 +19,7 @@ test('a project can pass the dedicated DNS role only for tagged record stacks',(
   const policies=projectManagedPolicies(target).flatMap(p=>p.document.Statement);
   for(const s of grant.statements) {
     assert.ok(policies.some(v=>JSON.stringify(s)===JSON.stringify(v)));
-    if(s!==pass) assert.equal(s.Resource,dns.stackArn);
+    if(s!==pass&&!s.Action.includes('route53:GetHostedZone')) assert.equal(s.Resource,dns.stackArn);
   }
   const create=grant.statements.find(s=>s.Effect==='Allow'&&s.Action.includes('cloudformation:CreateStack'));
   assert.equal(create.Condition.StringEquals['cloudformation:RoleArn'],dns.roleArn);
@@ -29,7 +29,9 @@ test('a project can pass the dedicated DNS role only for tagged record stacks',(
   assert.ok(grant.statements.some(s=>s.Effect==='Deny'&&s.Action.includes('cloudformation:UpdateStack')&&
     s.Condition.StringNotEquals['cloudformation:RoleArn']===dns.roleArn));
   assert.ok(grant.statements.some(s=>s.Effect==='Deny'&&s.Action.includes('cloudformation:ExecuteChangeSet')));
-  assert.ok(!policies.some(s=>s.Effect==='Allow'&&[s.Action].flat().some(a=>a.startsWith('route53:'))));
+  const reads=policies.filter(s=>s.Effect==='Allow'&&[s.Action].flat().some(a=>a.startsWith('route53:')));
+  assert.deepEqual(reads,[{Effect:'Allow',Action:['route53:GetHostedZone','route53:ListResourceRecordSets'],
+    Resource:'arn:aws:route53:::hostedzone/ZEXAMPLE'}]);
 });
 test('DNS exposure stays off without an operator installation and rejects malformed targets',()=>{
   assert.deepEqual(projectDnsAccess({...opts,projectDns:undefined}),{env:{},statements:[]});

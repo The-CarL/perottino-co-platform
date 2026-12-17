@@ -37,16 +37,24 @@ export function projectDataStatements({ account, region, scope, tags }) {
     // These two create operations have no resource-level authorization. All
     // subsequent writes require stored ownership. No claiming a generated ID.
     allow('cognito-idp:CreateUserPool', '*', { StringEquals: creation }),
+    // During tagged creation Cognito checks TagResource against userpool/*.
+    // Direct tagging targets an assigned <region>_<id>. Explicitly exclude
+    // every such ID, including existing pools that have no tags at all.
+    allow('cognito-idp:TagResource', pool, { StringEquals: creation }),
+    { Effect:'Deny', Action:['cognito-idp:TagResource','cognito-idp:UntagResource'],
+      Resource:arn('cognito-idp','userpool/'+region+'_*') },
+    allow('cognito-idp:*', pool, owned),
+    // UpdateUserPool can replace the tag map. One deny per key catches
+    // omission as well as mismatches without depending on condition ordering.
+    ...Object.entries(request).map(([key,value])=>({Effect:'Deny', Action:'cognito-idp:UpdateUserPool',
+      Resource:pool, Condition:{StringNotEquals:{[key]:value}}})),
     allow('elasticfilesystem:CreateFileSystem', '*', {
       StringEquals: creation, Bool: { 'elasticfilesystem:Encrypted': 'true' },
     }),
     allow('elasticfilesystem:TagResource', [fs, point], {
       StringEquals: { ...request, 'elasticfilesystem:CreateAction': ['CreateFileSystem','CreateAccessPoint'] },
     }),
-    // UpdateUserPool accepts a replacement tag set. Require all owner tags
-    // explicitly, just as on a new EFS access point under an owned filesystem.
-    allow(['cognito-idp:UpdateUserPool', 'elasticfilesystem:CreateAccessPoint'], [pool, fs],
-      { StringEquals: { ...request, ...existing } }),
+    allow('elasticfilesystem:CreateAccessPoint', fs, { StringEquals: { ...request, ...existing } }),
 
     // No replicas, external source, key management, rotation roles or policy writes.
     allow('secretsmanager:CreateSecret', secret, {
@@ -79,12 +87,9 @@ export function projectDataStatements({ account, region, scope, tags }) {
       ...actions('elasticfilesystem','CreateMountSession ClientMount ClientWrite DescribeFileSystems DeleteFileSystem ' +
         'DescribeAccessPoints DeleteAccessPoint ListTagsForResource DescribeLifecycleConfiguration PutLifecycleConfiguration'),
       ...actions('elasticfilesystem-endpoint','ClientMount ClientWrite'),
-      ...actions('cognito-idp','DescribeUserPool DeleteUserPool CreateUserPoolClient DescribeUserPoolClient UpdateUserPoolClient ' +
-        'DeleteUserPoolClient ListUserPoolClients ListTagsForResource CreateGroup GetGroup DeleteGroup UpdateGroup ListGroups ' +
-        'GetUserPoolMfaConfig SetUserPoolMfaConfig'),
       ...actions('secretsmanager','DescribeSecret PutSecretValue GetSecretValue ListSecretVersionIds UpdateSecretVersionStage DeleteSecret RestoreSecret'),
       ...actions('rds','DescribeDBClusters DescribeDBInstances DeleteDBCluster DeleteDBInstance ListTagsForResource'),
       'rds-db:connect',
-    ], [fs, point, pool, secret, cluster, writer, arn('rds-db','dbuser:cluster-*/postgres')], owned),
+    ], [fs, point, secret, cluster, writer, arn('rds-db','dbuser:cluster-*/postgres')], owned),
   ];
 }

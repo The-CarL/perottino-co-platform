@@ -23,7 +23,8 @@ function fixture(guarded = false) {
       PermissionsBoundary:{PermissionsBoundaryArn:'arn:aws:iam::'+account+':policy/release-boundary'} }];
   }));
   const stack = { StackId:stackId, StackName:target.stack, StackStatus:'UPDATE_COMPLETE', Tags:toTags(tags),
-    Outputs:Object.entries({ProjectResourcePrefix:prefix, HostedBrokerRoleArn:roles.ManagerRole.Arn,
+    Outputs:Object.entries({ProjectResourcePrefix:prefix, ClusterName:'private-employees', StateTableName:'private-state',
+      HostedBrokerRoleArn:roles.ManagerRole.Arn,
       ProjectRuntimeRoleArn:roles.ProjectRuntimeRole.Arn}).map(([OutputKey,OutputValue])=>({OutputKey,OutputValue})) };
   async function aws(service, operation, input, requested) {
     assert.equal(requested,region);
@@ -64,7 +65,10 @@ function fixture(guarded = false) {
       assert.deepEqual(context['route53:ChangeResourceRecordSetsActions'],['UPSERT']);
     }
     return {EvaluationResults:input.ActionNames.map(action=>{
-      const deny = action.startsWith('route53:') || resource.includes('unrelated-smoke') ||
+      const deny = action==='route53:ChangeResourceRecordSets' || resource.includes('unrelated-smoke') || resource.includes('/private-') ||
+        context['aws:RequestTag/perottino:purpose']?.[0]==='unrelated' || context['aws:ResourceTag/factory:s']?.[0]==='unrelated' ||
+        action==='cognito-idp:TagResource' && !resource.endsWith('userpool/*') ||
+        action==='cognito-idp:DeleteUserPool' || action==='lambda:UntagResource' ||
         context['lambda:FunctionArn']?.[0].includes('unrelated-smoke') ||
         role==='WorkerRole' && ['ecs:CreateService','lambda:CreateEventSourceMapping'].includes(action);
       const decision = deny ? 'implicitDeny':'allowed';
@@ -83,10 +87,34 @@ test('only read operations simulate scoped workflows on the three deployed ident
     const report=await smoke(target,f.aws);
     assert.equal(report.incomplete,0);
     assert.equal(report.mismatch,0);
-    assert.ok(report.pass>=40);
+    assert.equal(report.workerSource,release);
+    assert.ok(report.pass>=67);
     assert.doesNotMatch(JSON.stringify(report), /arn:|private-|111111111111|AROA|physical-/);
     const one = (action, role='WorkerRole') => f.simulations.find(s=>s.ActionNames.includes(action) &&
       s.PolicySourceArn===f.roles[role].Arn);
+    for (const action of ['ecs:DescribeClusters','ecr:DescribeRepositories','secretsmanager:DescribeSecret']) {
+      const discovery = one(action);
+      assert.ok(discovery.ResourceArns[0].includes(action.startsWith('secretsmanager:') ? '/'+scope+'/projects/' : f.prefix));
+      assert.ok(!discovery.ContextEntries.some(c=>c.ContextKeyName.startsWith('aws:ResourceTag/')));
+    }
+    const checks = f.simulations.filter(s=>s.ActionNames.includes('iam:GetRole'));
+    assert.equal(checks.length,2);
+    assert.ok(checks.every(s=>s.PolicySourceArn===f.roles.WorkerRole.Arn &&
+      s.ResourceArns[0].startsWith('arn:aws:iam::' + account + ':role/aws-service-role/')));
+    assert.deepEqual(one('cognito-idp:CreateUserPool').ResourceArns,['*']);
+    const poolTags = one('cognito-idp:TagResource');
+    assert.deepEqual(poolTags.ResourceArns,['arn:aws:cognito-idp:'+region+':'+account+':userpool/*']);
+    assert.ok(poolTags.ContextEntries.some(c=>c.ContextKeyName==='aws:RequestTag/factory:s' && c.ContextKeyValues[0]===scope));
+    assert.ok(report.results.some(r=>r.check==='claim existing pool' && r.expect==='deny'));
+    for (const action of ['ec2:GetSecurityGroupsForVpc','ec2:ValidateSecurityGroupQuotasForInterface',
+      'ecr:StartLifecyclePolicyPreview','dynamodb:UpdateContributorInsights','lambda:PutFunctionConcurrency']) {
+      assert.ok(one(action).ContextEntries.some(c=>c.ContextKeyName==='aws:ResourceTag/factory:s' && c.ContextKeyValues[0]===scope));
+    }
+    assert.ok(one('ecs:DeleteCluster').ResourceArns[0].endsWith('/private-employees'));
+    assert.ok(one('dynamodb:DeleteTable').ResourceArns[0].endsWith('/private-state'));
+    assert.deepEqual(one('secretsmanager:ListSecrets').ResourceArns,['*']);
+    assert.deepEqual(one('cognito-idp:DescribeUserPoolDomain').ResourceArns,['*']);
+    assert.equal(one('route53:ListResourceRecordSets'),undefined);
     assert.ok(one('dynamodb:Query').ResourceArns[0].endsWith(f.prefix+'test/index/status'));
     const def = one('ecs:RegisterTaskDefinition');
     assert.ok(def.ResourceArns[0].endsWith(f.prefix+'test:1'));
@@ -99,6 +127,32 @@ test('only read operations simulate scoped workflows on the three deployed ident
   }
 });
 
+test('application DNS discovery checks only the selected zone without exporting its ID',async ()=>{
+  const f=fixture(), zoneId='ZEXAMPLE';
+  await assert.rejects(smoke({...target,zoneId:'*'},f.aws),/zone ID/);
+  assert.equal(f.calls.length,0);
+  const report=await smoke({...target,zoneId},f.aws);
+  const reads=f.simulations.filter(r=>r.ActionNames.includes('route53:ListResourceRecordSets'));
+  assert.deepEqual(reads.map(r=>r.ResourceArns),[['arn:aws:route53:::hostedzone/'+zoneId]]);
+  assert.equal(reads[0].PolicySourceArn,f.roles.WorkerRole.Arn);
+  assert.equal(report.mismatch,0);
+  assert.ok(!JSON.stringify(report).includes(zoneId));
+});
+
+test('an IAM-only revision applies exclusively to the worker and requires both explicit SHAs',async ()=>{
+  const workerSource = 'd'.repeat(40);
+  const f=fixture();
+  f.roles.WorkerRole.Tags.find(t=>t.Key==='factory:last-source-commit').Value=workerSource;
+  await assert.rejects(smoke(target,f.aws),/WorkerRole identity/);
+  await assert.rejects(smoke({...target,workerSource:'bad'},f.aws),/full source SHAs/);
+  assert.equal(f.simulations.length,0);
+  const report=await smoke({...target,workerSource},f.aws);
+  assert.equal(report.workerSource,workerSource);
+  assert.equal(report.release,release);
+  f.roles.ManagerRole.Tags.find(t=>t.Key==='factory:last-source-commit').Value=workerSource;
+  await assert.rejects(smoke({...target,workerSource},f.aws),/ManagerRole identity/);
+});
+
 test('identity drift and malformed targets fail closed before issuing simulations',async ()=>{
   for (const change of [
     f=>{f.stack.StackStatus='UPDATE_IN_PROGRESS';},
@@ -107,6 +161,8 @@ test('identity drift and malformed targets fail closed before issuing simulation
     f=>{f.roles.WorkerRole.RoleId='unknown';},
     f=>{f.roles.ProjectRuntimeRole.Tags.find(t=>t.Key==='factory:s').Value='other';},
     f=>{f.stack.Outputs[0].OutputValue='factory-'+project+'-dev-r-work-';},
+    f=>{f.stack.Outputs.find(o=>o.OutputKey==='StateTableName').OutputValue=f.prefix+'test';},
+    f=>{f.stack.Outputs.find(o=>o.OutputKey==='ClusterName').OutputValue='*';},
   ]) {
     const f=fixture();
     change(f);

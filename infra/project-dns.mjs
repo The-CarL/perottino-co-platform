@@ -24,6 +24,8 @@ export function projectDnsAccess({account, region, prefix, scope, tags, projectD
       PEROTTINO_PROJECT_HTTPS_SITES:JSON.stringify(publisher.mappings)}),
     PEROTTINO_PROJECT_DNS_ROLE_ARN:role,PEROTTINO_PROJECT_DNS_STACK_PREFIX:base}, statements:[
     ...(publisher ? [{Effect:'Allow',Action:'lambda:InvokeFunction',Resource:publisher.arn}] : []),
+    {Effect:'Allow',Action:['route53:GetHostedZone','route53:ListResourceRecordSets'],
+      Resource:'arn:aws:route53:::hostedzone/'+zoneId},
     // CloudFormation remembers its service role. Prevent an update without
     // RoleARN from falling back to the default project-stack grant.
     {Effect:'Deny',Action:['cloudformation:CreateStack','cloudformation:UpdateStack','cloudformation:DeleteStack',

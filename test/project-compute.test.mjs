@@ -21,7 +21,7 @@ function matches(pattern, value) {
   return new RegExp('^' + pattern.split('*').map(RegExp.escape).join('.*') + '$').test(value);
 }
 function allowed(action, resource, context, policy = statements) {
-  return policy.some(s => s.Effect === 'Allow' && [s.Action].flat().includes(action) &&
+  const applicable = policy.filter(s => [s.Action].flat().some(a => matches(a.toLowerCase(), action.toLowerCase())) &&
     [s.Resource].flat().some(r => matches(r, resource)) &&
     Object.entries(s.Condition ?? {}).every(([op, checks]) => Object.entries(checks).every(([key, expected]) => {
       const actual = context[key];
@@ -32,6 +32,7 @@ function allowed(action, resource, context, policy = statements) {
       assert.ok(['StringEquals', 'StringEqualsIfExists', 'BoolIfExists'].includes(op));
       return [expected].flat().includes(actual);
     })));
+  return applicable.some(s => s.Effect === 'Allow') && !applicable.some(s => s.Effect === 'Deny');
 }
 
 test('compute grants are exact regional project resources, never platform clusters or roles', () => {
@@ -41,8 +42,12 @@ test('compute grants are exact regional project resources, never platform cluste
     assert.throws(() => projectEcsBrokerStatements({ ...options, ...bad }));
   }
   for (const { Effect, Action, Resource } of statements) {
+    if (Effect === 'Deny') {
+      for (const a of [Action].flat()) assert.match(a, /^ecs:[A-Za-z*]+$/);
+      continue;
+    }
     assert.equal(Effect, 'Allow');
-    for (const a of [Action].flat()) assert.match(a, /^(?:codebuild|ecs|logs):[A-Za-z]+$/);
+    for (const a of [Action].flat()) assert.match(a, /^(?:(?:codebuild|ecs|logs):[A-Za-z]+|ecs:\*)$/);
     if (Resource === '*') {
       assert.deepEqual(Action, ['ecs:ListTasks', 'ecs:ListServices']);
       continue;
@@ -99,8 +104,51 @@ test('cluster ownership can only be established during isolated cluster creation
   assert.ok(!allowed('ecs:TagResource', cluster, request));
   assert.ok(!allowed('ecs:CreateCluster', cluster, { ...request, 'ecs:capacity-provider': 'other' }));
   assert.ok(!allowed('ecs:CreateCluster', cluster, { ...request, 'ecs:fargate-ephemeral-storage-kms-key': 'other' }));
+  assert.ok(!allowed('ecs:CreateCluster', cluster, { ...request, 'aws:ResourceTag/factory:s': 'other' }));
   assert.ok(allowed('ecs:DeleteCluster', cluster, owned));
   assert.ok(!allowed('ecs:DeleteCluster', cluster, request));
+});
+
+test('discover applications before tags exist and keep account-wide task definition reads on the API', () => {
+  for (const [action, arn] of [['ecs:DescribeClusters', cluster], ['ecs:DescribeServices', service]]) {
+    assert.ok(allowed(action, arn, {}));
+    assert.ok(!allowed(action, arn.replace(prefix, 'platform-'), {}));
+    assert.ok(!allowed(action, arn.replace(account, '222222222222'), {}));
+  }
+  assert.ok(!allowed('ecs:DescribeTaskDefinition', '*', { 'aws:RequestedRegion': region }));
+  const broker = projectEcsBrokerStatements(options);
+  assert.ok(allowed('ecs:DescribeTaskDefinition', '*', { 'aws:RequestedRegion': region }, broker));
+  assert.ok(!allowed('ecs:DescribeTaskDefinition', '*', { 'aws:RequestedRegion': 'eu-west-1' }, broker));
+});
+
+test('broad ECS operations apply only to owned application ARNs and never bypass service placement', () => {
+  assert.ok(statements.some(s => s.Action === 'ecs:*' && s.Effect === 'Allow'));
+  const deployment = service.replace(':service/', ':service-deployment/') + '/123';
+  const revision = service.replace(':service/', ':service-revision/') + '/123';
+  for (const [action, arn] of [['UpdateClusterSettings', cluster], ['ListServiceDeployments', service],
+    ['DescribeServiceRevisions', revision], ['StopServiceDeployment', deployment], ['GetTaskProtection', task],
+    ['UpdateTaskProtection', task], ['StopTask', task], ['DeleteTaskDefinitions', definition]]) {
+    assert.ok(allowed('ecs:' + action, arn, owned), action);
+    for (const key of Object.keys(owned)) {
+      assert.ok(!allowed('ecs:' + action, arn, { ...owned, [key]: undefined }));
+      assert.ok(!allowed('ecs:' + action, arn, { ...owned, [key]: 'another-project' }));
+    }
+    for (const other of [arn.replace(prefix, 'employee-'), arn.replace(prefix + 'socket', 'personal'),
+      arn.replace(region, 'us-west-2'), arn.replace(account, '222222222222')]) {
+      if (other !== arn) assert.ok(!allowed('ecs:' + action, other, owned));
+    }
+  }
+  for (const action of ['RunTask', 'StartTask', 'ExecuteCommand', 'CreateService', 'UpdateService',
+    'CreateExpressGatewayService', 'UpdateExpressGatewayService', 'CreateTaskSet', 'UpdateTaskSet',
+    'UpdateServicePrimaryTaskSet', 'RegisterContainerInstance', 'DeregisterContainerInstance', 'SubmitTaskStateChange',
+    'UpdateCluster', 'PutClusterCapacityProviders', 'UntagResource', 'TagResource']) {
+    for (const arn of [cluster, task, service, definition]) {
+      assert.ok(!allowed('ecs:' + action, arn, { ...owned, ...request, 'ecs:task-definition': definition }), action);
+    }
+  }
+  for (const action of ['PutAccountSettingDefault', 'PutAccountSetting', 'DeleteAccountSetting', 'DeregisterTaskDefinition']) {
+    assert.ok(!allowed('ecs:' + action, '*', owned));
+  }
 });
 
 test('employees register only tagged, unprivileged Fargate revisions and can operate their own services', () => {
@@ -114,7 +162,7 @@ test('employees register only tagged, unprivileged Fargate revisions and can ope
   for (const key of Object.keys(request)) assert.ok(!allowed('ecs:RegisterTaskDefinition', definition, { ...context, [key]: undefined }));
   assert.ok(!allowed('ecs:RegisterTaskDefinition', definition, { ...context, 'ecs:privileged': 'true' }));
   assert.ok(!allowed('ecs:RegisterTaskDefinition', definition.replace(prefix, 'platform-'), context));
-  for (const [action, resource] of [['DescribeTasks', task], ['DescribeServices', service],
+  for (const [action, resource] of [['DescribeTasks', task],
     ['DeleteService', service], ['ListTagsForResource', definition]]) {
     assert.ok(allowed('ecs:' + action, resource, owned));
     assert.ok(!allowed('ecs:' + action, resource, request));
@@ -125,11 +173,6 @@ test('employees register only tagged, unprivileged Fargate revisions and can ope
     assert.ok(allowed(action, '*', { 'ecs:cluster': cluster }));
     assert.ok(!allowed(action, '*', { 'ecs:cluster': cluster.replace(prefix, 'platform-') }));
     assert.ok(!allowed(action, '*', {}));
-  }
-  const grants = statements.flatMap(s => s.Action);
-  for (const action of ['RunTask', 'StartTask', 'CreateService', 'UpdateService', 'StopTask',
-    'ExecuteCommand', 'DescribeTaskDefinition', 'DeregisterTaskDefinition', 'UntagResource']) {
-    assert.ok(!grants.includes('ecs:' + action));
   }
 });
 

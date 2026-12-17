@@ -6,7 +6,7 @@ During longer work, check `employee-inbox summary` and keep small non-sensitive 
 
 ## Check feasibility early
 
-Use the target region in `AWS_REGION` and the task credentials already provided. Check the target with `aws sts get-caller-identity`. Keep credentials private. Read the required project tags from `PEROTTINO_PROJECT_AWS_TAGS` and the installation scope from `PEROTTINO_PROJECT_AWS_SCOPE`. Inspect the specific stack and resources you intend to use. Account-wide inventory is restricted. An access error does not establish that a name is unused.
+Use the target region in `AWS_REGION` and the task credentials already provided. Check the target with `aws sts get-caller-identity`. Keep credentials private. Read the required project tags from `PEROTTINO_PROJECT_AWS_TAGS` and the installation scope from `PEROTTINO_PROJECT_AWS_SCOPE`. Use the supplied project prefixes and tags for new resources. Manage your team's workloads directly. Leave existing infrastructure outside the project, the employee cluster and shared identity settings untouched. An access error does not establish that a name is unused.
 
 | Need | Available in the project namespace |
 |---|---|
@@ -129,7 +129,7 @@ aws cloudformation create-stack --stack-name "$dns_stack" \
 aws cloudformation wait stack-create-complete --stack-name "$dns_stack"
 ```
 
-To update a name after confirming ownership, use `update-stack` with the same flags and wait for `stack-update-complete`. Use the exact role on deletion or rollback recovery too. Direct Route 53 writes and DNS change sets are unavailable. Keep application resources in a different stack using employee credentials.
+To update a name after confirming ownership, use `update-stack` with the same flags and wait for `stack-update-complete`. Use the exact role on deletion or rollback recovery too. Use the supplied child zone ID for record lookups when the account allows them. Direct Route 53 writes and DNS change sets are unavailable. Keep application resources in a different stack using employee credentials.
 
 When `PEROTTINO_PROJECT_CERTIFICATE_ARN` is set, reuse the platform ACM certificate for a single label such as `game.$PEROTTINO_PROJECT_DOMAIN`. Check its status and covered names with `aws acm describe-certificate --region us-east-1 --certificate-arn "$PEROTTINO_PROJECT_CERTIFICATE_ARN"`. Include the ARN and exact alias in the endpoint configuration you propose. CloudFront accepts the shared us-east-1 certificate for regional origins. Regional load balancers require a certificate issued in the load balancer’s region. Keep the validation CNAME intact. Never request a duplicate certificate or try to retrieve a private key. The wildcard excludes the bare zone and nested names.
 

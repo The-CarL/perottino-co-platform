@@ -14,17 +14,19 @@ const request = tags('Request'), owned = tags('Resource');
 const create = { ...request, 'aws:RequestedRegion':config.region };
 const glob = (pattern, value) => new RegExp('^'+pattern.replaceAll('.', '[.]').replaceAll('*','.*')+'$').test(value);
 
-// Evaluate the allow conditions emitted by this module against synthetic AWS
+// Evaluate allows and explicit denies emitted by this module against synthetic AWS
 // context entries. Fail the fixture on any unexpected condition operator.
 function allowed(action, resource, context = {}, rules = statements) {
-  return rules.some(s => s.Effect === 'Allow' && [s.Action].flat().includes(action) &&
+  const matches = rules.filter(s => [s.Action].flat().some(pattern=>glob(pattern,action)) &&
     [s.Resource].flat().some(r=>glob(r, resource)) && Object.entries(s.Condition ?? {}).every(([op, expected]) =>
       Object.entries(expected).every(([k, v]) => {
+        if (op === 'StringNotEquals') return context[k]!==v;
         if (op === 'Null') return (context[k] === undefined) === (v === 'true');
         assert.match(op,/^(StringEquals|Bool)(IfExists)?$/);
         if (op.endsWith('IfExists') && context[k] === undefined) return true;
         return [v].flat().includes(context[k]);
       })));
+  return matches.some(s=>s.Effect==='Allow') && !matches.some(s=>s.Effect==='Deny');
 }
 
 test('data permissions reject malformed scope, account, region and attribution', () => {
@@ -38,7 +40,7 @@ test('data permissions reject malformed scope, account, region and attribution',
     assert.match(id,/^[a-z][a-z0-9-]*$/);
   }
   assert.notEqual(projectDatabasePrefix(config.scope+'1'),projectDatabasePrefix(config.scope+'2'));
-  assert.ok(statements.every(s=>[s.Action].flat().every(a=>!a.includes('*') && !a.startsWith('iam:'))));
+  assert.ok(statements.every(s=>[s.Action].flat().every(a=>(!a.includes('*')||a==='cognito-idp:*') && !a.startsWith('iam:'))));
 });
 
 test('both worker and runtime DynamoDB grants include indexes of namespaced tables', () => {
@@ -56,7 +58,18 @@ test('Cognito clients require an owned pool and replacement tags cannot change o
   assert.ok(allowed('cognito-idp:CreateUserPool','*',create));
   assert.ok(!allowed('cognito-idp:CreateUserPool','*',request));
   assert.ok(!allowed('cognito-idp:CreateUserPool','*',{...create,'aws:RequestedRegion':'eu-west-1'}));
-  assert.ok(!allowed('cognito-idp:TagResource',pool,create));
+  const creationTarget=arn('cognito-idp','userpool/*');
+  assert.ok(allowed('cognito-idp:TagResource',creationTarget,create));
+  for (const key of Object.keys(request)) {
+    assert.ok(!allowed('cognito-idp:TagResource',creationTarget,{...create,[key]:undefined}));
+    assert.ok(!allowed('cognito-idp:UpdateUserPool',pool,{...owned,...create,[key]:'other'}));
+  }
+  for(const ctx of [create,{...create,...owned},{...create,'aws:ResourceTag/factory:s':'foreign'}]) {
+    assert.ok(!allowed('cognito-idp:TagResource',pool,ctx));
+    assert.ok(!allowed('cognito-idp:UntagResource',pool,ctx));
+  }
+  assert.ok(allowed('cognito-idp:CreateUserPoolDomain',pool,owned));
+  assert.ok(!allowed('cognito-idp:CreateUserPoolDomain',pool,create));
   assert.ok(!allowed('cognito-idp:UpdateUserPool',pool,owned));
   assert.ok(!allowed('cognito-idp:UpdateUserPool',pool,create));
   assert.ok(allowed('cognito-idp:UpdateUserPool',pool,{...owned,...request}));
