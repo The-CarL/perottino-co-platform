@@ -221,7 +221,7 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   }
   if (op === 'settings.prefer') {
     const {field,expectedVersion}=input;
-    const numeric=Object.hasOwn(settingRanges,field);
+    const numeric=field==='converseMaxTokens' || Object.hasOwn(settingRanges,field);
     const value=input.value==null ? null : numeric && /^\d+$/.test(input.value) ? Number(input.value) : input.value;
     return small(await call(op,{expectedVersion,preferences:{[field]:value}}));
   }

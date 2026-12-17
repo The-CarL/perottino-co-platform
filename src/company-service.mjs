@@ -64,7 +64,7 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
   }
   const governance = createGovernance({records,store});
   const files = adapters.blobs && createCompanyFiles({records,blobs:adapters.blobs,employee,listEmployees});
-  const settings = createSettings({records,employee,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
+  const settings = createSettings({records,employee,modelCatalog:adapters.modelCatalog,modelIds:adapters.modelIds ?? [process.env.PEROTTINO_BEDROCK_MODEL || 'us.openai.gpt-6-sol']});
   const mail = createCompanyMail({records,store,getRun,attachments:files && createMailAttachments(files),...adapters.mail,transport:adapters.mailTransport?.(records)});
   const inbox=residentInbox({conversations,mail,records});
   function checkLease(actor,source,token) {

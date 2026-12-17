@@ -5,6 +5,7 @@ const configFields = {
   companyPrinciples: 'Company operating principles',
   modelId: 'Bedrock model',
   reasoningEffort: 'Reasoning effort',
+  converseMaxTokens: 'Converse output tokens',
   xhighModelIds: 'Profiles approved for extra high effort',
   chatModelId: 'Chat model override',
   mailModelId: 'Email model override',
@@ -33,30 +34,174 @@ const routingHelp = 'An employee override takes precedence over a role, then the
 
 function settingTitle(key) {
   if (configFields[key]) return configFields[key];
-  return label(key.replace(/ModelId$/, ' model').replace(/ReasoningEffort$/, ' effort'));
+  return label(key.replace(/ModelId$/, ' model').replace(/ReasoningEffort$/, ' effort').replace(/([a-z])([A-Z])/g,'$1 $2'));
 }
 
-function configurationGroups(scope, activities) {
+function configurationGroups(scope, config) {
+  const {catalog,activities}=config;
   const groups = [
-    ['Model and access', ['modelId','reasoningEffort','networkAccess', ...(scope==='company' ? ['xhighModelIds'] : [])],
-      scope==='company' ? profileHelp : 'Extra high effort is available only for profiles approved in Company defaults.'],
+    ['Model and access', ['modelId','reasoningEffort','networkAccess',
+      ...(config.ranges.converseMaxTokens ? ['converseMaxTokens'] : []), ...(scope==='company' && !catalog ? ['xhighModelIds'] : [])],
+      catalog ? 'Choose the default model here. You can also set a model for each activity or message source.'
+        : scope==='company' ? profileHelp : 'Extra high effort is available only for profiles approved in Company defaults.'],
+    ['Model by activity', activities.flatMap(key => [key+'ModelId',key+'ReasoningEffort']), routingHelp],
+    ['Model by source', ['chatModelId','mailModelId','initiativeModelId'],
+      catalog ? 'If a model cannot use an inherited reasoning level, it uses the provider default.' : null],
     ['Messages and configuration', ['pulseSeconds','emailPollSeconds','groupPollSeconds','configPollSeconds','inboxAwareness'],
       'Employees check their own messages on separate timers. During work they can notice new messages between steps.'],
-    ['Work sessions', ['maxSteps','sessionSeconds','checkpointSeconds','recentSteps','autoContinue'],
-      'Session duration applies to all employees. Step limits and automatic continuation apply to the legacy worker. Codex employees schedule their own follow-ups.'],
-    ['Initiative and recovery', ['initiativeSeconds','dependencySeconds','standbySeconds','inactivitySeconds','inactivityRecovery'],
-      'Initiative, dependency and standby intervals schedule legacy checks. Codex employees wait for a delivery or an explicit reminder. Inactivity recovery covers work in progress.'],
-    ['Model by activity', activities.flatMap(key => [key+'ModelId',key+'ReasoningEffort']), routingHelp],
-    ['Model by source', ['chatModelId','mailModelId','initiativeModelId']],
+    ['Work sessions', ['sessionSeconds','checkpointSeconds','recentSteps','inactivitySeconds','inactivityRecovery']],
     ['Guidance', configDocuments.filter(key => scope==='company' || key!=='companyPrinciples')],
+    [workforce?.runtime==='codex' ? 'Legacy fallback only' : 'Legacy worker', ['maxSteps','autoContinue','initiativeSeconds','dependencySeconds','standbySeconds'],
+      'These values do not limit native Codex tool calls or spend. Native turns use session duration, inactivity recovery and explicit reminders. The initiative interval also controls recovery after repeated failures.'],
   ];
-  if(workforce?.runtime==='codex') {
-    const legacy=new Set(['maxSteps','autoContinue','initiativeSeconds','dependencySeconds','standbySeconds']);
-    for(const group of groups)group[1]=group[1].filter(key=>!legacy.has(key));
-    groups.push(['Legacy fallback only', [...legacy],
-      'These values do not limit native Codex tool calls or spend. Native turns use session duration, inactivity recovery and explicit reminders.']);
-  }
+  const listed=new Set(groups.flatMap(([,keys])=>keys));
+  const additional=Object.keys(config.ranges).filter(key=>!listed.has(key));
+  if (additional.length) groups.push(['Additional settings',additional]);
   return groups;
+}
+
+const bedrockKinds = {
+  foundation: 'Foundation model', profile: 'Inference profile',
+  application: 'Application profile', configured: 'Configured ID',
+};
+const effortTitle = value => ({ default:'Provider default', xhigh:'Extra high (xhigh)' })[value] || label(value);
+
+function catalogNote(catalog) {
+  const count = catalog.models.filter(model => model.selectable).length;
+  const summary = count + (count===1 ? ' model choice' : ' model choices') + (catalog.region ? ' in ' + catalog.region : '');
+  const notice = catalog.status==='ready' ? summary : catalog.status==='partial'
+    ? summary + ' · Partial catalog' : 'Bedrock catalog unavailable';
+  return el('p', {class:'catalog-note'}, el('strong',{},notice),
+    'Browse by provider or enter a Bedrock model or profile ID. Account access and tool support vary by model.');
+}
+
+function modelDetails(model) {
+  return [model.provider, bedrockKinds[model.kind], model.name!==model.id && model.name].filter(Boolean).join(' · ');
+}
+
+// Only the open picker needs a list. Model IDs remain editable even when discovery fails.
+function catalogSearch(models, row) {
+  const search = el('input',{type:'search',placeholder:'Search by provider, name or ID',autocomplete:'off',
+    'aria-label':'Search Bedrock models',class:'search'});
+  const count = el('small',{class:'field-note',role:'status'});
+  const list = el('div',{class:'model-results'});
+  const items = models.map(model=>({entry:row(model),match:[model.id,modelDetails(model)].join(' ').toLowerCase()}));
+  list.append(...items.map(item=>item.entry));
+  function filter() {
+    const terms=search.value.toLowerCase().trim().split(/\s+/);
+    let matches=0;
+    for (const {entry,match} of items) {
+      entry.hidden = !terms.every(term=>match.includes(term));
+      if (!entry.hidden) matches++;
+    }
+    count.textContent=matches ? matches+' of '+items.length+' results' : 'No matches. Check the ID or try another search.';
+    list.scrollTop=0;
+  }
+  search.oninput=filter;
+  search.onkeydown=event=>{
+    if (event.key==='Enter'||event.key==='ArrowDown') {
+      event.preventDefault();
+      list.querySelector('button:not([hidden]):enabled, label:not([hidden]) input')?.focus();
+    }
+  };
+  filter();
+  return el('div',{class:'model-search'},search,count,list);
+}
+
+function modelPicker(title,key,value,placeholder,catalog,unpriced) {
+  const id = textControl(key,value,{required:false});
+  id.placeholder=placeholder;
+  id.autocomplete='off';
+  id.maxLength=128;
+  id.spellcheck=false;
+  const wrapper = field(title,id);
+  const name = id.getAttribute('aria-labelledby');
+  const note = el('small',{class:'field-note',id:name+'-note'});
+  id.setAttribute('aria-describedby',note.id);
+  const drawer = el('div',{id:name+'-picker',hidden:true});
+  function toggle(open) {
+    drawer.hidden=!open;
+    browse.setAttribute('aria-expanded',String(open));
+    browse.textContent=open ? 'Close' : 'Browse';
+    if (!open) {
+      drawer.replaceChildren();
+      id.focus();
+      return;
+    }
+    drawer.append(catalogSearch(catalog.models, model=>{
+      const choice = btn('',()=>{
+        id.value=model.id;
+        id.dispatchEvent(new Event('input',{bubbles:true}));
+        toggle(false);
+      },{class:'model-result',disabled:!model.selectable,'aria-pressed':String(model.id===id.value)});
+      choice.append(el('strong',{},modelDetails(model)),el('code',{},model.id));
+      if (!model.selectable) choice.append(el('small',{},model.reason || 'Unavailable for employee work.'));
+      return choice;
+    }));
+    drawer.scrollIntoView({block:'center'});
+    drawer.querySelector('input').focus({preventScroll:true});
+  }
+  drawer.onkeydown=event=>{
+    if (event.key==='Escape') {
+      event.preventDefault();
+      toggle(false);
+    }
+  };
+  const browse = btn('Browse',()=>toggle(drawer.hidden),{
+    'aria-label':'Browse '+title, 'aria-expanded':'false', 'aria-controls':drawer.id,
+  });
+  const result=el('div',{class:'model-picker'+(key==='modelId' ? ' config-wide' : '')},
+    el('div',{class:'model-line'},wrapper,browse),note,drawer);
+  function refresh() {
+    const current=id.value.trim();
+    const model=catalog.models.find(m=>m.id===current);
+    const error = !current ? '' : /^arn:|\s/i.test(current) ? 'Enter a Bedrock ID without spaces or an ARN.'
+      : model && !model.selectable ? model.reason || 'This model cannot run employee work.' : '';
+    id.setCustomValidity(error);
+    note.textContent=error || (model ? modelDetails(model) : current
+      ? 'Direct ID. Compatibility and access are unverified.' : '');
+    if (!error && current && unpriced?.includes(current)) note.textContent+=' · Cost estimate unavailable';
+    note.classList.toggle('model-warning',Boolean(error));
+  }
+  id.addEventListener('input',refresh);
+  refresh();
+  return result;
+}
+
+// Recompute effort options for the base model and each activity without
+// destroying an existing selection when a different provider is picked.
+function bindModelEfforts(config,sections) {
+  const controls = new Map(sections.flatMap(section=>Array.from(section.querySelectorAll('[name]'),node=>[node.name,node])));
+  const base=controls.get('modelId');
+  for (const [key,control] of controls) {
+    if (key!=='reasoningEffort' && !key.endsWith('ReasoningEffort')) continue;
+    const source=key==='reasoningEffort' ? base : controls.get(key.replace(/ReasoningEffort$/, 'ModelId'));
+    const fallback=control.options[0].textContent;
+    const note=el('small',{class:'field-note',id:control.getAttribute('aria-labelledby')+'-effort'});
+    control.setAttribute('aria-describedby',note.id);
+    control.closest('.field').append(note);
+    function refresh() {
+      const current = source.value.trim() || base.value.trim() || config.inheritedModelId;
+      const model = config.catalog.models.find(entry=>entry.id===current);
+      const efforts = model ? model.efforts : config.reasoningEfforts;
+      const selected=control.value;
+      const invalid = selected && selected!=='default' && !efforts.includes(selected);
+      const options=[['',efforts.length ? fallback : 'Inherit · provider default'],['default','Provider default'],
+        ...efforts.filter(value=>value!=='default').map(value=>[value,effortTitle(value)])];
+      if (invalid) options.push([selected,effortTitle(selected)+' (unsupported)']);
+      control.replaceChildren(...options.map(([value,text])=>el('option',{value},text)));
+      control.value=selected;
+      const error=invalid ? 'Choose a supported effort or the provider default.' : '';
+      control.setCustomValidity(error);
+      note.textContent=error || (!model ? 'Effort support is unverified. Choose provider default if the model rejects an effort.'
+        : !efforts.length ? 'This model uses the provider default.' : '');
+      note.classList.toggle('model-warning',Boolean(error));
+    }
+    source.addEventListener('input',refresh);
+    if (source!==base) base.addEventListener('input',refresh);
+    control.addEventListener('change',refresh);
+    refresh();
+  }
 }
 
 function settingValue(key, value) {
@@ -133,14 +278,19 @@ async function settingsPage(token) {
       a.desiredState !== 'fired' &&
       (scope === 'company' || (scope === 'role' ? a.role.trim().toLowerCase() === target.trim().toLowerCase() : a.id === target)),
   );
-  const groups = configurationGroups(scope, config.activities);
+  const groups = configurationGroups(scope, config);
+  if (config.catalog) body.append(catalogNote(config.catalog));
   const applied=el('div',{'aria-live':'polite'});
   const adoption=btn('Check rollout',()=>rolloutOverview(affected,applied,adoption));
   const scopeDetails = groups.map(([title, keys, help]) => {
     const values = keys.map(key => {
       const explicit = Object.hasOwn(config.settings, key);
       const value = explicit ? config.settings[key] : scope==='company' ? effective.settings[key] : undefined;
-      const display = !explicit && scope!=='company' ? 'Inherited' : settingValue(key, value);
+      if (key==='reasoningEffort' && scope==='company' && config.catalog && effective.inference)
+        return [settingTitle(key),effortTitle(effective.inference.reasoningEffort)];
+      const display = !explicit && scope!=='company'
+        ? (key==='modelId' && config.effectiveModelId ? 'Inherited · '+config.effectiveModelId : 'Inherited')
+        : settingValue(key, value);
       return [settingTitle(key), display];
     });
     return panel(title, el('div', {class:'resource-body config-values'}, help && sectionNote(help), facts(values)));
@@ -148,8 +298,8 @@ async function settingsPage(token) {
   body.append(
     panel(scope === 'company' ? 'Company defaults' : 'Scoped configuration',
       el('div', { class: 'resource-body' },
-        workforce ? sectionNote(label(workforce.runtime)+' runtime · '+config.modelIds.length+
-          (config.modelIds.length===1?' configured model. Additional profiles require deployment and price verification.':' configured models.')):null,
+        workforce ? sectionNote(label(workforce.runtime)+' runtime'+(config.catalog ? '' : ' · '+config.modelIds.length+
+          (config.modelIds.length===1?' configured model. Additional profiles require deployment and price verification.':' configured models.'))):null,
         sectionNote('Revision ' + config.version + ' · ' + affected.length + ' ' +
           (affected.length === 1 ? 'employee' : 'employees') + ' in this scope.'),
         el('div', { class: 'actions' },
@@ -178,8 +328,13 @@ function editScope(args, config, affected, groups) {
       list.classList.add('config-wide');
       return list;
     }
+    if (config.catalog && (key==='modelId' || key.endsWith('ModelId'))) {
+      const hint=key==='modelId' ? (args.scope==='company' ? 'Default' : 'Inherit')+' · '+config.inheritedModelId
+        : inherited+' · enter a model ID';
+      return modelPicker(title,key,value,hint,config.catalog,config.unpriced);
+    }
     if (configDocuments.includes(key))
-      control = textControl(key, v, { multiline:true, required:false, max:4000 });
+      control = textControl(key, v, { multiline:true, required:false, max:config.textLimit ?? 4000 });
     else if (Object.hasOwn(config.ranges,key)) {
       const [min,max] = config.ranges[key];
       control = textControl(key, v, { type:'number', min, step:'1', required:false });
@@ -187,7 +342,9 @@ function editScope(args, config, affected, groups) {
       control.placeholder = args.scope==='company' ? 'Default · ' + config.defaults[key] : inherited;
       const wrapper = field(title, control);
       const helpId = control.getAttribute('aria-labelledby') + '-range';
-      wrapper.append(el('small', {id:helpId, class:'field-note'}, min + ' – ' + max));
+      const help=key==='converseMaxTokens'
+        ? ' · Provider limits apply. Unused for native OpenAI Responses and Nova 2 Lite at high effort.' : '';
+      wrapper.append(el('small', {id:helpId, class:'field-note'}, min + ' – ' + max + help));
       control.setAttribute('aria-describedby',helpId);
       return wrapper;
     } else {
@@ -201,9 +358,15 @@ function editScope(args, config, affected, groups) {
     }
     return field(title, control);
   }
-  const sections = groups.map(([title,keys,help]) =>
-    el('section', {class:'config-group'}, el('h3',{},title), help && sectionNote(help),
-      el('div',{class:title==='Guidance' ? 'config-documents' : 'config-controls'}, keys.map(editor))));
+  const sections = groups.map(([title,keys,help]) => {
+    const fold = config.catalog && (title.startsWith('Model by') || title.startsWith('Legacy '));
+    const active=keys.filter(key=>Object.hasOwn(values,key)).length;
+    return el(fold ? 'details' : 'section', {class:'config-group',open:fold && active>0},
+      fold ? el('summary',{},title,active>0 ? ' · '+active+' set' : '') : el('h3',{},title),
+      help && sectionNote(help),
+      el('div',{class:title==='Guidance' ? 'config-documents' : 'config-controls'}, keys.map(editor)));
+  });
+  if (config.catalog) bindModelEfforts(config,sections);
   const preview=el('div',{class:'preview-impact','aria-live':'polite'});
   function changes(data) {
     const settings = {};
@@ -215,7 +378,8 @@ function editScope(args, config, affected, groups) {
             settings[key] = selected;
           continue;
         }
-        const value = data.get(key);
+        const raw = data.get(key);
+        const value = key==='modelId' || key.endsWith('ModelId') ? raw.trim() : raw;
         const parsed = value==='' ? null : configSwitches.includes(key) ? value==='true'
           : Object.hasOwn(config.ranges,key) ? Number(value) : value;
         if (parsed!==(values[key] ?? null)) settings[key] = parsed;
@@ -248,7 +412,10 @@ function editScope(args, config, affected, groups) {
     } finally { impact.disabled=false; }
   });
   form('Publish agent configuration', [
-    config.unpriced?.length?el('p',{class:'health-warning'},'Unpriced profiles · '+config.unpriced.join(', ')+'. Using these profiles makes cost estimates incomplete.'):null,
+    config.catalog ? catalogNote(config.catalog) : null,
+    config.unpriced?.length?el('p',{class:'health-warning'},
+      config.catalog ? 'Unpriced model IDs · '+config.unpriced.length : 'Unpriced profiles · '+config.unpriced.join(', '),
+      '. Using these models makes cost estimates incomplete.'):null,
     sectionNote('Clear a field to restore inheritance. Employees adopt changes at the next configuration check.'),
     sectionNote(affected.length>6 ? 'Applies to '+affected.length+' employees, including any paused employees.' :
       affected.length ? 'Applies to ' + affected.map(a=>a.name).join(', ') + '.' : 'No employees in this scope.'),
@@ -308,7 +475,15 @@ function preferenceList(values, fallback) {
 function editPreferenceLimits(config) {
   const limits = config.settings.preferenceLimits || {};
   const groups = [['modelId',config.modelIds],['reasoningEffort',config.reasoningEfforts]].map(([key,choices])=>{
-    const group = checks('Allowed ' + configFields[key].toLowerCase(),key,choices.map(choice=>[choice,choice]));
+    if (key==='modelId' && config.catalog) {
+      const models = new Map(config.catalog.models.filter(model=>model.selectable).map(model=>[model.id,model]));
+      for (const id of [...choices,...(limits[key] || [])]) if (!models.has(id)) models.set(id,{id,name:id,kind:'configured'});
+      return el('fieldset',{class:'checks'},el('legend',{},'Allowed Bedrock models'),
+        catalogSearch([...models.values()],model=>el('label',{},
+          el('input',{type:'checkbox',name:key,value:model.id,checked:limits[key]?.includes(model.id)}),
+          el('div',{},modelDetails(model),el('code',{},model.id)))));
+    }
+    const group = checks('Allowed ' + settingTitle(key).toLowerCase(),key,choices.map(choice=>[choice,choice]));
     for (const box of group.querySelectorAll('input')) box.checked = limits[key]?.includes(box.value) || false;
     return group;
   });
@@ -318,7 +493,7 @@ function editPreferenceLimits(config) {
       control.max=max;
       return field(bound==='min' ? 'Minimum' : 'Maximum',control);
     });
-    groups.push(el('fieldset',{class:'preference-range'},el('legend',{},configFields[key]),...controls));
+    groups.push(el('fieldset',{class:'preference-range'},el('legend',{},settingTitle(key)),...controls));
   }
   form('Employee preference limits',[
     sectionNote('Choose the values employees can set for themselves. Leave a setting empty to keep it owner-managed.'),...groups,
@@ -331,7 +506,7 @@ function editPreferenceLimits(config) {
     for (const key of Object.keys(config.ranges)) {
       const min=data.get(key+'-min'), max=data.get(key+'-max');
       if (min==='' && max==='') continue;
-      if (min==='' || max==='' || Number(min)>Number(max)) throw Error('Enter an ordered minimum and maximum for '+configFields[key]+'.');
+      if (min==='' || max==='' || Number(min)>Number(max)) throw Error('Enter an ordered minimum and maximum for '+settingTitle(key)+'.');
       result[key]={min:Number(min),max:Number(max)};
     }
     await change('settings.update',{scope:'company',expectedVersion:config.version,settings:{preferenceLimits:result}});
@@ -354,8 +529,9 @@ async function effectiveSettingsDialog(employeeId) {
   const [result,own,config]=await Promise.all([
     api('settings.effective',{employeeId}),api('settings.preferences',{employeeId}),api('settings.get',{scope:'company'})]);
   showDialog('Effective settings',sectionNote(nameOf(employeeId)),appliedSettings(result),
-    sectionNote(routingHelp + ' ' + profileHelp),
-    ...configurationGroups('company',config.activities).map(([title, keys])=>el('section',{class:'config-group config-values'},
+    sectionNote(config.catalog ? routingHelp : routingHelp + ' ' + profileHelp),
+    result.inference ? facts([['Base model',result.inference.modelId],['Resolved base effort',effortTitle(result.inference.reasoningEffort)]]) : null,
+    ...configurationGroups('company',config).map(([title, keys])=>el('section',{class:'config-group config-values'},
       el('h3',{},title),facts(keys.filter(key=>key!=='instructions').map(key=>{
       const [scope,target]=(result.origins[key] || 'default').split('#');
       const source = scope==='employee' ? nameOf(target) : scope==='preferences' ? 'Employee preference' : [scope,target].filter(Boolean).join(' · ');

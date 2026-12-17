@@ -34,7 +34,10 @@ export function projectEcsBrokerStatements(options) {
     // These metadata calls lack resource-level authorization. The broker
     // checks the exact requested IDs and returns no task or network details.
     { Effect: 'Allow', Action: ['ecs:DescribeTaskDefinition', 'ec2:DescribeVpcs', 'ec2:DescribeSubnets',
-      'ec2:DescribeSecurityGroups', 'elasticloadbalancing:DescribeTargetGroups', 'elasticloadbalancing:DescribeTags'],
+      'ec2:DescribeSecurityGroups', 'elasticloadbalancing:DescribeTargetGroups', 'elasticloadbalancing:DescribeTags',
+      // The owner configuration API shares this role. Keep the two catalog
+      // reads in the existing regional statement to fit the inline IAM limit.
+      ...(options.bedrockCatalog ? ['bedrock:ListFoundationModels', 'bedrock:ListInferenceProfiles'] : [])],
       Resource: '*', Condition: { StringEquals: { 'aws:RequestedRegion': options.region } } },
   ];
 }

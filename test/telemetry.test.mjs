@@ -10,6 +10,19 @@ const scope = '11111111-1111-4111-8111-111111111111-example';
 const opaque = 'a'.repeat(64);
 const secret = 'private email, receipt capability, full model output';
 
+test('Bedrock profile and foundation model IDs survive log and trace filtering without allowing raw input',async()=>{
+  const logs=[],exporter=new InMemorySpanExporter();
+  const t=createTelemetry({mode:'test',exporter,write:line=>logs.push(JSON.parse(line))});
+  const models=['global.anthropic.claude-sonnet-4-5-20250929-v1:0','amazon.nova-lite-v1:0','us.meta.llama3-2-3b-instruct-v1:0'];
+  for (const model of [...models,secret,'arn:aws:bedrock:us-east-1:123456789012:inference-profile/private','https://example.org'])
+    await t.withSpan('model.decision',{model},async()=>{});
+  await t.flushTelemetry();
+  const expected=[...models,undefined,undefined,undefined];
+  assert.deepEqual(logs.map(row=>row.model),expected);
+  assert.deepEqual(exporter.getFinishedSpans().map(row=>row.attributes.model),expected);
+  await t.shutdown();
+});
+
 test('AWS denial telemetry exports only known actions, opaque targets and safe reason codes', async () => {
   const logs=[];
   const t=createTelemetry({ mode:'aws', service:'resident', scope, exporter:new InMemorySpanExporter(),

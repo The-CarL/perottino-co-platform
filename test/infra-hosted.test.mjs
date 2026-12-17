@@ -421,3 +421,55 @@ test('only the company broker can prepare scoped payment slots, with no credenti
     assert.ok(!grants(resources,key).some(s=>JSON.stringify(s.Resource).includes('/payment-methods/')));
   }
 });
+
+test('dynamic Bedrock discovery reaches the owner API while only employees can invoke models', t => {
+  const config = { ...sample(), employeeRuntime:'codex', bedrockCatalog:true, bedrockModel:'us.anthropic.claude-sonnet-4-5-20250929-v1:0' };
+  delete config.bedrockResourceArns;
+  const r = render(t, config).template.Resources;
+  const env = fn => props(r, fn).Environment.Variables;
+  const worker = Object.fromEntries(props(r, 'WorkerTask').ContainerDefinitions[0].Environment.map(({Name,Value})=>[Name,Value]));
+  for (const vars of [worker, env('OwnerFn'), env('ManagerFn'), env('FactoryFn')]) {
+    assert.equal(vars.PEROTTINO_BEDROCK_CATALOG, '1');
+    assert.equal(vars.PEROTTINO_BEDROCK_MODEL, config.bedrockModel);
+    assert.equal(vars.PEROTTINO_BEDROCK_MODELS, config.bedrockModel);
+  }
+  assert.equal(env('WebFn').PEROTTINO_BEDROCK_CATALOG, undefined);
+  assert.equal(env('GitFn').PEROTTINO_BEDROCK_CATALOG, undefined);
+  const local = 'arn:aws:bedrock:us-east-1:111111111111:';
+  const profiles = [local+'inference-profile/*', local+'application-inference-profile/*'];
+  const sources = ['arn:aws:bedrock:us-east-1::foundation-model/*', ...profiles];
+  const inference = ['bedrock:InvokeModel','bedrock:InvokeModelWithResponseStream'];
+  const bedrock = role => grants(r, role).filter(s=>[s.Action].flat().some(action=>action.startsWith('bedrock:')));
+  assert.deepEqual(bedrock('WorkerRole'), [
+    {Effect:'Allow', Action:inference, Resource:sources},
+    {Effect:'Allow', Action:inference, Resource:'arn:aws:bedrock:*::foundation-model/*',
+      Condition:{ArnLike:{'bedrock:InferenceProfileArn':profiles}}},
+    {Effect:'Allow', Action:'bedrock:InvokeModel', Resource:local+'project/default',
+      Condition:{ArnLike:{'bedrock:ModelArn':sources}}},
+  ]);
+  assert.equal(env('WebFn').PEROTTINO_FACTORY_OWNER_ARN,
+    'arn:aws:lambda:us-east-1:111111111111:function:'+props(r,'OwnerFn').FunctionName);
+  assert.deepEqual(props(r, 'OwnerFn').Role,att('FactoryRole','Arn'));
+  const [discovery] = bedrock('FactoryRole');
+  assert.equal(discovery.Resource, '*');
+  assert.deepEqual(discovery.Condition.StringEquals, {'aws:RequestedRegion':config.region});
+  assert.deepEqual(actions(r, 'FactoryRole').filter(a=>a.startsWith('bedrock:')),
+    ['bedrock:ListFoundationModels','bedrock:ListInferenceProfiles']);
+  for (const [id, resource] of Object.entries(r).filter(([,v])=>v.Type==='AWS::IAM::Role')) {
+    if (!['WorkerRole','FactoryRole'].includes(id)) assert.deepEqual(bedrock(id), []);
+    assert.deepEqual(actions(r,id).filter(a=>a.startsWith('aws-marketplace:')), []);
+    assert.equal(resource.Properties.PermissionsBoundary,config.permissionsBoundaryArn);
+  }
+});
+
+test('Bedrock catalog size never scales the template, static deployments keep explicit model grants', t => {
+  const dynamic = { ...sample(), bedrockCatalog:true, bedrockModel:'amazon.nova-lite-v1:0' };
+  const expected = render(t,dynamic).template;
+  const extra = Array.from({length:50},(_,i)=>({id:'us.openai.example-'+i,resourceArns:[]}));
+  assert.deepEqual(render(t,{...dynamic,additionalBedrockModels:extra}).template,expected);
+  assert.deepEqual(render(t,{...sample(),bedrockCatalog:false}).template,render(t).template);
+  for (const config of [{...dynamic,bedrockCatalog:'true'}, {...dynamic,bedrockModel:'*'},
+    {...dynamic,bedrockModel:'https://example.com'}, {...dynamic,bedrockModel:'broken,ids'}]) {
+    assert.throws(()=>render(t,config),/Invalid hosted configuration/);
+  }
+});

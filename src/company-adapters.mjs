@@ -10,7 +10,15 @@ import { rateCardFor } from './model-rates.mjs';
 function configuration(env) {
   const modelIds=(env.PEROTTINO_BEDROCK_MODELS ?? env.PEROTTINO_BEDROCK_MODEL ?? 'us.openai.gpt-6-sol').split(',');
   const profiles=JSON.parse(env.PEROTTINO_BROWSER_PROFILES ?? '[]');
-  return {modelIds,profiles,rateCard:rateCardFor(modelIds,env.PEROTTINO_MODEL_RATES && JSON.parse(env.PEROTTINO_MODEL_RATES))};
+  const dynamic=env.PEROTTINO_BEDROCK_CATALOG==='1';
+  const base={modelIds,profiles,rateCard:rateCardFor(modelIds,env.PEROTTINO_MODEL_RATES && JSON.parse(env.PEROTTINO_MODEL_RATES),dynamic)};
+  if(!dynamic) return base;
+  let catalog;
+  return {...base,modelCatalog:async()=>{
+    const {createBedrockCatalog}=await import('./bedrock-catalog.mjs');
+    catalog ??= createBedrockCatalog({region:env.AWS_REGION||'us-east-1',defaultId:modelIds[0],configured:modelIds});
+    return catalog();
+  }};
 }
 function browserAdapter(config,makeProvider,readDocument) {
   let provider;

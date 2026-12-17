@@ -1,7 +1,8 @@
+import { supportedEfforts, nativeCodexModel } from './bedrock-models.mjs';
 // Shared by the settings API, resident SDK and telemetry. A label describes
 // the kind of decision requested, independently of the employee's job title.
 export const inferenceActivities=Object.freeze(['strategy','engineering','review','communication','classification']);
-export const reasoningEfforts=Object.freeze(['low','medium','high','xhigh']);
+export const reasoningEfforts=Object.freeze(['low','medium','high','xhigh','max']);
 
 export function inferenceActivity(context) {
   const {kind,agenda,steps}=context;
@@ -35,6 +36,14 @@ export function inferenceSettings(runtime,kind,activity,explain=false) {
   }
   const modelId=choose('modelId',sourceKeys[kind],route && route+'ModelId');
   const effort=choose('reasoningEffort',route && route+'ReasoningEffort');
+  if (settings.bedrockCatalog) {
+    // Recheck the resolved combination, including narrower overrides. Do not
+    // send a company-wide effort to a provider that cannot interpret it.
+    const reasoningEffort=supportedEfforts(modelId).includes(effort) ? effort : undefined;
+    if(explain)return {modelId,reasoningEffort:reasoningEffort ?? 'default',fallback:effort!=='default' && effort!==reasoningEffort};
+    return {modelId,reasoningEffort,...(route && {inferenceActivity:route}),
+      ...(!nativeCodexModel(modelId) && {converseMaxTokens:settings.converseMaxTokens})};
+  }
   // An owner can narrow this list while older role settings or preferences
   // still request xhigh. A switch of profile must also recheck the opt-in.
   const reasoningEffort=effort==='xhigh' && !settings.xhighModelIds?.includes(modelId) ? 'high' : effort;

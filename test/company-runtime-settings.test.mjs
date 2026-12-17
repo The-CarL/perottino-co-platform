@@ -28,7 +28,7 @@ test('owner instruction layers restore independently and self preferences stay w
   await publish('company',{instructions:'Company handbook',mandate:'Private mandate',preferenceLimits:limits});
   await publish('role',{instructions:'Role handbook'},'role','ENGINEER');
   await publish('employee',{instructions:'Employee handbook'},'employee','engineer');
-  await assert.rejects(publish('bad-limits',{preferenceLimits:{pulseSeconds:{min:3,max:25}}}),{status:400});
+  await assert.rejects(publish('bad-limits',{preferenceLimits:{pulseSeconds:{min:0,max:25}}}),{status:400});
   await assert.rejects(publish('role-limits',{preferenceLimits:limits},'role','engineer'),{status:400});
   for (const patch of [{networkAccess:true},{instructions:'unauthorized'},{mandate:'new mandate'},{maxSteps:3},{pulseSeconds:5},{modelId:'other'}])
     await assert.rejects(preference('outside-bounds',0,patch),denied);

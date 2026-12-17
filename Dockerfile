@@ -39,6 +39,7 @@ COPY scripts/workspace.mjs scripts/publish-site.mjs ./scripts/
 COPY --chmod=0755 scripts/employee-inbox.mjs scripts/employee.mjs ./scripts/
 RUN ln -s /app/scripts/employee-inbox.mjs /usr/local/bin/employee-inbox \
     && ln -s /app/scripts/employee.mjs /usr/local/bin/employee
+COPY src/bedrock-models.mjs src/bedrock-converse.mjs ./src/
 COPY src/company-settings.mjs src/inference-settings.mjs src/resident-cadence.mjs src/workspace-checkpoint.mjs ./src/
 COPY src/workspace-runtime.mjs src/workspace-browser.mjs src/company-principles.mjs src/role-diagnostics.mjs src/ecs-diagnostics.mjs src/project-git-review.mjs ./src/
 COPY src/employee-turn.mjs src/employee-reply.mjs src/conversations.mjs src/reorg-direction.mjs src/inbox-health.mjs ./src/

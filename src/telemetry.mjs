@@ -8,6 +8,7 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { PutTraceSegmentsCommand, XRayClient } from '@aws-sdk/client-xray';
 import { isAwsAction, isAwsReason, isResourceRef } from './aws-denials.mjs';
 import { inferenceActivities, reasoningEfforts } from './inference-settings.mjs';
+import { validBedrockId } from './bedrock-models.mjs';
 
 const operations = new Set([
   'git.head','git.handoff','git.inspect','git.snapshot','git.review','git.merge','git.confirm_merge','git.reject','mail.ingress','mail.dispatch','mail.receipt',
@@ -76,8 +77,8 @@ const propagator = new W3CTraceContextPropagator();
 
 const modelActivities = new Set(['workspace','review','project','browser','mail','chat','staffing','files','planning','standby','other']);
 export const knownModelActivity = value => modelActivities.has(value);
-export const knownModel = value => typeof value === 'string' && value.length <= 96 &&
-  /^(?:us|global)\.openai\.gpt-[0-9]+(?:\.[0-9]+)?-(?:sol|astra|luna|terra)$/.test(value);
+// Use the worker's ID grammar even for historical models no longer in the catalog.
+export const knownModel = validBedrockId;
 
 function safeAttributes(attributes) {
   const safe = {};

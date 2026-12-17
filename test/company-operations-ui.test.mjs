@@ -386,3 +386,81 @@ test('owner sees suspension, checks, decisions, effective configuration and part
   await fits();
   assert.deepEqual(errors,[]);
 });
+
+test('owner can search the regional catalog, choose supported reasoning and publish IDs at every scope',async t=>{
+  const records = makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const person={id:'dev',handle:'cam',name:'Cam Voss',role:'Product engineer',desiredState:'active'};
+  const models=[
+    {id:'us.openai.gpt-6.2-sol',provider:'OpenAI',name:'GPT-6.2 Sol',kind:'profile',selectable:true,efforts:['low','medium','high','xhigh']},
+    {id:'global.anthropic.claude-sonnet-4-6',provider:'Anthropic',name:'Claude Sonnet 4.6',kind:'profile',selectable:true,efforts:['low','medium','high']},
+    {id:'meta.llama3-70b-instruct-v1:0',provider:'Meta',name:'Llama',kind:'foundation',selectable:true,efforts:[]},
+    {id:'amazon.titan-embed-text-v2:0',provider:'Amazon',name:'Titan',kind:'foundation',selectable:false,reason:'Text embeddings only.',efforts:[]},
+  ];
+  const modelCatalog=async()=>({models,defaultId:models[0].id,status:'ready',region:'us-east-1'});
+  const company=createCompanyService({records,adapters:{modelIds:[models[0].id],modelCatalog},
+    store:{listEmployees:()=>[person],employee:id=>id===person.id && person}});
+  const read=async(scope,target)=>(await company.execute('owner','settings.get',{scope,target})).settings;
+  const {origin,page,errors,button,fits}=await ownerPortal(t,company);
+  const modal=page.locator('#dialog');
+  const field=name=>modal.getByLabel(name,{exact:true});
+  async function publish(){
+    await button('Publish configuration').click();
+    await modal.waitFor({state:'hidden'});
+  }
+  await page.goto(origin+'/chat#settings');
+  await button('Edit configuration').click();
+  assert.equal(await field('Operating instructions').getAttribute('maxlength'),'16000');
+  await field('Converse output tokens').fill('7181');
+  await field('Reasoning effort').selectOption('xhigh');
+  await button('Browse Bedrock model').click();
+  assert.ok(await button(/Titan/).isDisabled());
+  await field('Search Bedrock models').fill('anthropic sonnet');
+  assert.equal(await modal.locator('.model-result:visible').count(),1);
+  await field('Search Bedrock models').press('ArrowDown');
+  await page.keyboard.press('Enter');
+  assert.equal(await field('Bedrock model').inputValue(),models[1].id);
+  assert.equal(await field('Reasoning effort').evaluate(control=>control.checkValidity()),false);
+  await field('Reasoning effort').selectOption('high');
+  await page.setViewportSize({width:360,height:740});
+  await modal.getByText('Model by activity',{exact:true}).click();
+  await button('Browse Engineering model').click();
+  await fits();
+  await button(/Meta.*Llama/).click();
+  assert.deepEqual(await field('Engineering effort').locator('option').evaluateAll(options=>options.map(o=>o.value)),['','default']);
+  await field('Engineering effort').selectOption('default');
+  await modal.getByText('Model by source',{exact:true}).click();
+  await field('Email model override').fill('arn:aws:bedrock:us-east-1:123:profile/example');
+  assert.equal(await field('Email model override').evaluate(control=>control.checkValidity()),false);
+  const direct='amazon.nova-2-lite-v1:0';
+  await field('Email model override').fill(direct);
+  await publish();
+  assert.deepEqual(await read('company'),{modelId:models[1].id,reasoningEffort:'high',
+    engineeringModelId:models[2].id,engineeringReasoningEffort:'default',mailModelId:direct,converseMaxTokens:7181});
+  await button('Edit employee preference limits').click();
+  await field('Search Bedrock models').fill('meta');
+  await modal.getByRole('checkbox',{name:/Llama/}).check();
+  await fits();
+  await button('Publish limits').click();
+  await modal.waitFor({state:'hidden'});
+  assert.deepEqual((await read('company')).preferenceLimits,{modelId:[models[2].id]});
+  for (const [scope,target] of [['role',person.role],['employee',person.id]]) {
+    await page.getByLabel('Configuration scope').selectOption(scope);
+    await page.getByRole('heading',{name:'Scoped configuration'}).waitFor();
+    await button('Edit configuration').click();
+    const modelId=scope==='role' ? 'vendor.future-model-v1:0' : models[2].id;
+    await field('Bedrock model').fill(modelId);
+    if (scope==='role') {
+      await field('Reasoning effort').selectOption('high');
+      await button('Publish configuration').click();
+      await modal.getByText('Choose an effort supported by this model or use provider default.').waitFor();
+    }
+    await field('Reasoning effort').selectOption('default');
+    await publish();
+    assert.deepEqual(await read(scope,target),{modelId,reasoningEffort:'default'});
+  }
+  await button('Effective settings').click();
+  await modal.getByText('Resolved base effort',{exact:true}).waitFor();
+  await fits();
+  assert.deepEqual(errors,[]);
+});

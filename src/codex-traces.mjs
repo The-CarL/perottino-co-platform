@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { reasoningEfforts } from './inference-settings.mjs';
 import { knownModel } from './telemetry.mjs';
+import { supportedEfforts } from './bedrock-models.mjs';
 
 // The pinned CLI emits batches of ~1.2 MiB even for short sessions. Never
 // forward or store these envelopes. Extract only per-turn token accounting.
@@ -25,12 +26,16 @@ function readTurn(attributes) {
   }
   const word=key=>values.get(key)?.stringValue;
   const threadId=word('thread.id'), turnId=word('turn.id'), model=word('model');
-  const reasoningEffort=word('codex.turn.reasoning_effort');
+  // The pinned CLI reports "default" for a request without an effort.
+  const effortKey='codex.turn.reasoning_effort', reasoningEffort=word(effortKey);
   if (typeof threadId!=='string' || !uuid.test(threadId) || typeof turnId!=='string' || !uuid.test(turnId) ||
-      !knownModel(model) || !reasoningEfforts.includes(reasoningEffort)) return;
+      !knownModel(model) || (values.has(effortKey) && reasoningEffort!=='default' && !reasoningEfforts.includes(reasoningEffort))) return;
   const usage={};
   for (const field of counts) {
-    const raw=values.get('codex.turn.token_usage.'+field)?.intValue;
+    const key='codex.turn.token_usage.'+field;
+    // Omitted provider-specific counters are unknown. Keep observed zeros distinct.
+    if (field!=='input_tokens' && field!=='output_tokens' && !values.has(key)) continue;
+    const raw=values.get(key)?.intValue;
     // OTLP JSON normally encodes 64-bit counters as decimal strings.
     const n=typeof raw==='string' && /^\d{1,10}$/.test(raw) ? Number(raw) : raw;
     if (!Number.isSafeInteger(n) || n<0 || n>1_000_000_000) return;
@@ -38,7 +43,8 @@ function readTurn(attributes) {
   }
   if (usage.cached_input_tokens>usage.input_tokens || usage.cache_write_input_tokens>usage.input_tokens ||
       usage.reasoning_output_tokens>usage.output_tokens) return;
-  return {threadId,turnId,model,reasoningEffort,usage};
+  const selected=reasoningEffort!=='default' && supportedEfforts(model).includes(reasoningEffort);
+  return {threadId,turnId,model,...(selected && {reasoningEffort}),usage};
 }
 
 function collect(batch,state) {

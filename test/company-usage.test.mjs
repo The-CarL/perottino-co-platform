@@ -149,6 +149,47 @@ test('usage reports partition by CEO, page by group and honor the exclusive UTC 
   assert.equal((await read()).totals.calls,0);
 });
 
+test('non-OpenAI receipts retain separate direct and helper usage without applying an unrelated rate',async t=>{
+  const {run}=fixture(t);
+  const record=row=>run('dev','cost.record',row);
+  const direct='amazon.nova-lite-v1:0',helper='global.anthropic.claude-sonnet-4-6';
+  const parent={model:direct,callId:randomUUID(),usage:{input_tokens:12,output_tokens:6,reasoning_output_tokens:0}};
+  const child={model:helper,callId:randomUUID(),reasoningEffort:'high',usage:{input_tokens:50,output_tokens:10,reasoning_output_tokens:0}};
+  await publishModelUsage(record,{model:direct,context:{kind:'message'},succeeded:true,measured:{parent,children:[child]}});
+  const read=async groupBy=>(await run('owner','cost.usage',{groupBy})).report;
+  const {rows,totals}=await read('model');
+  assert.deepEqual(rows.map(row=>row.key),[direct,helper]);
+  assert.equal(totals.unpricedCalls,1);
+  assert.equal(totals.unpricedSubagentTurns,1);
+  assert.equal(totals.missingUsageCalls,0);
+  assert.equal(totals.missingSubagentTurns,0);
+  assert.equal(totals.totalTokens,78);
+  assert.equal(totals.estimatedUsd,null);
+  assert.equal(rows[0].directEstimatedUsd,null);
+  assert.equal(rows[1].subagentEstimatedUsd,null);
+  assert.equal(totals.reasoningOutputTokens,null);
+  const effort=await read('reasoningEffort');
+  assert.deepEqual(effort.rows.map(r=>[r.key,r.totalTokens]),[['high',60],['unknown',18]]);
+  await record(call({usageKind:'direct'}));
+  const mixed=(await read('model')).totals;
+  assert.equal(mixed.estimatedUsd,2.255);
+  assert.equal(mixed.pricedCalls,1);
+  assert.equal(mixed.unpricedCalls,1);
+  assert.equal(mixed.unpricedSubagentTurns,1);
+});
+
+test('model pagination accepts a versioned Bedrock ID cursor and rejects malformed model labels',async t=>{
+  const {run}=fixture(t);
+  for(let i=0;i<14;i++) await run('dev','cost.record',call({model:'amazon.nova-lite-v1:'+i}));
+  const read=async after=>(await run('owner','cost.usage',{groupBy:'model',after})).report;
+  const first=await read(),last=await read(first.nextAfter);
+  assert.equal(first.rows.length,12);
+  assert.equal(last.rows.length,2);
+  assert.equal(last.totals.unpricedCalls,14);
+  assert.equal(last.totals.estimatedUsd,null);
+  await assert.rejects(read(first.nextAfter.slice(0,65)+'private'),{status:400});
+});
+
 test('two employee decisions and two parallel helper turns record 440 tokens once under the employee',async t=>{
   const {run,records}=fixture(t);
   const record=input=>run('dev','cost.record',input);

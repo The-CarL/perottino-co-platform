@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { validModelUsage } from './model-usage.mjs';
 import { inCompanyRun } from './company-run.mjs';
 import { eventRows } from './company-events.mjs';
+import { validBedrockId } from './bedrock-models.mjs';
 
 import {modelRateCard} from './model-rates.mjs';
 export {modelRateCard};
@@ -94,6 +95,8 @@ function summary({direct,subagent,partialCalls,legacyCalls}) {
   return {...counts,calls,failedCalls,missingUsageCalls,unallocatedCalls,partialCalls,legacyCalls,
     subagentTurns:subagent.counts.calls,missingSubagentTurns:subagent.counts.missingUsageCalls,
     pricedCalls:direct.priced,pricedSubagentTurns:subagent.priced,
+    unpricedCalls:calls-missingUsageCalls-direct.priced,
+    unpricedSubagentTurns:subagent.counts.calls-subagent.counts.missingUsageCalls-subagent.priced,
     directTokens:tokens(direct.counts),subagentTokens:tokens(subagent.counts),totalTokens:tokens(counts),
     directEstimatedUsd:dollars(direct),subagentEstimatedUsd:dollars(subagent),
     estimatedUsd:dollars({priced:direct.priced+subagent.priced,
@@ -109,8 +112,9 @@ export async function modelUsageReport({records,run,input,period,rateCard=modelR
   const groupBy = input.groupBy ?? 'employee';
   if (!reportDimensions.includes(groupBy)) fail(400,'Choose an employee, model, reasoning effort, inference activity, activity, trigger or project breakdown.');
   const prefix = digest([run?.id,start,end,groupBy])+':';
+  const validKey=key=>groupBy==='model' ? key==='unknown' || validBedrockId(key) : /^[\w.:-]{1,160}$/.test(key);
   if (input.after !== undefined && (typeof input.after !== 'string' || !input.after.startsWith(prefix) ||
-      !/^[\w.:-]{1,160}$/.test(input.after.slice(prefix.length)))) fail(400,'Invalid model report cursor.');
+      !validKey(input.after.slice(prefix.length)))) fail(400,'Invalid model report cursor.');
   const all = accumulator(), groups = new Map();
   let after = start;
   if (run) {
@@ -119,7 +123,8 @@ export async function modelUsageReport({records,run,input,period,rateCard=modelR
       const result = await records.list(partition(run),{after,limit:1000});
       for (const row of result.items) {
         if (row.sk >= end) break;
-        const key = row[groupBy] ?? 'unknown', price = rateCard.profiles[row.model];
+        const key = row[groupBy] ?? 'unknown';
+        const price = Object.hasOwn(rateCard.profiles,row.model) ? rateCard.profiles[row.model] : undefined;
         if (!groups.has(key)) groups.set(key,accumulator());
         include(groups.get(key),row,price);
         include(all,row,price);

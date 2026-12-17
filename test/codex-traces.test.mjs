@@ -71,6 +71,25 @@ test('rejects malformed, ambiguous and conflicting accounting while retaining ot
   assert.deepEqual(await traces.finish(),{turns:[],partial:true});
 });
 
+test('a provider without adjustable reasoning retains usage and omits synthetic effort and missing counters',async t=>{
+  const {traces,endpoint}=await fixture(t);
+  const minimal={threadId:randomUUID(),turnId:randomUUID(),model:'amazon.nova-lite-v1:0',
+    usage:{input_tokens:100,output_tokens:10}};
+  const missing=span(minimal);
+  missing.attributes=missing.attributes.filter(row=>row.key!=='codex.turn.reasoning_effort');
+  const helper={...minimal,threadId:randomUUID(),usage:{...minimal.usage,cached_input_tokens:0}};
+  const adaptive={...turn(),model:'global.anthropic.claude-sonnet-4-6'};
+  assert.equal(await post(endpoint,batch(missing,span({...helper,reasoningEffort:'default'}),
+    span({...helper,reasoningEffort:'medium'}),span(adaptive))),200);
+  assert.deepEqual(await traces.finish(),{turns:[minimal,helper,adaptive],partial:false});
+
+  traces.begin();
+  const invalid=span({...turn(),usage:{output_tokens:2}});
+  const invalidCache=span({...turn(),usage:{...usage,cached_input_tokens:'not a count'}});
+  assert.equal(await post(endpoint,batch(invalid,invalidCache)),200);
+  assert.deepEqual(await traces.finish(),{turns:[],partial:true});
+});
+
 test('bounds per-request bytes and per-invocation turn count, then recovers on the next invocation',async t=>{
   const {traces,endpoint}=await fixture(t);
   const status=await new Promise((resolve,reject)=>{

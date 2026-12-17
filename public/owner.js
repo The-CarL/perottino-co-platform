@@ -223,7 +223,7 @@ async function rolloutOverview(employees,output,button) {
 
 function previewChanges(rows,settings) {
   const routeName={mail:'Email',message:'Chat',pulse:'Scheduled'};
-  const description=r=>r.modelId+' · '+r.reasoningEffort+(r.fallback?' (extra high falls back to high)':'');
+  const description=r=>r.modelId+' · '+r.reasoningEffort+(r.fallback ? r.reasoningEffort==='default' ? ' (unsupported effort, using provider default)' : ' (extra high falls back to high)' : '');
   const changed=rows.filter(r=>r.changed.length);
   return [el('strong',{},changed.length+' of '+rows.length+' employees with changed settings'),
     sectionNote('Resolved routes for each activity and source. An employee override can mask a change.'),

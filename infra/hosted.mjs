@@ -1,3 +1,4 @@
+import { bedrockAccess } from './bedrock.mjs';
 import { projectEcsBrokerStatements } from './project-compute.mjs';
 import { projectBalancerPrefix } from '../src/project-balancer-prefix.mjs';
 import { App, CfnOutput, CfnResource, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
@@ -38,7 +39,7 @@ function requireField(condition, key) {
 }
 
 function validate(c) {
-  const { account, region, ownerSecretArn, bedrockModel } = c;
+  const { account, region, ownerSecretArn } = c;
   requireField(c.bootstrapCeo===undefined || typeof c.bootstrapCeo==='boolean', 'boolean bootstrapCeo');
   requireField(c.employeeRuntime === undefined || ['legacy', 'codex'].includes(c.employeeRuntime), 'employeeRuntime (legacy, codex)');
   const employeeLimit = c.employeeLimit ?? maxCompanyEmployees;
@@ -62,18 +63,7 @@ function validate(c) {
   requireField(new RegExp('^arn:aws:secretsmanager:' + region + ':' + account + ':secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$').test(ownerSecretArn)
     && !/:secret:\/?perottino-co\/github\/pat-[A-Za-z0-9]{6}$/.test(ownerSecretArn), 'full owner verifier ARN, distinct from the Git secret');
   requireField(new RegExp('^arn:aws:iam::' + account + ':policy/[A-Za-z0-9/+=,.@_-]+$').test(c.permissionsBoundaryArn), 'permissionsBoundaryArn');
-  const models=[{id:bedrockModel,resourceArns:c.bedrockResourceArns},...(c.additionalBedrockModels ?? [])];
-  requireField(models.length<=8 && new Set(models.map(m=>m.id)).size===models.length,'unique Bedrock models');
-  const profiles=[], resources=[];
-  for(const {id,resourceArns} of models) {
-    requireField(typeof id==='string' && /^(?:us|global)\.openai\.[a-z0-9.-]+$/.test(id),'Codex Bedrock model');
-    const p='arn:aws:bedrock:'+region+':'+account+':inference-profile/'+id;
-    requireField(Array.isArray(resourceArns) && resourceArns.includes(p) && new Set(resourceArns).size===resourceArns.length
-      && resourceArns.length>1 && resourceArns.every(arn=>arn===p ||
-        /^arn:aws:bedrock:[a-z]{2}-[a-z]+-\d+::foundation-model\/[a-z0-9.-]+$/.test(arn) && arn.endsWith('/'+id.slice(id.indexOf('.')+1))),
-      'exact inference profile and destination model ARNs');
-    profiles.push(p);resources.push(...resourceArns);
-  }
+  const bedrock = bedrockAccess(c);
   if(c.mailDomain!==undefined)requireField(typeof c.mailDomain==='string' && /^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/.test(c.mailDomain),'mailDomain');
   if(c.mailOutbound)requireField(c.mailOutbound===true && !!c.mailDomain,'mail domain required for external sending');
   const browserProfiles=c.browserProfiles ?? [];
@@ -87,13 +77,14 @@ function validate(c) {
     requireField(new RegExp('^arn:aws:acm:' + region + ':' + account + ':certificate/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$').test(certificateArn), 'same-region certificateArn');
     if (hostedZoneId !== undefined) requireField(/^Z[A-Z0-9]+$/.test(hostedZoneId), 'hostedZoneId');
   }
-  return { repo: 'arn:aws:ecr:' + region + ':' + account + ':repository/' + repos[0], profile:profiles.length===1?profiles[0]:profiles,models,resources:[...new Set(resources)] };
+  return { repo: 'arn:aws:ecr:' + region + ':' + account + ':repository/' + repos[0], bedrock };
 }
 
 export function synthHosted(config, provenance, outdir) {
-  const { repo, profile,models,resources } = validate(config);
-  const rates=rateCardFor(models.map(m=>m.id),config.modelRates);
-  for(const {id} of models)if(!Object.hasOwn(rates.profiles,id))
+  const { repo, bedrock } = validate(config);
+  const modelIds=bedrock.env.PEROTTINO_BEDROCK_MODELS.split(',');
+  const rates=rateCardFor(modelIds,config.modelRates,config.bedrockCatalog);
+  for(const id of modelIds)if(!Object.hasOwn(rates.profiles,id))
     console.warn('Unpriced model '+id+'. Cost totals will be partial. Set modelRates before enabling the profile.');
   const overrides = Object.fromEntries(Object.entries(provenance.overrides ?? {}).filter(([id]) => !retiredIds.has(id)));
   const tags = resourceTags({ ...provenance, overrides }, Object.keys(components));
@@ -206,11 +197,11 @@ export function synthHosted(config, provenance, outdir) {
   const projectRuntime = role('ProjectRuntimeRole', lambda, projects.runtimeStatements);
   const workerRole = role('WorkerRole', ecs, [traceWrite, ...projects.workerStatements(arn(projectRuntime)),
     allow('lambda:InvokeFunction', functionArn('ManagerFn')),
-    allow(['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'], resources),
-    { ...allow('bedrock:InvokeModel', 'arn:aws:bedrock:' + region + ':' + account + ':project/default'),
-      Condition: { ArnEquals: { 'bedrock:ModelArn': profile } } }], ecsArn + '*');
+    ...bedrock.worker], ecsArn + '*');
   workerRole.addPropertyOverride('ManagedPolicyArns', projectManagedPolicies(projectOptions).map(p => p.arn));
   const [cpu, memory] = workerSizes[config.workerSize ?? 'small'];
+  // Preserve the deployed task's environment order for static installs.
+  const { PEROTTINO_BEDROCK_MODEL, ...modelSettings } = bedrock.env;
   const workerTask = retain(resource('WorkerTask', 'ECS::TaskDefinition', { Family: existing ? legacyPrefix + 'worker' : names.name(components.WorkerTask), NetworkMode: 'awsvpc',
     RequiresCompatibilities: ['FARGATE'], Cpu: cpu, Memory: memory, RuntimePlatform: { OperatingSystemFamily: 'LINUX', CpuArchitecture: 'X86_64' },
     TaskRoleArn: arn(workerRole), ExecutionRoleArn: arn(executionRole), ContainerDefinitions: [{
@@ -218,7 +209,7 @@ export function synthHosted(config, provenance, outdir) {
       ...(gitSecret && { Secrets: [{ Name: 'GH_TOKEN', ValueFrom: gitSecret }] }),
       Essential: true, StopTimeout: 30, LinuxParameters: { InitProcessEnabled: false, Capabilities: { Drop: ['ALL'] } },
       Environment: Object.entries({ NODE_ENV: 'production', ...telemetryEnv, PEROTTINO_SERVICE: 'resident', PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1',
-        PEROTTINO_FACTORY_MANAGER_ARN: functionArn('ManagerFn'), PEROTTINO_BEDROCK_MODEL: config.bedrockModel,
+        PEROTTINO_FACTORY_MANAGER_ARN: functionArn('ManagerFn'), PEROTTINO_BEDROCK_MODEL,
         ...(config.employeeRuntime === 'codex' && { PEROTTINO_EMPLOYEE_RUNTIME: 'codex' }),
         PEROTTINO_WORKSPACE: '/work', PEROTTINO_PROJECTS_REPOSITORY: projectsRepo,
         PEROTTINO_PROJECT_AWS_PREFIX: projects.prefix, PEROTTINO_PROJECT_AWS_SCOPE: scope,
@@ -228,7 +219,7 @@ export function synthHosted(config, provenance, outdir) {
         PEROTTINO_PROJECT_RDS_PREFIX: projectDatabasePrefix(scope),
         PEROTTINO_PROJECT_SECRET_PREFIX: '/factory/'+scope+'/projects/',
         PEROTTINO_PROJECT_RUNTIME_ROLE_ARN: arn(projectRuntime), PEROTTINO_PROJECT_AWS_TAGS: JSON.stringify(workloadTags),
-        PEROTTINO_BEDROCK_MODELS:models.map(m=>m.id).join(','),PEROTTINO_BROWSER_VIA_BROKER:'1' }).map(([Name, Value]) => ({ Name, Value })),
+        ...modelSettings, PEROTTINO_BROWSER_VIA_BROKER:'1' }).map(([Name, Value]) => ({ Name, Value })),
       LogConfiguration: { LogDriver: 'awslogs', Options: { 'awslogs-region': region, 'awslogs-group': logs.ref, 'awslogs-stream-prefix': 'employee' } },
     }] }));
   function fn(id, handler, functionRole, variables, timeout = 30) {
@@ -281,14 +272,14 @@ export function synthHosted(config, provenance, outdir) {
     allow(['ecs:DescribeTasks', 'ecs:StopTask'], taskArnPattern),
     { ...allow('ecs:TagResource', taskArnPattern), Condition: { StringEquals: { 'ecs:CreateAction': 'RunTask' } } },
     { ...allow('iam:PassRole', [arn(workerRole), arn(executionRole)]), Condition: { StringEquals: { 'iam:PassedToService': ecs } } },
-    ...projectEcsBrokerStatements({...projectOptions, ...projects}),
+    ...projectEcsBrokerStatements({...projectOptions, ...projects, bedrockCatalog: config.bedrockCatalog}),
   ]);
   const employeeLimit = String(config.employeeLimit ?? maxCompanyEmployees);
   const groupId = sg.getAtt('GroupId').toString();
   const dashboardName = names.label(region + '-operations');
   const factoryConfig = { PEROTTINO_COST_ACCOUNT:account, PEROTTINO_PAYMENT_SLOT_LABEL:names.label('payment-method'), PEROTTINO_RESIDENT: '1', PEROTTINO_COMPANY_GATE: '1', PEROTTINO_STATE_TABLE: state.ref,
     PEROTTINO_PROJECTS_REPOSITORY:projectsRepo, PEROTTINO_FILES_BUCKET:files.ref, PEROTTINO_PROJECTS_GIT_ARN:arn(gitWorker),
-    PEROTTINO_BEDROCK_MODEL:config.bedrockModel,PEROTTINO_BEDROCK_MODELS:models.map(m=>m.id).join(','),
+    ...bedrock.env,
     ...(config.modelRates && {PEROTTINO_MODEL_RATES:JSON.stringify(config.modelRates)}),
     ...(config.browserProfiles?.length && {PEROTTINO_BROWSER_PROFILES:JSON.stringify(config.browserProfiles)}),
     ...(config.mailDomain && {PEROTTINO_MAIL_DOMAIN:config.mailDomain}),

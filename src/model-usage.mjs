@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { knownModel, knownModelActivity, operationEvent, operationFailure, spanAttributes } from './telemetry.mjs';
 import { inferenceActivities, reasoningEfforts } from './inference-settings.mjs';
+import { nativeCodexModel } from './bedrock-models.mjs';
 
 const triggers = new Set(['message','mail','pulse','timer','review','blocker','task','goal','other']);
 const tokenFields = ['inputTokens','outputTokens','cachedInputTokens','cacheWriteInputTokens','reasoningOutputTokens'];
@@ -51,12 +52,15 @@ export function validModelUsage(input) {
     (input.reasoningOutputTokens === undefined || input.reasoningOutputTokens <= input.outputTokens);
 }
 
-function counters(u) {
+function counters(u,model) {
   if (!count(u?.input_tokens) || !count(u?.output_tokens)) return {};
   const data={inputTokens:u.input_tokens,outputTokens:u.output_tokens};
   if (count(u.cached_input_tokens) && u.cached_input_tokens<=data.inputTokens) data.cachedInputTokens=u.cached_input_tokens;
   if (count(u.cache_write_input_tokens) && u.cache_write_input_tokens<=data.inputTokens) data.cacheWriteInputTokens=u.cache_write_input_tokens;
-  if (count(u.reasoning_output_tokens) && u.reasoning_output_tokens<=data.outputTokens) data.reasoningOutputTokens=u.reasoning_output_tokens;
+  // Converse reports total output without a reasoning breakdown. The CLI
+  // fills that missing field with a synthetic zero in SDK and OTLP usage.
+  if (count(u.reasoning_output_tokens) && u.reasoning_output_tokens<=data.outputTokens &&
+      (u.reasoning_output_tokens>0 || nativeCodexModel(model))) data.reasoningOutputTokens=u.reasoning_output_tokens;
   return data;
 }
 
@@ -71,9 +75,10 @@ export async function publishModelUsage(publish, {model,reasoningEffort,inferenc
     const common={trigger,activity:activity(result?.items,decision?.op,trigger),
       ...(inferenceActivities.includes(inferenceActivity) && {inferenceActivity}),...(projectId && {projectId})};
     const parent=measured?.parent;
+    const directModel=parent?.model??(knownModel(model)?model:'unknown');
     const direct={...common,usageKind:'direct',callId:parent?.callId??randomUUID(),
-      model:parent?.model??(knownModel(model)?model:'unknown'),status:succeeded?'succeeded':'failed',
-      ...(reasoningEfforts.includes(reasoningEffort) && {reasoningEffort}),...counters(parent ? parent.usage : result?.usage)};
+      model:directModel,status:succeeded?'succeeded':'failed',
+      ...(reasoningEfforts.includes(reasoningEffort) && {reasoningEffort}),...counters(parent ? parent.usage : result?.usage,directModel)};
     const children=measured?.children??[];
     let partial=measured?.partial??false;
     const totals={};
@@ -89,7 +94,8 @@ export async function publishModelUsage(publish, {model,reasoningEffort,inferenc
     // fails must neither drop its siblings nor conceal partial coverage.
     for (const child of children) {
       const row={...common,usageKind:'subagent',parentCallId:direct.callId,callId:child.callId,
-        model:child.model,reasoningEffort:child.reasoningEffort,status:child.failed?'failed':'succeeded',...counters(child.usage)};
+        model:child.model,...(reasoningEfforts.includes(child.reasoningEffort) && {reasoningEffort:child.reasoningEffort}),
+        status:child.failed?'failed':'succeeded',...counters(child.usage,child.model)};
       add(row);
       subagentTokens+=row.inputTokens+row.outputTokens;
       operationEvent('model.subagent',{agent_id:context.agent?.id,work_id:context.turnId,
