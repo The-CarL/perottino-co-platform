@@ -65,7 +65,7 @@ For an EC2 host, use native tagged creation calls for a new VPC, subnet, interne
 
 ## Run a public Fargate service
 
-The installation needs `AWSServiceRoleForECS` and `AWSServiceRoleForElasticLoadBalancing`. Report a missing service-linked role to the operator. Budget for running tasks, public IPv4 addresses, load balancer hours, traffic and logs, including idle time. Use native AWS commands or project IaC for the resources below. Use [`application.ecs`](RESIDENT-TOOLS.md#deploy-a-fargate-service) for service creation and updates.
+Use the existing ECS and load balancer service-linked roles. Their IAM descriptions can be restricted. Escalate only if provisioning reports a missing role and no permitted alternative works. Budget for running tasks, public IPv4 addresses, load balancer hours, traffic and logs, including idle time. Use native AWS commands or project IaC for the resources below. Use [`application.ecs`](RESIDENT-TOOLS.md#deploy-a-fargate-service) for service creation and updates.
 
 ### Package an image without Docker
 
@@ -116,7 +116,7 @@ aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outp
 
 ## Publish a custom hostname
 
-For Lambda or API Gateway, use the generated AWS HTTPS URL while the optional child zone or TLS endpoint is unavailable. When `PEROTTINO_PROJECT_ZONE_ID` is set, create a separate CloudFormation stack for records below `PEROTTINO_PROJECT_DOMAIN`. Check the chosen name is available and the destination is yours. In `records.json` declare only `AWS::Route53::RecordSet` resources, using the supplied zone ID as `HostedZoneId`. The allowed types are A, AAAA, CNAME, TXT and CAA. Leave the zone apex, delegations, wildcard names and certificate validation records alone.
+For Lambda or API Gateway, use the generated AWS HTTPS URL while the optional child zone or TLS endpoint is unavailable. When `PEROTTINO_PROJECT_ZONE_ID` is set, create a separate CloudFormation stack for records below `PEROTTINO_PROJECT_DOMAIN`. Choose a new name, check public DNS and existing project stacks, and verify the destination is yours. If direct zone reads are unavailable, use a new record stack and stop on any conflict. Never replace a conflicting record. In `records.json` declare only `AWS::Route53::RecordSet` resources, using the supplied zone ID as `HostedZoneId`. The allowed types are A, AAAA, CNAME, TXT and CAA. Leave the zone apex, delegations, wildcard names and certificate validation records alone.
 
 For a new name, set `suffix` to the project's unique suffix and prepare the same provenance tags as above. Use the dedicated DNS role explicitly.
 
