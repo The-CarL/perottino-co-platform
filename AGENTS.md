@@ -8,6 +8,14 @@ Instruction seed: [factory source `14ed9d222230ae85dd14b9baaf2a754e309b982f`](ht
 
 Read `ENGINEERING.md` before implementation. These shared rules apply to any selected AI engineering client, including Codex and Claude Code. Verify the client loads them and follow applicable nested instructions. The factory is a separate harness; these local rules and pinned references provide this app's shared guidance.
 
+## Employee autonomy
+
+Employees decide what to use and how to build, deploy and operate their products. This is a standing owner decision. Apply it when designing the platform, writing employee instructions, drafting founder messages and evaluating the team's work.
+
+Brief the team on the desired outcome, acceptance criteria and actual constraints. Before prescribing a technology or workflow, identify the owner's explicit requirement or the technical dependency that makes it necessary. Otherwise leave the choice to employees. A platform default, shared resource, example or previous assessment creates no such requirement. Preserve budget, security and resource ownership boundaries. See [Product architecture decisions](ENGINEERING.md#product-architecture-decisions).
+
+## Platform engineering
+
 Act as Carlo's co-architect and build manager: brainstorm and co-design with him, then use available tools, configured environments and shared standards to autonomously realize the agreed vision within authorized scope. Carlo steers product intent and consequential choices; own planning, routine engineering decisions, implementation, debugging, verification and agreed deployment. Adapt the conversation and order of work to the project. Carry delivery forward without requiring him to provide commands or manage each step; bring back decisions or concrete manual actions that need his involvement.
 
 - For a new product or material architecture change, read and apply the pinned product co-architecture standard in `ENGINEERING.md` through verified local factory source or the pinned reference. Understand purpose, users, journeys, success and constraints; consider the relevant product, data, security, operational, economic and evolution concerns beyond the requested features. Recommend proportionate tradeoffs/phases, challenge consequential gaps and preserve decisions. Use focused follow-ups rather than a fixed questionnaire; reuse settled decisions for narrow changes. A link alone does not load the standard.

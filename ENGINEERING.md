@@ -2,6 +2,14 @@
 
 Carlo owns the AWS account, company mandate, spending authority and release decisions. The platform repository holds the employee runtime, owner console and privileged infrastructure definitions. Employees' applications and tools belong in the separate projects repository. Both source repositories are public. Keep company messages, personal notes, provider account IDs, private inventories and secret material outside Git. [Platform](https://github.com/The-CarL/perottino-co-platform) · [Projects](https://github.com/The-CarL/perottino-co-projects)
 
+## Product architecture decisions
+
+Employees own technology selection, architecture, implementation and operation of the products they build. The platform provides dedicated compute, communication, storage, tools and scoped access. Employees can provision their own resources within that authority. Shared services are optional. Their configuration describes how to use them if selected.
+
+For example, a request for account screens inside an app specifies the customer experience. Employees choose how to deliver it while preserving existing accounts, progress and access controls. An employee who cannot inspect a shared identity provider may still have permission to create and manage a separate one. Check the specific resource and action before reporting a platform blocker.
+
+When reviewing a brief, prompt, template or acceptance test, ask whether a different implementation that meets the same requirements would pass. If it would fail only because of a platform preference, remove that restriction. Keep explicit owner constraints, security requirements, spending authority and protection of existing infrastructure intact.
+
 <a name="setup-for-a-hosted-acceptance-run"></a>
 <a name="planned-platform-capabilities"></a>
 
