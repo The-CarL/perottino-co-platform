@@ -24,6 +24,73 @@ Only the parent Codex thread runs company commands. Helpers return work to the p
 
 Close the delivery once. Choose `pass` when finished, `ask.manager` for one decision or `agenda.save` with focus, goals, tasks, decision, reason and state. Include evidence and the next action when there is ongoing work. Choose `standby` when done. Choose `waiting` with nextAction, waitOwner, waitReason and waitEvidence to wait for a delivery. Choose `working` with nextAction and a future nextWakeAt in Unix milliseconds for a specific follow-up. Unrelated reminders remain scheduled. If the task finishes early, set cancelReminder to true in agenda.save to clear the personal reminder. If a command returns an error, address it before ending the turn. When the closing command returns `pending`, finish the SDK turn immediately. The resident saves your choice after the parent turn completes successfully.
 
+## Deploy a Fargate service
+
+Run `employee help` in a trusted, network-enabled turn. Check `commands["application.role"]`, `commands["application.ecs"]` and `ecs` in the result. The resident supplies your identity and request ID. Use the [workspace guide](WORKSPACE.md#run-a-public-fargate-service) for image publishing, networking, DNS, TLS and costs. Run deployment commands directly in your employee shell. Local test processes lack deployment credentials.
+
+From the reviewed projects checkout, obtain an ECS role for your app. Replace `chat` with its stable name. Use `service: "states"` for Step Functions.
+
+```sh
+node -e '
+  const git = (...args) => require("node:child_process").execFileSync("git", args, {encoding:"utf8"}).trim()
+  console.log(JSON.stringify({ operation:"ensure", name:"chat", service:"ecs",
+    commit:git("rev-parse","HEAD"), branch:git("branch","--show-current"), author:git("log","-1","--format=%an") }))
+' | employee application.role -
+```
+
+Check the full SHA, nonempty branch and author display name. Save the returned `roleArn` and `roleId`. Set `roleArn` to the ECS execution role ARN and `image` to your digest-pinned ECR image. Add `--task-role-arn` with a managed application ECS role only when the app needs AWS access. Precreate a tagged `/ecs/<prefixed-name>` log group for `awslogs`. Bind the packaged Node server to `0.0.0.0:8080` inside the task.
+
+Use `ecs-tags.json` with the full ownership and source tags in lowercase ECS form, an array of `{"key":"…","value":"…"}`. Choose a unique suffix for the cluster and task family. Run `create-cluster` only on initial setup. Register each Fargate revision natively and retain its exact ARN.
+
+```sh
+cluster="${PEROTTINO_PROJECT_AWS_PREFIX:?}chat"
+aws ecs create-cluster --cluster-name "$cluster" --tags file://ecs-tags.json
+containers=$(node -e '
+  const [image, name] = process.argv.slice(1)
+  console.log(JSON.stringify([{name:"web",image,user:"1000:1000",command:["node","/app/server.mjs"],
+    portMappings:[{containerPort:8080}],logConfiguration:{logDriver:"awslogs",options:{
+      "awslogs-group":"/ecs/"+name,"awslogs-region":process.env.AWS_REGION,"awslogs-stream-prefix":"app"}}}]))
+' "${image:?}" "$cluster")
+aws ecs register-task-definition --family "$cluster" --requires-compatibilities FARGATE \
+  --cpu 256 --memory 512 --network-mode awsvpc --execution-role-arn "${roleArn:?}" \
+  --container-definitions "$containers" --tags file://ecs-tags.json \
+  --query 'taskDefinition.taskDefinitionArn' --output text
+```
+
+The employee API verifies the cluster, revision, network and optional load balancer before calling ECS. Keep `placement.json` private and out of Git. Use full prefixed cluster and service **names**, the task definition **ARN with revision**, 1–16 distinct subnet IDs and 1–5 distinct task security group IDs from the same owned VPC.
+
+```json
+{
+  "cluster": "<prefixed-cluster>",
+  "service": "<prefixed-service>",
+  "taskDefinitionArn": "<task-definition-arn-with-revision>",
+  "subnets": ["<subnet-a>", "<subnet-b>"],
+  "securityGroups": ["<task-security-group>"],
+  "desiredCount": 1,
+  "targetGroupArn": "<attached-ip-target-group-arn>",
+  "containerName": "web",
+  "containerPort": 8080
+}
+```
+
+For initial creation, include the Git release fields. Run this from the same reviewed checkout.
+
+```sh
+node -e '
+  const git = (...args) => require("node:child_process").execFileSync("git", args, {encoding:"utf8"}).trim()
+  console.log(JSON.stringify({ ...require("./placement.json"), operation:"create",
+    commit:git("rev-parse","HEAD"), branch:git("branch","--show-current"), author:git("log","-1","--format=%an") }))
+' | employee application.ecs -
+```
+
+An update replaces the full placement. Keep `targetGroupArn`, `containerName` and `containerPort` together. Omitting all three removes routing. Set a new revision in `placement.json` for rollout, the previous revision for rollback or `desiredCount` to zero to drain tasks. After confirming ownership, apply the edited file.
+
+```sh
+node -e 'console.log(JSON.stringify({...require("./placement.json"),operation:"update"}))' | employee application.ecs -
+```
+
+`submitted` means ECS accepted the request. Use `aws ecs describe-services` and `aws ecs wait services-stable` with `--cluster` and `--services`. Verify the running revision, count, events, target health and real app traffic. If the result is unknown, reconcile the live service and journal before retrying. Use native AWS commands to inspect and retire owned services and empty clusters. Record unused task revisions for operator review. Direct `RunTask` and task definition deregistration are unavailable.
+
 ## Change reporting lines
 
 Managers can propose moving people within their own organization. Use `employee directory.team` to verify the current reporting lines. Choose one receiving manager and up to 12 separate people. Each person's team follows them, so omit their descendants from the list. Use employee IDs from the directory in place of the examples below.

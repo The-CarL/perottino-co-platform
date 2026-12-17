@@ -50,7 +50,7 @@ const commandNames = new Set([
   'browser.document','browser.read','browser.frame','browser.screenshot','browser.download','governance.get','policy.get','policy.set',
   'promotion.list','promotion.propose','promotion.approve','grant.revoke',
   'reorg.list','reorg.get','reorg.propose','reorg.decide','reorg.apply',
-  'application.role','project.create','project.list','project.get','project.history',
+  'application.role','application.ecs','project.create','project.list','project.get','project.history',
   'project.attach','project.handoff','project.merge.confirm','project.commit','project.snapshot','project.review','project.merge','project.review.status',
   'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup',
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',

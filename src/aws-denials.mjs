@@ -17,9 +17,9 @@ const permissions = {
   apigateway: 'GET POST PUT PATCH DELETE',
   'execute-api': 'Invoke ManageConnections',
   ec2: 'RunInstances StartInstances TerminateInstances StopInstances DescribeInstances CreateTags DeleteTags CreateVpc DeleteVpc DescribeVpcs CreateSubnet DeleteSubnet CreateInternetGateway AttachInternetGateway CreateRouteTable AssociateRouteTable CreateRoute CreateNetworkInterface DeleteNetworkInterface CreateSecurityGroup AuthorizeSecurityGroupIngress AuthorizeSecurityGroupEgress RevokeSecurityGroupIngress DeleteSecurityGroup DescribeSubnets DescribeSecurityGroups',
-  ecs: 'RunTask StopTask DescribeTasks RegisterTaskDefinition DeregisterTaskDefinition CreateCluster DeleteCluster CreateService UpdateService DeleteService TagResource UntagResource',
+  ecs: 'RunTask StopTask DescribeTasks ListTasks RegisterTaskDefinition DescribeTaskDefinition DeregisterTaskDefinition CreateCluster DescribeClusters DeleteCluster CreateService DescribeServices ListServices UpdateService DeleteService ListTagsForResource TagResource UntagResource',
   ecr: 'CreateRepository DeleteRepository GetAuthorizationToken PutImage BatchGetImage InitiateLayerUpload UploadLayerPart CompleteLayerUpload BatchCheckLayerAvailability TagResource UntagResource',
-  elasticloadbalancing: 'CreateLoadBalancer DeleteLoadBalancer CreateListener CreateTargetGroup RegisterTargets AddTags',
+  elasticloadbalancing: 'CreateLoadBalancer DescribeLoadBalancers ModifyLoadBalancerAttributes SetSecurityGroups SetSubnets DeleteLoadBalancer CreateListener DescribeListeners ModifyListener DeleteListener CreateRule DescribeRules ModifyRule DeleteRule CreateTargetGroup DescribeTargetGroups ModifyTargetGroup DeleteTargetGroup RegisterTargets DeregisterTargets DescribeTargetHealth AddTags DescribeTags RemoveTags',
   rds: 'CreateDBCluster DeleteDBCluster ModifyDBCluster CreateDBInstance ModifyDBInstance DeleteDBInstance CreateDBSubnetGroup AddTagsToResource',
   sqs: 'CreateQueue DeleteQueue GetQueueUrl GetQueueAttributes SetQueueAttributes SendMessage ReceiveMessage DeleteMessage TagQueue UntagQueue',
   sns: 'CreateTopic DeleteTopic SetTopicAttributes Publish Subscribe TagResource UntagResource',
@@ -79,7 +79,7 @@ export function awsDenials(command,output) {
   if (typeof output!=='string' || !output) return [];
   const cmd=typeof command==='string' ? command.slice(0,8192) : '';
   const cli=/(?:^|[\s'"/;|&])aws\s+(?:(?:--(?:region|profile)\s+\S+|--no-cli-pager)\s+)*([a-z0-9-]+)\s+([a-z0-9-]+)/.exec(cmd);
-  const cliService=cli?.[1]==='s3api' ? 's3' : cli?.[1];
+  const cliService=cli?.[1]==='s3api' ? 's3' : cli?.[1]==='elbv2' ? 'elasticloadbalancing' : cli?.[1];
   const sample=output.length<=131072 ? output : output.slice(0,65536)+'\n'+output.slice(-65536);
   const found=new Map();
   for (const chunk of sample.split(/\r?\n|(?="ResourceStatusReason"\s*:)/i)) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createCompanyService } from '../src/company-service.mjs';
+import { hostedAdapters } from '../src/company-adapters.mjs';
 import { eventRows, withEmployeeTurn } from '../src/company-events.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { observeNativeTurn } from '../src/native-activity.mjs';
@@ -162,6 +163,8 @@ test('AWS output parsing ignores unrelated forbidden responses and never reflect
   assert.deepEqual(awsDenials('npm test','AccessDeniedException: no permission'),[]);
   assert.deepEqual(awsDenials('aws s3api get-object','An error occurred (403) when calling the HeadObject operation: Forbidden'),
     [{action:'s3:HeadObject',reasonCode:'access_denied'}]);
+  assert.deepEqual(awsDenials('aws elbv2 describe-target-health','AccessDeniedException: private target'),
+    [{action:'elasticloadbalancing:DescribeTargetHealth',reasonCode:'access_denied'}]);
   assert.deepEqual(awsDenials('aws --region us-east-1 logs create-log-group','AccessDeniedException: No access'),
     [{action:'logs:CreateLogGroup',reasonCode:'access_denied'}]);
   assert.deepEqual(awsDenials('aws cloudformation describe-stack-events',
@@ -216,6 +219,41 @@ test('only active, network-enabled employees can request roles and provider deni
   assert.equal(events[0].resourceId,denial.resourceId);
   assert.doesNotMatch(JSON.stringify(events),/arn:aws|111111111111|private|Synthetic/);
   await assert.rejects(fixture(t).command('application.role',params),{status:503});
+});
+
+test('ECS service changes check the caller and network policy and attribute only verified AWS denials',async t=>{
+  assert.equal(hostedAdapters({}).projectEcs,undefined);
+  assert.equal(typeof hostedAdapters({PEROTTINO_PROJECT_ROLE_POLICY_ARN:'fixture'}).projectEcs,'function');
+  const calls=[];
+  let action='ecs:UpdateService';
+  const {query,execute,command,employee}=fixture(t,{projectEcs:async input=>{
+    calls.push(input);
+    throw Object.assign(new Error('private-provider-error'),{status:403,code:'ECS_DENIED',
+      awsDenial:{action,reasonCode:'access_denied',resourceId:'aws-'+'2'.repeat(16)}});
+  }});
+  const params={operation:'update',cluster:'private-cluster',service:'private-service',
+    taskDefinitionArn:'private-task:1',subnets:['subnet-abcdef12'],securityGroups:['sg-abcdef12'],
+    desiredCount:0,requestId:'private-id'};
+  const request=extra=>command('application.ecs',{...params,...extra});
+  await assert.rejects(fixture(t).command('application.ecs',params),{status:503});
+  await assert.rejects(execute('owner','application.ecs',params),{status:403});
+  for (const extra of [{agentId:'ceo'},{roleId:'untrusted'},{requestId:''},{networkConfiguration:{}}])
+    await assert.rejects(request(extra),{status:400});
+  employee.desiredState='paused';
+  await assert.rejects(request(),{status:403});
+  employee.desiredState='active';
+  await execute('owner','settings.update',{requestId:'offline',settings:{networkAccess:false}});
+  await assert.rejects(request(),{status:403});
+  assert.equal(calls.length,0);
+  await execute('owner','settings.update',{requestId:'online',settings:{networkAccess:true}});
+  const actions=['ecs:UpdateService','ecs:DescribeTaskDefinition','ec2:DescribeVpcs','elasticloadbalancing:DescribeTags'];
+  for (action of [...actions,actions[0],'iam:CreateRole','ecs:PrivateAction'])
+    await assert.rejects(withEmployeeTurn(employee.id,turnId,request),{status:403});
+  assert.deepEqual(calls[0],{...params,agentId:employee.id});
+  const {events}=await query({kind:'aws.denied',turnId});
+  assert.deepEqual(events.map(e=>e.action).sort(),actions.sort());
+  assert.ok(events.every(e=>e.actor===employee.id && e.status==='denied'));
+  assert.doesNotMatch(JSON.stringify(events),/private|subnet-|sg-/);
 });
 
 test('SDK subagent operations reach the parent turn timeline once without child identities, work or output',async t=>{

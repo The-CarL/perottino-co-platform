@@ -38,13 +38,20 @@ export function hostedAdapters(env=process.env) {
       ecs: aws + '/ecs/v2/clusters/' + encodeURIComponent(cluster) + '/tasks?region=' + region,
     };
   }
-  // Only the employee API receives this configuration. No worker gets IAM administration.
-  let roles;
-  if (env.PEROTTINO_PROJECT_ROLE_POLICY_ARN) config.projectRoles=async input=>{
-    const {createProjectRoles}=await import('./project-roles.mjs');
-    roles ??= createProjectRoles(env);
-    return roles(input);
-  };
+  // Only the employee API receives the application policy and validates service attachments.
+  if (env.PEROTTINO_PROJECT_ROLE_POLICY_ARN) {
+    let roles,ecs;
+    config.projectRoles=async input=>{
+      const {createProjectRoles}=await import('./project-roles.mjs');
+      roles ??= createProjectRoles(env);
+      return roles(input);
+    };
+    config.projectEcs=async input=>{
+      const {createProjectEcs}=await import('./project-ecs.mjs');
+      ecs ??= createProjectEcs(env);
+      return ecs(input);
+    };
+  }
   return {...config,nativeAuthoring:true,costReport:costExplorerReport({scope:env.PEROTTINO_SCOPE,account:env.PEROTTINO_COST_ACCOUNT}),paymentSlots:env.PEROTTINO_SCOPE && env.AWS_REGION ? hostedPaymentSlots({scope:env.PEROTTINO_SCOPE,region:env.AWS_REGION,label:env.PEROTTINO_PAYMENT_SLOT_LABEL}) : null,
     blobs:env.PEROTTINO_FILES_BUCKET && s3Blobs(env.PEROTTINO_FILES_BUCKET),
     git:createRemoteProjectGit({functionName:env.PEROTTINO_PROJECTS_GIT_ARN}),

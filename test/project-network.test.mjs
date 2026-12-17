@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { projectNetworkStatements } from '../infra/project-network.mjs';
+import { projectNetworkStatements, projectNetworkDiscovery } from '../infra/project-network.mjs';
 
 const account = '111111111111', region = 'us-east-1';
 const project = '11111111-1111-4111-8111-111111111111-';
@@ -35,7 +35,8 @@ test('the isolated EC2 policy fits one managed document and uses regional metada
     { tags: { ...target.tags, 'perottino:purpose': 'company' } }, { tags: { ...target.tags, 'factory:s': project + 'qa' } }]) {
     assert.throws(() => projectNetworkStatements({ ...target, ...bad }));
   }
-  for (const s of statements) {
+  assert.throws(() => projectNetworkDiscovery({ region:'*' }));
+  for (const s of [...statements, projectNetworkDiscovery(target)]) {
     assert.equal(s.Effect, 'Allow');
     for (const action of [s.Action].flat()) assert.match(action, /^ec2:[A-Za-z]+$/);
     for (const resource of [s.Resource].flat()) {
@@ -102,11 +103,15 @@ test('RunInstances requires a public Amazon Linux AMI, fresh tagged ENI, small h
     assert.ok(allowed('RunInstances', type, ctx));
     for (const key of Object.keys(ctx)) assert.ok(!allowed('RunInstances', type, { ...ctx, [key]: undefined }), key);
   }
+  for (const size of ['t3.large','t4g.medium','c7g.large','m7i.large']) {
+    assert.ok(allowed('RunInstances', 'instance', {...resources.instance,'ec2:InstanceType':size}));
+  }
+  assert.ok(allowed('RunInstances', 'volume', {...resources.volume,'ec2:VolumeSize':128}));
   const rejected = {
     image: { Owner: account, Public: 'false' }, 'network-interface': { NetworkInterfaceID: 'eni-existing' },
-    instance: { InstanceType: 'm7i.large', MetadataHttpTokens: 'optional', Tenancy: 'host', InstanceProfile: 'other-role',
+    instance: { InstanceType: 'p5.48xlarge', MetadataHttpTokens: 'optional', Tenancy: 'host', InstanceProfile: 'other-role',
       InstanceMarketType: 'spot', ProductCode: 'paid-ami' },
-    volume: { Encrypted: 'false', VolumeType: 'io2', VolumeSize: 31, VolumeIops: 3100, VolumeThroughput: 200, VolumeInitializationRate: 200 },
+    volume: { Encrypted: 'false', VolumeType: 'io2', VolumeSize: 129, VolumeIops: 3100, VolumeThroughput: 200, VolumeInitializationRate: 200 },
   };
   for (const [type, fields] of Object.entries(rejected)) {
     for (const [name,value] of Object.entries(fields)) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { projectComputeStatements } from '../infra/project-compute.mjs';
+import { projectComputeStatements, projectEcsBrokerStatements } from '../infra/project-compute.mjs';
 
 const account = '111111111111', region = 'us-east-1', scope = '11111111-1111-4111-8111-111111111111-dev';
 const prefix = 'factory-' + scope + '-r-work-';
@@ -10,6 +10,9 @@ const statements = projectComputeStatements(options);
 const arn = (service, name) => 'arn:aws:' + service + ':' + region + ':' + account + ':' + name;
 const code = arn('codebuild', 'project/' + prefix + 'build');
 const cluster = arn('ecs', 'cluster/' + prefix + 'web');
+const service = arn('ecs', 'service/' + prefix + 'web/' + prefix + 'socket');
+const definition = arn('ecs', 'task-definition/' + prefix + 'socket:1');
+const task = arn('ecs', 'task/' + prefix + 'web/' + 'a'.repeat(32));
 const tagContext = kind => Object.fromEntries(Object.entries(tags).map(([k, v]) => ['aws:' + kind + 'Tag/' + k, v]));
 const request = tagContext('Request'), owned = tagContext('Resource');
 
@@ -17,14 +20,15 @@ const request = tagContext('Request'), owned = tagContext('Resource');
 function matches(pattern, value) {
   return new RegExp('^' + pattern.split('*').map(RegExp.escape).join('.*') + '$').test(value);
 }
-function allowed(action, resource, context) {
-  return statements.some(s => s.Effect === 'Allow' && [s.Action].flat().includes(action) &&
+function allowed(action, resource, context, policy = statements) {
+  return policy.some(s => s.Effect === 'Allow' && [s.Action].flat().includes(action) &&
     [s.Resource].flat().some(r => matches(r, resource)) &&
     Object.entries(s.Condition ?? {}).every(([op, checks]) => Object.entries(checks).every(([key, expected]) => {
       const actual = context[key];
-      if (op === 'Null') return (actual === undefined) === (expected === 'true');
+      if (op === 'Null') return (actual === undefined || actual?.length === 0) === (expected === 'true');
       if (actual === undefined) return op.endsWith('IfExists');
-      if (op === 'StringLikeIfExists') return matches(expected, actual);
+      if (op === 'StringLikeIfExists' || op === 'ArnLike') return matches(expected, actual);
+      if (op === 'ForAllValues:StringEquals') return actual.every(value => value === expected);
       assert.ok(['StringEquals', 'StringEqualsIfExists', 'BoolIfExists'].includes(op));
       return [expected].flat().includes(actual);
     })));
@@ -34,10 +38,15 @@ test('compute grants are exact regional project resources, never platform cluste
   for (const bad of [{ account: '*' }, { region: '*' }, { scope: '*' }, { prefix: '*' },
     { prefix: 'factory-' + scope + '-r-' }, { tags: { ...tags, 'factory:s': 'unrelated' } }, { tags: {} }]) {
     assert.throws(() => projectComputeStatements({ ...options, ...bad }));
+    assert.throws(() => projectEcsBrokerStatements({ ...options, ...bad }));
   }
   for (const { Effect, Action, Resource } of statements) {
     assert.equal(Effect, 'Allow');
     for (const a of [Action].flat()) assert.match(a, /^(?:codebuild|ecs|logs):[A-Za-z]+$/);
+    if (Resource === '*') {
+      assert.deepEqual(Action, ['ecs:ListTasks', 'ecs:ListServices']);
+      continue;
+    }
     for (const r of [Resource].flat()) {
       assert.match(r, /^arn:aws:(?:codebuild|ecs|logs):us-east-1:111111111111:/);
       assert.ok(r.split('*')[0].endsWith(prefix));
@@ -92,9 +101,59 @@ test('cluster ownership can only be established during isolated cluster creation
   assert.ok(!allowed('ecs:CreateCluster', cluster, { ...request, 'ecs:fargate-ephemeral-storage-kms-key': 'other' }));
   assert.ok(allowed('ecs:DeleteCluster', cluster, owned));
   assert.ok(!allowed('ecs:DeleteCluster', cluster, request));
-  for (const s of statements) for (const a of [s.Action].flat()) {
-    if (a.startsWith('ecs:')) assert.match(a, /^ecs:(?:CreateCluster|TagResource|DescribeClusters|ListTagsForResource|DeleteCluster)$/);
+});
+
+test('employees register only tagged, unprivileged Fargate revisions and can operate their own services', () => {
+  const context = { ...request, 'ecs:compute-compatibility': ['FARGATE'] };
+  assert.ok(allowed('ecs:RegisterTaskDefinition', definition, context));
+  assert.ok(allowed('ecs:TagResource', definition, { 'ecs:CreateAction': 'RegisterTaskDefinition' }));
+  assert.ok(!allowed('ecs:TagResource', definition, context));
+  for (const values of [undefined, [], ['FARGATE', 'EC2'], ['MANAGED_INSTANCES']]) {
+    assert.ok(!allowed('ecs:RegisterTaskDefinition', definition, { ...context, 'ecs:compute-compatibility': values }));
   }
+  for (const key of Object.keys(request)) assert.ok(!allowed('ecs:RegisterTaskDefinition', definition, { ...context, [key]: undefined }));
+  assert.ok(!allowed('ecs:RegisterTaskDefinition', definition, { ...context, 'ecs:privileged': 'true' }));
+  assert.ok(!allowed('ecs:RegisterTaskDefinition', definition.replace(prefix, 'platform-'), context));
+  for (const [action, resource] of [['DescribeTasks', task], ['DescribeServices', service],
+    ['DeleteService', service], ['ListTagsForResource', definition]]) {
+    assert.ok(allowed('ecs:' + action, resource, owned));
+    assert.ok(!allowed('ecs:' + action, resource, request));
+    assert.ok(!allowed('ecs:' + action, resource.replace(prefix, 'platform-'), owned));
+  }
+  assert.ok(!allowed('ecs:DeleteService', service.replace(prefix + 'socket', 'platform'), owned));
+  for (const action of ['ecs:ListTasks', 'ecs:ListServices']) {
+    assert.ok(allowed(action, '*', { 'ecs:cluster': cluster }));
+    assert.ok(!allowed(action, '*', { 'ecs:cluster': cluster.replace(prefix, 'platform-') }));
+    assert.ok(!allowed(action, '*', {}));
+  }
+  const grants = statements.flatMap(s => s.Action);
+  for (const action of ['RunTask', 'StartTask', 'CreateService', 'UpdateService', 'StopTask',
+    'ExecuteCommand', 'DescribeTaskDefinition', 'DeregisterTaskDefinition', 'UntagResource']) {
+    assert.ok(!grants.includes('ecs:' + action));
+  }
+});
+
+test('broker placement grants require the application cluster, service, task revision and ownership tags', () => {
+  const broker = projectEcsBrokerStatements(options);
+  for (const [action, tags] of [['ecs:CreateService', request], ['ecs:UpdateService', owned]]) {
+    const context = { ...tags, 'ecs:task-definition': definition };
+    assert.ok(allowed(action, service, context, broker));
+    assert.ok(!allowed(action, service.replace(prefix, 'platform-'), context, broker));
+    assert.ok(!allowed(action, service.replace(prefix + 'socket', 'other'), context, broker));
+    assert.ok(!allowed(action, service, { ...tags, 'ecs:task-definition': definition.replace(prefix, 'worker-') }, broker));
+    for (const key of Object.keys(context)) assert.ok(!allowed(action, service, { ...context, [key]: undefined }, broker));
+  }
+  assert.ok(allowed('ecs:TagResource', service, { 'ecs:CreateAction': 'CreateService' }, broker));
+  assert.ok(!allowed('ecs:TagResource', service, request, broker));
+  assert.ok(!allowed('ecs:DescribeClusters', cluster.replace(prefix, 'platform-'), {}, broker));
+  assert.ok(allowed('ecs:DescribeServices', service, {}, broker));
+  for (const s of broker.filter(s => s.Resource === '*')) {
+    assert.ok(s.Action.every(a => /^(ecs|ec2|elasticloadbalancing):Describe/.test(a)));
+    assert.equal(s.Condition.StringEquals['aws:RequestedRegion'], region);
+  }
+  assert.deepEqual(broker.filter(s => s.Action === 'iam:PassRole'), [{ Effect: 'Allow', Action: 'iam:PassRole',
+    Resource: 'arn:aws:iam::' + account + ':role/factory/' + scope + '/work/' + prefix + 'e???????',
+    Condition: { StringEquals: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' } } }]);
 });
 
 test('workload logs require the reserved group name and protected ownership tags', () => {

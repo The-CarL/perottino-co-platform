@@ -7,6 +7,7 @@ import { capabilitiesFor, useCapability, capabilityFields } from './company-capa
 import { withSpan, operationEvent, operationFailure, spanAttributes } from './telemetry.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { roleDiagnostics } from './role-diagnostics.mjs';
+import { ecsDiagnostics } from './ecs-diagnostics.mjs';
 import { retirementTeam } from './headcount.mjs';
 import { isChiefExecutive } from './executive.mjs';
 import { inferenceSettings, inferenceActivity, settingRanges } from './company-settings.mjs';
@@ -471,11 +472,15 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
                 return {error:'The previous dismissal lacked a confirmed team. Check the directory before deciding again.'};
               // Deterministic field failures are safe to reuse within this turn.
               // Never infer success or suppress a retry from an uncertain write.
-              if (decision.op==='application.role') {
+              if (decision.op==='application.role' || decision.op==='application.ecs') {
+                const roles=decision.op==='application.role';
+                const diagnostics=roles ? roleDiagnostics : ecsDiagnostics;
                 const prior=earlier.find(step=>step.decision.op===decision.op &&
-                  Object.hasOwn(roleDiagnostics,step.result?.code) &&
-                  !['ROLE_DENIED','ROLE_CONFLICT'].includes(step.result.code) && isDeepStrictEqual(step.decision.input,decision.input));
-                if (prior) return {code:prior.result.code,error:'Same invalid request. Change the field before retrying. '+roleDiagnostics[prior.result.code]};
+                  Object.hasOwn(diagnostics,step.result?.code) &&
+                  (roles ? !['ROLE_DENIED','ROLE_CONFLICT'].includes(step.result.code) : step.result.code==='ECS_INPUT') &&
+                  isDeepStrictEqual(step.decision.input,decision.input));
+                if (prior) return {code:prior.result.code,...(!roles && {outcome:'rejected'}),
+                  error:'Same invalid request. Change the field before retrying. '+diagnostics[prior.result.code]};
               }
               return await applyTool(unit,ctx,toolCommand,browse,signal,requestId,decision);
             }
@@ -497,6 +502,11 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
               }
               if (decision.op==='application.role' && Object.hasOwn(roleDiagnostics,error.code))
                 return {code:error.code,error:roleDiagnostics[error.code]};
+              if (decision.op==='application.ecs' && Object.hasOwn(ecsDiagnostics,error.code)) {
+                const outcome=error.code==='ECS_UNKNOWN' ? 'unknown' : 'rejected';
+                spanAttributes({outcome:outcome==='unknown'?'uncertain':'error'});
+                return {code:error.code,outcome,error:ecsDiagnostics[error.code]};
+              }
               if (decision.op==='employee.hire' && hiringErrors.has(error.code))
                 return {code:error.code,error:hiringErrors.get(error.code)};
               if (decision.op.startsWith('reorg.') && reorgErrors.has(error.code))

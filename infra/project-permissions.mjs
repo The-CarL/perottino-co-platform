@@ -1,3 +1,5 @@
+import { projectBalancingStatements } from './project-balancing.mjs';
+import { projectServiceStatements, projectServiceRuntimeStatements } from './project-services.mjs';
 import { projectPassRoleStatements, projectBoundaryStatements } from './project-roles.mjs';
 import { projectDataStatements } from './project-data.mjs';
 import { projectComputeStatements } from './project-compute.mjs';
@@ -7,7 +9,7 @@ import { projectEventStatements, projectEventRuntimeStatements } from './project
 import { createHash } from 'node:crypto';
 import { Token } from 'aws-cdk-lib';
 import { infrastructureNames } from './naming.mjs';
-import { projectNetworkStatements } from './project-network.mjs';
+import { projectNetworkStatements, projectNetworkDiscovery } from './project-network.mjs';
 
 const allow = (Action, Resource, Condition) => ({ Effect: 'Allow', Action, Resource, ...(Condition && { Condition }) });
 const namespaced = (service, names) => names.split(/\s+/).map(name => service + ':' + name);
@@ -151,7 +153,37 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
       'PutImageTagMutability PutLifecyclePolicy StartImageScan UploadLayerPart'), registry, owned),
   ];
   const rest = 'arn:aws:apigateway:' + region + '::/restapis';
+  // Lifecycle families are safe to expand on reserved, already-owned
+  // resources. Keep creation, service delegation, publication and ownership
+  // changes on separate grants. Never give a caller a general tagging right.
+  const machine = app('states', 'stateMachine:');
   const publicApi = [
+    allow(['states:CreateStateMachine','states:TagResource'], machine,
+      { StringEquals: request, StringEqualsIfExists: existing }),
+    allow(namespaced('states', 'DescribeStateMachine* ListStateMachineAliases ListStateMachineVersions UpdateStateMachine* DeleteStateMachine* ' +
+      'CreateStateMachineAlias PublishStateMachineVersion StartExecution StartSyncExecution ListExecutions ListTagsForResource'),
+      machine, owned),
+    // Execution ARNs include the state machine name and do not inherit tags.
+    allow(namespaced('states', 'DescribeExecution DescribeStateMachineForExecution GetExecutionHistory StopExecution RedriveExecution'),
+      app('states', 'execution:') + ':*'),
+    allow([
+      'dynamodb:DescribeTable*', 'dynamodb:ListTagsOfResource', 'dynamodb:GetResourcePolicy', 'dynamodb:*Item',
+      'dynamodb:Query', 'dynamodb:Scan', 'dynamodb:UpdateTimeToLive', 'dynamodb:UpdateContinuousBackups',
+      'lambda:GetFunction*', 'lambda:List*ByFunction', 'lambda:Invoke*', 'lambda:UpdateFunction*',
+      'ecr:DescribeImage*', 'ecr:GetImage*', 'ecr:Batch*', 'ecr:ListImages', 'ecr:PutImage*', 'ecr:*LayerUpload',
+      'sqs:GetQueue*', 'sqs:*Message*', 'sns:GetTopicAttributes', 'sns:ListSubscriptionsByTopic', 'sns:Publish*',
+      'logs:DescribeMetricFilters', 'logs:GetLogGroupFields', 'logs:ListTags*', 'logs:*RetentionPolicy',
+      'logs:PutMetricFilter', 'logs:DeleteMetricFilter',
+      'cloudformation:DescribeStackResource*', 'cloudformation:ListStackResources', 'cloudformation:GetTemplate*',
+      'cloudformation:DetectStackDrift', 'cloudformation:DetectStackResourceDrift',
+    ], [table, fn, registry, queue, topic, logs, stack, app('logs','log-group:/aws/codebuild/'),
+      app('logs','log-group:/ecs/')], owned),
+    // Object APIs apply only to the per-installation bucket names in this account.
+    allow(namespaced('s3', 'GetObject* ListMultipartUploadParts PutObjectTagging PutObjectVersionTagging ' +
+      'DeleteObjectTagging DeleteObjectVersionTagging RestoreObject'),
+      bucket+'/*', { StringEquals:s3Owner }),
+    allow(namespaced('s3', 'GetBucket* ListBucket* GetEncryptionConfiguration GetLifecycleConfiguration ' +
+      'GetMetricsConfiguration PutMetricsConfiguration'),bucket,{StringEquals:s3Owner}),
     // REST APIs have generated IDs. Their child resources inherit the API's
     // IAM tags. No generic /tags, domain, account, VPC link or API mapping writes.
     allow('apigateway:POST', rest, create),
@@ -177,7 +209,8 @@ function managedPolicy(options, purpose, Statement) {
 // attached to the worker. The authenticated manager attaches it only to app roles.
 export function applicationRolePolicy(options) {
   const context = {...options, ...projectDeploymentAccess(options)};
-  return managedPolicy(options, 'application-runtime', projectBoundaryStatements(context));
+  return managedPolicy(options, 'application-runtime', [...projectBoundaryStatements(context), ...projectServiceRuntimeStatements(context),
+    allow('lambda:InvokeFunction', 'arn:aws:lambda:'+options.region+':'+options.account+':function:'+context.prefix+'*')]);
 }
 
 export function projectManagedPolicies(options) {
@@ -186,7 +219,7 @@ export function projectManagedPolicies(options) {
   const network = projectNetworkStatements(context);
   const dns = projectDnsAccess(context);
   const extra = [
-    ...projectComputeStatements(context), ...projectDataStatements(context),
+    projectNetworkDiscovery(context), ...projectComputeStatements(context), ...projectDataStatements(context),
     ...projectEventStatements(context), ...projectPassRoleStatements(context),
     ...projectEdgeStatements({...context,domain:dns.domain}), ...dns.statements,
   ];
@@ -198,7 +231,8 @@ export function projectManagedPolicies(options) {
     if (target) target.push(statement);
     else bins.push([statement]);
   }
-  const groups = {storage, services, api:publicApi, network};
+  const groups = { storage, services, api:publicApi, network,
+    balancing:projectBalancingStatements(context), integration:projectServiceStatements(context) };
   bins.forEach((items,i)=>{groups['workloads-'+(i+1)] = items;});
   if (Object.keys(groups).length>10) throw new Error('Too many employee managed policies');
   return Object.entries(groups).map(([purpose,statements])=>managedPolicy(options,'employee-'+purpose,statements));

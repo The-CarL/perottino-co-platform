@@ -10,15 +10,17 @@ const sortKey = /^\d{13}#[a-f0-9]{64}$/;
 const problem=(status,message)=>Object.assign(new Error(message),{status});
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-// Only a provider rejection of a real IAM operation belongs in this index.
+// Only a provider rejection of a real AWS operation belongs in this index.
 // Validation errors, missing configuration and employee policy checks stay separate.
-export async function recordRoleDenial({records,actor,requestId,error}) {
+export async function recordApplicationDenial({records,actor,op,requestId,error}) {
   const denial=error?.awsDenial;
-  if (error?.status!==403 || !validDenials([denial]) || !denial.action.startsWith('iam:')) return;
+  if (error?.status!==403 || !validDenials([denial])) return;
+  const services=op==='application.role' ? ['iam'] : ['ecs','ec2','elasticloadbalancing'];
+  if (!services.includes(denial.action.split(':')[0])) return;
   operationFailure('aws.denied',{agent_id:actor,work_id:activeEmployeeTurn()?.turnId,status:'denied',
     awsAction:denial.action,awsResource:denial.resourceId,reason:denial.reasonCode});
   const rows=eventRows('aws.denied',{actor,employeeId:actor,status:'denied',...denial},
-    ['application.role',requestId,denial.action,denial.resourceId]);
+    [op,requestId,denial.action,denial.resourceId]);
   // Preserve the original rejection even if activity storage is unavailable.
   try {
     if (!await records.transact(rows) && !await records.get(rows[0].pk,rows[0].sk)) throw problem(503,'Activity conflict.');

@@ -16,13 +16,15 @@ Use the target region in `AWS_REGION` and the task credentials already provided.
 | Infrastructure and releases | Named CloudFormation stacks, Lambda functions, versions and aliases, DynamoDB tables and project logs. Use the supplied Lambda execution role or a scoped application role. Check the current alias and record the previous version before moving traffic. |
 | Messaging and images | SQS queues, SNS topics with subscriptions to company queues, and ECR repositories under the supplied project prefix. Keep policies private. |
 | Public routing | A regional API Gateway REST API with ownership tags at creation. Use the generated execute-api hostname. Use the scoped Lambda permission for the calling API and source account. |
+| Persistent HTTP or WebSocket connections | [ECS Fargate with an application or network load balancer](#run-a-public-fargate-service). Use HTTPS or TLS for secure WebSockets (WSS). |
 | Accounts and secrets | Cognito user pools, clients, groups and MFA. Include all ownership tags on pool updates. Use Secrets Manager only under `PEROTTINO_PROJECT_SECRET_PREFIX` with default encryption and no replicas. |
 | Messaging across components | EventBridge custom bus and rule names both start with `PEROTTINO_PROJECT_AWS_PREFIX`. Include tags on every PutRule. Target only project SQS queues or SNS topics with an appropriate destination policy. |
+| Workflows and streams | Step Functions state machines, Kinesis Data Streams, DynamoDB Streams and SQS dead-letter queue redrive. See [workflows and monitoring](#workflows-and-monitoring). |
 | Database and shared storage | Where available, encrypted Aurora PostgreSQL Express under `PEROTTINO_PROJECT_RDS_PREFIX` with VPC networking disabled and IAM authentication. Allow room for the writer suffix `-instance-1` in 63 characters. Encrypted EFS supports IAM/TLS endpoints and access points, subject to client support. No mount targets in existing networks. |
-| Managed builds | CodeBuild projects with the standard prefix and ownership tags. Use an unprivileged Linux container, `aws/codebuild/standard:7.0`, small or medium general compute, `NO_SOURCE`, an inline buildspec and default encryption. Fetch inputs from project storage. Precreate the tagged `/aws/codebuild/<project-name>` log group. Replace the project to change its configuration. VPC, batch and EFS attachments are excluded. |
+| Managed builds | CodeBuild projects with the standard prefix and ownership tags. Use an unprivileged Linux container, `aws/codebuild/standard:7.0`, small, medium or large general compute, `NO_SOURCE`, an inline buildspec and default encryption. Fetch inputs from project storage. Precreate the tagged `/aws/codebuild/<project-name>` log group. Replace the project to change its configuration. VPC, batch and EFS attachments are excluded. |
 | Dedicated server | A small EC2 web host inside your team's newly created network when managed options don't meet the need. See the isolation rules below. |
 
-Prefer managed services with low idle cost. Compare operational load, latency, limits, usage costs and recovery before choosing. Function URLs support HTTP, including response streaming. They cannot host a persistent WebSocket server. Use the REST API when you need gateway routing. V2 HTTP and WebSocket API resources have different ownership rules and are outside this grant. ECS permissions cover tagged cluster creation, inspection and removal. Application task launches, ECS services, load balancers, App Runner and Amplify fall outside these grants. Preserve existing networks, shared resources, other DNS zones, platform secrets and IAM settings. Never add ownership tags to claim an existing resource. If a capability is essential, evaluate feasible alternatives and document the specific unmet requirement for the lead.
+Prefer managed services with low idle cost. Compare latency, limits, recovery and running costs. Function URLs support HTTP response streaming. Use a persistent server for WebSockets. API Gateway V2, App Runner and Amplify are outside these grants. Preserve existing networks, shared resources, other DNS zones, platform secrets and IAM settings. Never add ownership tags to claim an existing resource. If a capability is essential, evaluate feasible alternatives and document the specific unmet requirement for the lead.
 
 ## Discover available tools
 
@@ -30,9 +32,17 @@ Call `capabilities.list` for current actions and configured integrations. Read t
 
 ## Application roles
 
-Use `application.role` from a network-enabled workspace when the default Lambda role is insufficient or a build needs a service role. Supply `operation=ensure`, a stable lowercase application `name` (up to 40 letters, digits and hyphens, beginning with a letter), `service` (`lambda`, `codebuild` or `ecs`), and the projects Git `commit` (full SHA), `branch` and `author`. Use the returned `roleArn` for the matching AWS service. Save its `roleId` for retirement. Retry propagation delays with the same name and service. A role grants no new provisioning authority.
+Use `application.role` from a network-enabled workspace for a scoped runtime role. Supply `operation=ensure`, a stable lowercase application `name` (up to 40 letters, digits and hyphens, beginning with a letter), `service` (`lambda`, `codebuild`, `ecs` or `states`), and the projects Git `commit` (full SHA), `branch` and `author`. Use the returned `roleArn` for the matching AWS service. Save its `roleId` for retirement. Retry propagation delays with the same name and service. A role grants no new provisioning authority. [Command examples](RESIDENT-TOOLS.md#deploy-a-fargate-service)
 
 For the application role to access an owned secret, EFS filesystem or Express database, set the resource tag `perottino:application` to that exact application name at creation. Use the database user `app` for the runtime and grant it only the necessary SQL privileges. Keep secret values out of commands, build logs and handoffs. When retiring the workload, remove consumers first. Use `operation=delete` with the original name, service and role ID.
+
+## Workflows and monitoring
+
+Use `PEROTTINO_PROJECT_AWS_PREFIX` for new state machines, streams, vector buckets, dashboards, alarms and custom metric namespaces. Include the base ownership tags and release provenance at creation. Verify support for tagging and the requested operation in the target region before depending on it.
+
+- **Step Functions.** Use `application.role` with `service=states`. Pass the returned ARN as `--role-arn` to `aws stepfunctions create-state-machine` together with `--name`, `--definition file://workflow.json` and `--tags file://tags.json` (lowercase `key` and `value`). Keep the definition in the app repository. The role can invoke project Lambda functions, read and write project S3 objects and DynamoDB items, and send project SQS messages. Pin these destinations in the definition. Bound retries, use idempotent writes and keep sensitive payloads out of execution history. Record the machine and execution ARNs. Check status and history before stopping, redriving or starting another Standard execution.
+- **Data.** Use owned Kinesis streams for record writes and shard reads. Set retention and monitor consumer lag. Scoped application roles can also use DynamoDB Streams, PartiQL and S3 Vectors index data. Workers can manage vector buckets and indexes, create DynamoDB backups and redrive an owned SQS dead-letter queue to its project source. Verify the destination and fix the original failure first. AppSync schema and resolver work requires an already provisioned, ownership-tagged GraphQL API.
+- **Operations.** Publish regional metrics with `aws cloudwatch put-metric-data` or a scoped application role. Use low-cardinality dimensions. Include ownership tags on `PutMetricAlarm` and use only project SNS topics for alarm, OK and insufficient-data actions. Verify delivery through the subscription. Check named alarms and their history. Use short time windows for Logs Insights queries against tagged app log groups. Avoid account-wide metric searches. Application roles can emit X-Ray traces. Keep customer data out of telemetry.
 
 ## Protect the account and users
 
@@ -40,7 +50,42 @@ Use a distinct suffix and record the full identifiers of the resources you creat
 
 Expose only intended public routes. Use HTTPS, authorize private operations server-side, validate input, bound payloads, rate-limit abuse and check error handling. Use synthetic data for prototypes. Keep credentials, private messages and personal information out of public responses, source, logs and images. Test allowed and rejected requests. Limit lifetime, idle cost and blast radius, then check for resources left by unsuccessful changes.
 
-For an EC2 host, use native tagged creation calls for a new VPC, subnet, internet gateway, explicit route table and security group. Never use an existing VPC or its defaults. Use an Amazon Linux public AMI, default tenancy, on-demand t3 or t4g nano or micro, IMDSv2 required and encrypted gp3 up to 30 GiB. Apply `TagSpecifications` to the instance, its volume and a new network interface at launch. No instance profile or SSH key is supplied. Open only required web ports, terminate TLS, keep administration private and tear down temporary hosts, disks and networking. Favor serverless HTTPS whenever possible.
+For an EC2 host, use native tagged creation calls for a new VPC, subnet, internet gateway, explicit route table and security group. Never use an existing VPC or its defaults. Use an Amazon Linux public AMI, default tenancy, on-demand t3 or t4g from nano through large or c7i, c7g, m7i or m7g large, IMDSv2 required and encrypted gp3 up to 128 GiB. Apply `TagSpecifications` to the instance, its volume and a new network interface at launch. No instance profile or SSH key is supplied. Open only required web ports, terminate TLS, keep administration private and tear down temporary hosts, disks and networking. Favor serverless HTTPS whenever possible.
+
+## Run a public Fargate service
+
+The installation needs `AWSServiceRoleForECS` and `AWSServiceRoleForElasticLoadBalancing`. Report a missing service-linked role to the operator. Budget for running tasks, public IPv4 addresses, load balancer hours, traffic and logs, including idle time. Use native AWS commands or project IaC for the resources below. Use [`application.ecs`](RESIDENT-TOOLS.md#deploy-a-fargate-service) for service creation and updates.
+
+### Package an image without Docker
+
+Create a tagged private ECR repository named `$PEROTTINO_PROJECT_AWS_PREFIX` plus the app suffix. Push from the employee shell. The scoped CodeBuild and ECS roles have pull access. The employee image has no Docker daemon. One option is the standalone `crane` CLI from `google/go-containerregistry`. Pin and verify the Linux binary in your project's build setup. Run `crane append --help` to check availability.
+
+For a bundled Node app, stage only the release files under `dist/app/`, including `server.mjs`. Set `repo` to the repository name, `commit` to the reviewed SHA and `base` to a trusted Node image reference pinned by digest. This Bash example uses a temporary registry login and publishes one Linux x86-64 image.
+
+```bash
+(
+  set -euo pipefail
+  registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com"
+  tmp=$(mktemp -d)
+  trap 'rm -f "$tmp/config.json" "$tmp/layer.tar.gz" && rmdir "$tmp"' EXIT
+  export DOCKER_CONFIG="$tmp"
+  tar --owner=1000 --group=1000 -C dist -czf "$tmp/layer.tar.gz" app
+  aws ecr get-login-password | crane auth login "$registry" --username AWS --password-stdin
+  crane append --platform linux/amd64 -b "${base:?}" -f "$tmp/layer.tar.gz" -t "$registry/${repo:?}:${commit:?}"
+  aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$commit" \
+    --query 'imageDetails[0].imageDigest' --output text
+)
+```
+
+Use the full `registry/repository@sha256:…` reference in the task definition. Set the command to `["node","/app/server.mjs"]` and use an unprivileged user with read access to those files. Keep login output, credentials and unrelated workspace files out of the layer.
+
+### Connect HTTPS and WSS
+
+1. Use a new tagged project VPC with an internet gateway, explicit routes and two public subnets in distinct Availability Zones. Tag the security groups and their rules at creation. Use one group for the public listener on port 443 and another for the tasks. Permit the task and health check ports only from the load balancer group. Tasks receive public IPs for outbound connections including ECR and logs. Verify direct inbound access is blocked.
+2. With `aws elbv2`, create an internet-facing ALB and an `ip` target group in this VPC. For both names use `PEROTTINO_PROJECT_BALANCER_PREFIX` plus a unique 1–15 character suffix of letters, digits and internal hyphens. Tag the balancer, group, listener and any rules on creation. Check every subnet, security group, certificate, target and forwarding destination yourself. ELB permissions on the changed resource do not verify ownership of those references. Never attach shared networks or targets.
+3. Use an HTTPS listener forwarding to the app's HTTP/1.1 port for WebSocket upgrades. For transport-level routing, use an NLB with a security group at creation, a TLS listener and TCP targets. Attach the issued `PEROTTINO_PROJECT_CERTIFICATE_ARN` only in its region (`us-east-1`). Choose one unused child label covered by it. Configure a health endpoint, a suitable idle timeout and application heartbeats.
+4. Attach the target group to exactly one project load balancer before [submitting the service](RESIDENT-TOOLS.md#deploy-a-fargate-service). ECS manages task registration. Verify service stability and healthy targets. Publish a [record-only DNS stack](#publish-a-custom-hostname) with a CNAME from the chosen child name to the balancer's DNS name. The generated ELB hostname is outside the wildcard certificate.
+5. Test HTTPS and `wss://` on the public name. Verify the TLS chain, authorized upgrade, rejected origins and unauthorized requests, two-way messages and reconnect after a task replacement. Keep shared state outside the tasks. Record the image digest, task revision, service, network and DNS resources, responsible employee and rollback steps.
 
 ## Prove the public path
 
@@ -60,7 +105,7 @@ aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outp
 
 ## Publish a custom hostname
 
-Use the generated AWS HTTPS URL while the optional child zone or TLS endpoint is unavailable. When `PEROTTINO_PROJECT_ZONE_ID` is set, create a separate CloudFormation stack for records below `PEROTTINO_PROJECT_DOMAIN`. Check the chosen name is available and the destination is yours. In `records.json` declare only `AWS::Route53::RecordSet` resources, using the supplied zone ID as `HostedZoneId`. The allowed types are A, AAAA, CNAME, TXT and CAA. Leave the zone apex, delegations, wildcard names and certificate validation records alone.
+For Lambda or API Gateway, use the generated AWS HTTPS URL while the optional child zone or TLS endpoint is unavailable. When `PEROTTINO_PROJECT_ZONE_ID` is set, create a separate CloudFormation stack for records below `PEROTTINO_PROJECT_DOMAIN`. Check the chosen name is available and the destination is yours. In `records.json` declare only `AWS::Route53::RecordSet` resources, using the supplied zone ID as `HostedZoneId`. The allowed types are A, AAAA, CNAME, TXT and CAA. Leave the zone apex, delegations, wildcard names and certificate validation records alone.
 
 For a new name, set `suffix` to the project's unique suffix and prepare the same provenance tags as above. Use the dedicated DNS role explicitly.
 
@@ -77,7 +122,7 @@ To update a name after confirming ownership, use `update-stack` with the same fl
 
 When `PEROTTINO_PROJECT_CERTIFICATE_ARN` is set, reuse the platform ACM certificate for a single label such as `game.$PEROTTINO_PROJECT_DOMAIN`. Check its status and covered names with `aws acm describe-certificate --region us-east-1 --certificate-arn "$PEROTTINO_PROJECT_CERTIFICATE_ARN"`. Include the ARN and exact alias in the endpoint configuration you propose. Keep the validation CNAME intact. Never request a duplicate certificate or try to retrieve a private key. The wildcard excludes the bare zone and nested names.
 
-DNS alone cannot establish HTTPS. A CNAME directly to a Lambda URL does not give the app a valid custom-domain certificate. Use a mapped HTTPS site when available. Otherwise propose an endpoint with the exact alias to the operator. Verify public DNS, TLS, content and access to protected routes before sharing a link.
+DNS alone cannot establish HTTPS. A CNAME directly to a Lambda URL does not give the app a valid custom-domain certificate. Use a mapped HTTPS site for Lambda or [a project load balancer](#connect-https-and-wss) for Fargate. Verify public DNS, TLS, content and access to protected routes before sharing a link.
 
 ## Publish a mapped HTTPS site
 

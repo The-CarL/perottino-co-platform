@@ -27,10 +27,12 @@ export function projectRoleStatements(options) {
 
 // PassRole cannot reliably filter on tags. Only roles from the manager's
 // exclusive path, with the right service discriminator, may reach each service.
-export function projectPassRoleStatements(options) {
+export function projectPassRoleStatements(options, services = Object.keys(roleServices)) {
   const { base, suffixLength } = roleNamespace(options);
-  return Object.values(roleServices).map(({code,principal}) =>
-    allow('iam:PassRole',base + code + '?'.repeat(suffixLength),{ StringEquals:{ 'iam:PassedToService':principal } }));
+  return services.map(service => {
+    const { code, principal } = roleServices[service];
+    return allow('iam:PassRole',base + code + '?'.repeat(suffixLength),{ StringEquals:{ 'iam:PassedToService':principal } });
+  });
 }
 
 // The destination requires its existing, non-removable permissions boundary.

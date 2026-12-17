@@ -68,7 +68,7 @@ test('the manager only provisions fixed-boundary roles and the employee can only
     'DeleteRolePermissionsBoundary','UntagRole','PassRole']) assert.equal(grant(action),undefined,action);
   assert.ok(manager.every(s=>s.Resource===arn+prefix+'????????'));
   assert.ok(worker.every(s=>s.Action==='iam:PassRole' && s.Resource.startsWith(arn+prefix)));
-  for(const [code,principal] of [['l','lambda'],['e','ecs-tasks'],['b','codebuild']]) {
+  for(const [code,principal] of [['l','lambda'],['e','ecs-tasks'],['b','codebuild'],['s','states']]) {
     const rule=worker.find(s=>s.Resource===arn+prefix+code+'???????');
     assert.deepEqual(rule?.Condition,{StringEquals:{'iam:PassedToService':principal+'.amazonaws.com'}});
   }
@@ -103,8 +103,21 @@ test('the approved application policy is limited to workload data, image pulls a
   assert.throws(()=>createProjectRoles({...env,PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:'*'}),/Invalid/);
 });
 
+test('the ECS execution role can pull owned application images and write task logs without deployment rights', () => {
+  const grants = projectBoundaryStatements(settings);
+  const actions = grants.flatMap(g => g.Action);
+  const ecr = grants.find(g => [g.Action].flat().includes('ecr:BatchGetImage'));
+  assert.deepEqual(ecr.Action, ['ecr:BatchCheckLayerAvailability','ecr:BatchGetImage','ecr:GetDownloadUrlForLayer']);
+  assert.equal(ecr.Resource, 'arn:aws:ecr:' + region + ':' + account + ':repository/' + prefix + '*');
+  for (const [key, value] of Object.entries(tags)) assert.equal(ecr.Condition.StringEquals['aws:ResourceTag/' + key], value);
+  const streams = 'arn:aws:logs:' + region + ':' + account + ':log-group:/ecs/' + prefix + '*:log-stream:*';
+  const logs = grants.find(g => [g.Resource].flat().includes(streams));
+  assert.deepEqual(logs.Action, ['logs:CreateLogStream','logs:PutLogEvents']);
+  assert.ok(!actions.some(a => /^(ecs:|iam:|ecr:Put|ecr:Upload|logs:Get)/.test(a)));
+});
+
 test('exact service trust, ownership and actor provenance survive ensure and retry',async()=>{
-  for (const [service,principal,code] of [['lambda','lambda','l'],['ecs','ecs-tasks','e'],['codebuild','codebuild','b']]) {
+  for (const [service,principal,code] of [['lambda','lambda','l'],['ecs','ecs-tasks','e'],['codebuild','codebuild','b'],['states','states','s']]) {
     const mock=fixture();
     const first=await mock.use({...input,service});
     assert.equal(first.state,'ready');
@@ -126,7 +139,8 @@ test('exact service trust, ownership and actor provenance survive ensure and ret
     if(service!=='lambda') {
       assert.equal(trusted[0].Condition.StringEquals['aws:SourceAccount'],account);
       assert.equal(trusted[0].Condition.ArnLike['aws:SourceArn'],service==='ecs' ?
-        'arn:aws:ecs:'+region+':'+account+':*' : 'arn:aws:codebuild:'+region+':'+account+':project/'+prefix+'*');
+        'arn:aws:ecs:'+region+':'+account+':*' : service==='states' ? 'arn:aws:states:'+region+':'+account+':stateMachine:'+prefix+'*' :
+          'arn:aws:codebuild:'+region+':'+account+':project/'+prefix+'*');
     }
     assert.deepEqual(await mock.use({...input,service,requestId:'retry',commit:'b'.repeat(40)}),first);
     assert.equal(mock.calls.filter(([op])=>op==='AttachRolePolicy').length,1);

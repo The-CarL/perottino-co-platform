@@ -125,14 +125,21 @@ test('employee policies are immutable, regional and fit both IAM quotas', () => 
       assert.ok(p.document.Statement.length);
       for (const s of p.document.Statement.filter(s=>s.Effect==='Allow')) {
         for (const action of [s.Action].flat()) {
-          assert.doesNotMatch(action,/[*?]|^(?:route53|organizations|sts):/);
+          assert.doesNotMatch(action,/^[^:]*[*?]|^(?:route53|organizations|sts):|:[*]$/);
+          if (/[*?]/.test(action)) {
+            assert.match(action,/^(?:kinesis|dynamodb|s3vectors|appsync|s3|states|lambda|ecr|sqs|sns|logs|cloudformation):/);
+            assert.ok(![s.Resource].flat().includes('*'));
+            const conditions=s.Condition?.StringEquals;
+            if(action.startsWith('s3:')) assert.equal(conditions['s3:ResourceAccount'],config.account);
+            else for (const [k,v] of Object.entries(access.tags)) assert.equal(conditions['aws:ResourceTag/'+k],v);
+          }
           if(action.startsWith('iam:')) {
             assert.equal(action,'iam:PassRole');
             assert.ok(s.Resource.startsWith('arn:aws:iam::'+config.account+':role/factory/'+config.scope+'/work/'));
-            assert.ok(['lambda','codebuild','ecs-tasks'].some(k=>k+'.amazonaws.com'===s.Condition.StringEquals['iam:PassedToService']));
+            assert.ok(['lambda','codebuild','ecs-tasks','states'].some(k=>k+'.amazonaws.com'===s.Condition.StringEquals['iam:PassedToService']));
           }
           if(action.startsWith('secretsmanager:'))assert.ok([s.Resource].flat().filter(a=>a.includes(':secretsmanager:')).every(a=>a.endsWith(':secret:/factory/'+config.scope+'/projects/*')));
-          if ([s.Resource].flat().includes('*')) assert.match(action,/^(?:logs:DescribeLogGroups|ec2:Describe\w+|ecr:GetAuthorizationToken|cognito-idp:CreateUserPool|elasticfilesystem:CreateFileSystem)$/);
+          if ([s.Resource].flat().includes('*')) assert.match(action,/^(?:logs:DescribeLogGroups|cloudwatch:PutMetricData|ecs:List(?:Services|Tasks)|elasticloadbalancing:Describe\w+|ec2:Describe\w+|ecr:GetAuthorizationToken|cognito-idp:CreateUserPool|elasticfilesystem:CreateFileSystem)$/);
         }
       }
     }
@@ -182,4 +189,44 @@ test('DNS, the platform, prior app namespace and unrelated infrastructure are ou
   const [subscribe]=occurrences(worker,'sns:Subscribe');
   assert.equal(subscribe.Condition.StringEquals['sns:Protocol'],'sqs');
   assert.equal(subscribe.Condition.StringLike['sns:Endpoint'],arnFor('sqs',access.prefix+'*'));
+});
+
+test('workflow roles, state machines and executions stay inside the project namespace', () => {
+  const machine = arnFor('states', 'stateMachine:' + access.prefix + '*');
+  const execution = arnFor('states', 'execution:' + access.prefix + '*:*');
+  const [create] = occurrences(worker, 'states:CreateStateMachine');
+  assert.equal(create.Resource, machine);
+  for (const [k,v] of Object.entries(access.tags)) {
+    assert.equal(create.Condition.StringEquals['aws:RequestTag/'+k],v);
+    assert.equal(create.Condition.StringEqualsIfExists['aws:ResourceTag/'+k],v);
+  }
+  for (const action of ['states:StartExecution','states:StartSyncExecution','states:UpdateStateMachine*']) {
+    const [grant]=occurrences(worker,action);
+    assert.equal(grant.Resource,machine);
+    assert.deepEqual(grant.Condition.StringEquals,create.Condition.StringEqualsIfExists);
+  }
+  for (const action of ['states:DescribeExecution','states:StopExecution','states:RedriveExecution'])
+    assert.deepEqual(occurrences(worker, action).map(g=>g.Resource),[execution]);
+  const roleGrants=occurrences(worker,'iam:PassRole').filter(s=>s.Condition.StringEquals['iam:PassedToService']==='states.amazonaws.com');
+  assert.equal(roleGrants.length,1);
+  assert.ok(roleGrants[0].Resource.endsWith('/work/'+access.prefix+'s???????'));
+  assert.ok(!worker.flatMap(s=>s.Action).includes('states:UntagResource'));
+});
+
+test('scoped wildcard families never grant account changes or access to the platform', () => {
+  const match=(value,pattern)=>new RegExp('^'+pattern.split('*').map(x=>x.replaceAll('.','\\.')).join('.*')+'$','i').test(value);
+  for (const grant of worker.filter(g=>g.Effect==='Allow')) {
+    for (const pattern of [grant.Action].flat().filter(a=>a.includes('*'))) {
+      for (const blocked of ['s3:PutBucketPolicy','s3:PutBucketAcl','s3:PutObjectAcl','ecr:SetRepositoryPolicy',
+        'lambda:AddPermission','iam:PassRole','iam:CreateRole','ecs:RunTask','sns:AddPermission','sns:Subscribe',
+        'dynamodb:PutResourcePolicy','states:TagResource','logs:PutAccountPolicy','cloudformation:SetStackPolicy'])
+        assert.ok(!match(blocked,pattern),pattern+' matches '+blocked);
+      for (const resource of [grant.Resource].flat()) {
+        assert.ok(!match(arnFor('ecs','cluster/platform'),resource));
+        assert.ok(!match(arnFor('lambda','function:owner-api'),resource));
+        assert.ok(!match(arnFor('dynamodb','table/platform'),resource));
+        assert.ok(!match('arn:aws:s3:::personal-site/file',resource));
+      }
+    }
+  }
 });

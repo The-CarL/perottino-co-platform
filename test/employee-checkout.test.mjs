@@ -31,7 +31,7 @@ test('an employee has the same checkout on timer, peer chat, and company mail pu
   configure(t, {
     PEROTTINO_WORKSPACE:dir, AGENT_ID:'ada', GH_TOKEN:'fixture-writer',
     PEROTTINO_WORKSPACE_SOCKET:'/tmp/fixture.sock', PEROTTINO_PROJECT_DOMAIN:'apps.example.test',
-    PEROTTINO_PROJECT_CUSTOMER_AUTH:'{"clientId":"public-test"}',
+    PEROTTINO_PROJECT_CUSTOMER_AUTH:'{"clientId":"public-test"}', PEROTTINO_PROJECT_BALANCER_PREFIX:'app-0123456789ab-',
     PEROTTINO_EMPLOYEE_CAPABILITY:'fixture-broker', PEROTTINO_PROJECTS_REPOSITORY:'co/projects',
     AWS_ACCESS_KEY_ID:'synthetic-operator', AWS_SECRET_ACCESS_KEY:'synthetic-key',
     AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:'/v2/credentials/synthetic',
@@ -46,12 +46,14 @@ test('an employee has the same checkout on timer, peer chat, and company mail pu
         assert.equal(options.env.PEROTTINO_WORKSPACE_SOCKET, expected ? '/tmp/fixture.sock' : undefined);
         assert.equal(options.env.PEROTTINO_PROJECT_DOMAIN, expected ? 'apps.example.test' : undefined);
         assert.equal(options.env.PEROTTINO_PROJECT_CUSTOMER_AUTH, expected ? '{"clientId":"public-test"}' : undefined);
+        assert.equal(options.env.PEROTTINO_PROJECT_BALANCER_PREFIX,expected ? 'app-0123456789ab-' : undefined);
         assert.equal(options.env.PEROTTINO_EMPLOYEE_CAPABILITY, undefined);
         assert.equal(options.env.AWS_ACCESS_KEY_ID, undefined);
         assert.equal(options.env.AWS_SECRET_ACCESS_KEY, undefined);
         if (expected) {
           const policy = options.config.shell_environment_policy;
           assert.ok(policy.include_only.includes('PEROTTINO_WORKSPACE_SOCKET'));
+          assert.ok(policy.include_only.includes('PEROTTINO_PROJECT_BALANCER_PREFIX'));
           assert.ok(policy.include_only.includes('AWS_CONTAINER_CREDENTIALS_RELATIVE_URI'));
           assert.ok(!policy.include_only.some(key => ['AWS_*','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','AWS_PROFILE'].includes(key)));
           assert.equal(options.env.AWS_DEFAULT_REGION, options.env.AWS_REGION);
@@ -116,9 +118,10 @@ test('employee mail tools carry pinned references without exposing file content 
     ctx:context(),execute:async()=>({thread:{id:'thread'},messages:[{id:'letter',text:'See attachment.',attachments:[{...attachment,size:4,contentBase64:'bGFrZQ=='}]}]}),
   });
   assert.deepEqual(result.messages[0].attachments,[{...attachment,size:4}]);
-  for (const op of ['files.fromWorkspace','files.toWorkspace']) {
+  for (const op of ['files.fromWorkspace','files.toWorkspace','application.role','application.ecs']) {
     assert.ok(capabilitiesFor(context()).includes(op));
     assert.ok(!capabilitiesFor({...context(),nativeWorkspace:false}).includes(op));
+    assert.ok(!capabilitiesFor({...context(),runtime:{settings:{networkAccess:false}}}).includes(op));
     assert.ok(!capabilitiesFor({...context('mail'),externalMail:true,trustedOwner:false}).includes(op));
   }
 });

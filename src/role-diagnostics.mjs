@@ -2,7 +2,7 @@
 export const roleDiagnostics = Object.freeze({
   ROLE_OPERATION:'Set operation to ensure or delete.',
   ROLE_NAME:'Use a name of 1–40 lowercase letters, digits or dashes starting with a letter.',
-  ROLE_SERVICE:'Choose service lambda, ecs or codebuild.',
+  ROLE_SERVICE:'Choose service lambda, ecs, states or codebuild.',
   ROLE_ID:'For delete, use the roleId returned by ensure. Omit roleId on ensure.',
   ROLE_COMMIT:'Set commit to the full 40-character lowercase Git SHA from git rev-parse HEAD.',
   ROLE_BRANCH:'Set branch to the projects branch name using letters, digits, dot, underscore, slash or dash, up to 256 characters.',

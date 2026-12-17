@@ -224,6 +224,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
     assert.match(guidance,/capabilities\.list/);
     assert.match(guidance,/canDelegateHiring.*hiringRoles.*delegationDepth.*grant\.revoke/);
     assert.match(guidance,/mandate, budget and explicit owner constraints.*standing authority.*public HTTPS/);
+    assert.match(guidance,/PEROTTINO_PROJECT_BALANCER_PREFIX.*application\.ecs.*create or update.*taskDefinitionArn/);
     assert.match(guidance,/without asking the founder to approve each resource/);
     assert.match(guidance,/Verify ownership.*Never adopt or retag.*shared DNS.*other projects untouched/);
     assert.match(guidance,/Authenticate protected actions.*authorization.*validate input.*private data/);
@@ -266,6 +267,7 @@ test('resident diagnoses bad role data, avoids repeating the rejection and allow
     }});
   assert.equal(result,'worked');
   assert.ok(seen[1].actions.includes('application.role'));
+  assert.ok(seen[1].actions.includes('application.ecs'));
   assert.equal(seen[2].code,'ROLE_AUTHOR');
   assert.match(seen[2].error,/display name/);
   assert.match(seen[3].error,/Same invalid request/);

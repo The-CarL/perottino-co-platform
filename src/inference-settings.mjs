@@ -10,7 +10,7 @@ export function inferenceActivity(context) {
   if(kind==='mail' && context.externalMail && !context.trustedOwner) return 'classification';
   const last=steps?.at(-1)?.op ?? '';
   if(last.startsWith('project.review') || last.startsWith('project.merge')) return 'review';
-  if(last.startsWith('project.') || last==='application.role') return 'engineering';
+  if(last.startsWith('project.') || last==='application.role' || last==='application.ecs') return 'engineering';
   if(last.startsWith('employee.') || last.startsWith('promotion.')) return 'strategy';
   if(kind==='mail' || kind==='message') return 'communication';
   if(inferenceActivities.includes(agenda?.nextActivity)) return agenda.nextActivity;

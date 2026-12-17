@@ -23,11 +23,6 @@ export function projectNetworkStatements({ account, region, tags }) {
   const launch = ['RunInstances'];
 
   return [
-    // EC2 does not support resource filtering these metadata APIs in IAM.
-    allow(['DescribeAvailabilityZones', 'DescribeImages', 'DescribeVpcs', 'DescribeInternetGateways',
-      'DescribeSubnets', 'DescribeRouteTables', 'DescribeSecurityGroups', 'DescribeInstances',
-      'DescribeNetworkInterfaces', 'DescribeVolumes'], '*', { StringEquals: { 'ec2:Region': region } }),
-
     // Separate the requested object from existing dependencies. A tag on a
     // subnet request cannot authorize the enclosing VPC or an existing group.
     allow(top, resources(['vpc', 'internet-gateway', 'security-group-rule']), { StringEquals: requested }),
@@ -47,14 +42,16 @@ export function projectNetworkStatements({ account, region, tags }) {
     }),
     allow(launch, resources(['subnet', 'security-group']), owned),
     allow(launch, resources(['instance']), {
-      StringEquals: { ...requested, 'ec2:InstanceType': ['t3.nano', 't3.micro', 't4g.nano', 't4g.micro'],
+      StringEquals: { ...requested, 'ec2:InstanceType': [
+        ...['t3','t4g'].flatMap(family => ['nano','micro','small','medium','large'].map(size => family + '.' + size)),
+        'c7i.large', 'c7g.large', 'm7i.large', 'm7g.large'],
         'ec2:MetadataHttpTokens': 'required', 'ec2:Tenancy': 'default' },
       StringEqualsIfExists: { 'ec2:InstanceMarketType': 'on-demand' },
       Null: { 'ec2:InstanceProfile': 'true', 'ec2:ProductCode': 'true' },
     }),
     allow(launch, resources(['volume']), {
       StringEquals: { ...requested, 'ec2:VolumeType': 'gp3' }, Bool: { 'ec2:Encrypted': 'true' },
-      NumericLessThanEquals: { 'ec2:VolumeSize': 30 },
+      NumericLessThanEquals: { 'ec2:VolumeSize': 128 },
       NumericLessThanEqualsIfExists: { 'ec2:VolumeIops': 3000, 'ec2:VolumeThroughput': 125 },
       Null: { 'ec2:VolumeInitializationRate': 'true' },
     }),
@@ -64,4 +61,17 @@ export function projectNetworkStatements({ account, region, tags }) {
       StringEquals: requested, Null: { 'ec2:NetworkInterfaceID': 'true' },
     }),
   ];
+}
+
+// Discovery APIs have no resource type. Keep them separate from the network
+// mutation document, which has to fit even with long installation names.
+export function projectNetworkDiscovery({ region }) {
+  if (!/^[a-z]{2}-[a-z]+-\d+$/.test(region)) throw new Error('Invalid project network region');
+  return {
+    Effect: 'Allow', Resource: '*', Condition: { StringEquals: { 'ec2:Region': region } },
+    Action: ['DescribeAvailabilityZones', 'DescribeImages', 'DescribeVpcs', 'DescribeInternetGateways',
+      'DescribeSubnets', 'DescribeRouteTables', 'DescribeSecurityGroups', 'DescribeInstances',
+      'DescribeNetworkInterfaces', 'DescribeVolumes', 'DescribeVpcAttribute', 'DescribeSecurityGroupRules',
+      'DescribeInstanceTypes', 'DescribeInstanceTypeOfferings', 'DescribeInstanceStatus'].map(action => 'ec2:' + action),
+  };
 }

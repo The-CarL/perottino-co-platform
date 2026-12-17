@@ -1,5 +1,6 @@
 import {currentPulse, pulseStatus} from './employee-pulse.mjs';
-import { activityTimeline, recordNativeActivity, recordRoleDenial } from './company-activity.mjs';
+import { activityTimeline, recordApplicationDenial, recordNativeActivity } from './company-activity.mjs';
+import { capabilityFields } from './company-capabilities.mjs';
 import { companyCommunications, readCompanyMessage } from './company-communications.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createConversations } from './conversations.mjs';
@@ -166,18 +167,19 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       requireOwner(actor);
       return {links:adapters.observability ?? null};
     }
-    if (op==='application.role') {
+    if (op==='application.role' || op==='application.ecs') {
       requireAgent(actor);
       const requestId=uniqueRequest(input.requestId);
-      if (Object.keys(input).some(k=>!['requestId','operation','name','service','commit','branch','author','roleId'].includes(k)))
-        throw problem(400,'Invalid application role request.');
+      if (Object.keys(input).some(k=>k!=='requestId' && !Object.hasOwn(capabilityFields[op],k)))
+        throw problem(400,'Invalid application request.');
       if (!(await settings.effective(actor,{})).settings.networkAccess)
         throw problem(403,'Network access is disabled for this employee.');
-      if (!adapters.projectRoles) throw problem(503,'Application roles are not configured.');
+      const run=op==='application.role' ? adapters.projectRoles : adapters.projectEcs;
+      if (!run) throw problem(503,'Application operation is not configured.');
       try {
-        return await adapters.projectRoles({...input,agentId:actor});
+        return await run({...input,agentId:actor});
       } catch(error) {
-        await recordRoleDenial({records,actor,requestId,error});
+        await recordApplicationDenial({records,actor,op,requestId,error});
         throw error;
       }
     }

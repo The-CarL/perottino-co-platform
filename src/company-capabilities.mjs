@@ -14,6 +14,9 @@ export const capabilityFields = {
   'agenda.history':{after:'?string'}, 'agenda.entry':{revision:'integer'}, 'journal.inspect':{turnId:'string',offset:'?integer'},
   'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
   'application.role':{operation:'string',name:'string',service:'string',commit:'?string',branch:'?string',author:'?string',roleId:'?string'},
+  'application.ecs':{operation:'string',cluster:'string',service:'string',taskDefinitionArn:'string',
+    subnets:'array',securityGroups:'array',desiredCount:'integer',targetGroupArn:'?string',containerName:'?string',
+    containerPort:'?integer',commit:'?string',branch:'?string',author:'?string'},
   'capabilities.list':{},
   'cost.usage':{start:'?string',end:'?string',groupBy:'?string',after:'?string'},
   'cost.report':{start:'?string',end:'?string'},
@@ -63,7 +66,8 @@ export function capabilitiesFor(ctx) {
   if (ctx.kind === 'blocker') return ['files.list','files.read','task.resume'];
   const ops = [...read,...write,'messages.receipts','project.create','project.handoff','project.review','project.merge.confirm'];
   if (ctx.directory?.some(person=>person.managerId===ctx.agent.id)) ops.push('agenda.summaries');
-  if (ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess === true) ops.push('files.fromWorkspace','files.toWorkspace','application.role');
+  if (ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess === true)
+    ops.push('files.fromWorkspace','files.toWorkspace','application.role','application.ecs');
   if (ctx.canReadAwsCosts === true) ops.push('cost.report','cost.usage');
   if (isChiefExecutive(ctx.agent)) ops.push('promotion.approve');
   if (isChiefExecutive(ctx.agent) || ctx.agent?.canHire) ops.push('grant.revoke');
@@ -106,7 +110,8 @@ function small(value,budget=10000,maxItems=28) {
 // provider metadata. Only return the references needed to reconcile an action.
 function journalReferences(value = {}) {
   const keys=['id','turnId','revision','version','status','role','peerId','employeeId','agentId','projectId','branch','prNumber',
-    'commitSha','sha','previousSha','messageId','conversationId','threadId','to','path','paymentId','proposalId','sessionId','actionId','outcome'];
+    'commitSha','sha','previousSha','messageId','conversationId','threadId','to','path','paymentId','proposalId','sessionId','actionId','outcome',
+    'operation','cluster','service','desiredCount'];
   return Object.fromEntries(keys.filter(key=>['number','string'].includes(typeof value[key])).map(key=>[key,value[key]]));
 }
 

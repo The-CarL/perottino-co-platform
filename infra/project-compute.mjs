@@ -1,7 +1,6 @@
-// The same restrictions apply to a build override as to a project's defaults.
-// NO_SOURCE projects use an inline buildspec. The project role can fetch the
-// input archive from private app storage without linking a source credential.
-export function projectComputeStatements({ account, region, prefix, tags, scope }) {
+import { projectPassRoleStatements } from './project-roles.mjs';
+
+function computeScope({ account, region, prefix, tags, scope }) {
   if (!/^\d{12}$/.test(account) || !/^[a-z]{2}-[a-z]+-\d+$/.test(region) ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,31}$/.test(scope) ||
       !/^[a-z][a-z0-9-]+-(?:work|app)-$/.test(prefix) || prefix.length >= 64 ||
@@ -9,19 +8,49 @@ export function projectComputeStatements({ account, region, prefix, tags, scope 
       tags['perottino:purpose'] !== 'project-workload') throw new Error('Invalid project compute scope');
 
   const resource = (service, kind) => 'arn:aws:' + service + ':' + region + ':' + account + ':' + kind + prefix + '*';
-  const code = resource('codebuild', 'project/');
   const cluster = resource('ecs', 'cluster/');
-  const groups = ['/aws/codebuild/', '/ecs/'].map(path => resource('logs', 'log-group:' + path));
+  const service = resource('ecs', 'service/') + '/' + prefix + '*';
+  const definition = resource('ecs', 'task-definition/');
   const allow = (service, operations, Resource, Condition) => {
     const actions = operations.split(' ').map(op => service + ':' + op);
     return { Effect: 'Allow', Action: actions.length === 1 ? actions[0] : actions, Resource, ...(Condition && { Condition }) };
   };
   const keys = kind => Object.fromEntries(Object.entries(tags).map(([k, v]) => ['aws:' + kind + 'Tag/' + k, v]));
-  const request = keys('Request'), owned = keys('Resource');
+  return { resource, cluster, service, definition, allow, request: keys('Request'), owned: keys('Resource') };
+}
+
+// Only the broker can place a service. ECS has no IAM conditions for the
+// security groups or load balancer targets used by its service-linked role.
+export function projectEcsBrokerStatements(options) {
+  const { cluster, service, definition, allow, request, owned } = computeScope(options);
+  // The long service ARN fixes both the cluster and the service namespace.
+  const bindings = { 'ecs:task-definition': definition };
+  return [
+    ...projectPassRoleStatements(options, ['ecs']),
+    allow('ecs', 'CreateService', service, { StringEquals: request, ArnLike: bindings }),
+    allow('ecs', 'TagResource', service, { StringEquals: { 'ecs:CreateAction': 'CreateService' } }),
+    allow('ecs', 'UpdateService', service, { StringEquals: owned, ArnLike: bindings }),
+    allow('ecs', 'DescribeClusters DescribeServices ListTagsForResource', [cluster, service, definition]),
+    // These metadata calls lack resource-level authorization. The broker
+    // checks the exact requested IDs and returns no task or network details.
+    { Effect: 'Allow', Action: ['ecs:DescribeTaskDefinition', 'ec2:DescribeVpcs', 'ec2:DescribeSubnets',
+      'ec2:DescribeSecurityGroups', 'elasticloadbalancing:DescribeTargetGroups', 'elasticloadbalancing:DescribeTags'],
+      Resource: '*', Condition: { StringEquals: { 'aws:RequestedRegion': options.region } } },
+  ];
+}
+
+// The same restrictions apply to a build override as to a project's defaults.
+// NO_SOURCE projects use an inline buildspec. The project role can fetch the
+// input archive from private app storage without linking a source credential.
+export function projectComputeStatements(options) {
+  const { account, prefix, scope } = options;
+  const { resource, cluster, service, definition, allow, request, owned } = computeScope(options);
+  const code = resource('codebuild', 'project/');
+  const groups = ['/aws/codebuild/', '/ecs/'].map(path => resource('logs', 'log-group:' + path));
   const build = {
     StringEqualsIfExists: {
       'codebuild:environment.type': 'LINUX_CONTAINER',
-      'codebuild:environment.computeType': ['BUILD_GENERAL1_SMALL', 'BUILD_GENERAL1_MEDIUM'],
+      'codebuild:environment.computeType': ['BUILD_GENERAL1_SMALL', 'BUILD_GENERAL1_MEDIUM', 'BUILD_GENERAL1_LARGE'],
     },
     StringLikeIfExists: {
       'codebuild:environment.image': 'aws/codebuild/standard:*',
@@ -53,14 +82,22 @@ export function projectComputeStatements({ account, region, prefix, tags, scope 
     allow('codebuild', 'BatchGetProjects BatchGetBuilds ListBuildsForProject StopBuild DeleteProject', code,
       { StringEquals: owned }),
 
-    // ECS RunTask cannot constrain the subnet in IAM. CreateService can change
-    // target registrations through the service-linked role. Keep launch outside
-    // the grant until the installation has isolated placement and routing.
+    // Workers can register Fargate revisions directly. RunTask has no subnet
+    // condition and deregistration requires account-wide access. Neither is
+    // delegated. Service tasks inherit their ownership tags from the service.
     allow('ecs', 'CreateCluster', cluster, {
       StringEquals: request, Null: { 'ecs:capacity-provider': 'true', 'ecs:fargate-ephemeral-storage-kms-key': 'true' },
     }),
     allow('ecs', 'TagResource', cluster, { StringEquals: { 'ecs:CreateAction': 'CreateCluster' } }),
-    allow('ecs', 'DescribeClusters DeleteCluster ListTagsForResource', cluster, { StringEquals: owned }),
+    allow('ecs', 'RegisterTaskDefinition', definition, {
+      StringEquals: request, StringEqualsIfExists: { 'ecs:privileged': 'false' },
+      'ForAllValues:StringEquals': { 'ecs:compute-compatibility': 'FARGATE' },
+      Null: { 'ecs:compute-compatibility': 'false' },
+    }),
+    allow('ecs', 'TagResource', definition, { StringEquals: { 'ecs:CreateAction': 'RegisterTaskDefinition' } }),
+    allow('ecs', 'ListTasks ListServices', '*', { ArnLike: { 'ecs:cluster': cluster } }),
+    allow('ecs', 'DescribeClusters DeleteCluster DescribeServices DeleteService DescribeTasks ListTagsForResource',
+      [cluster, service, resource('ecs', 'task/') + '/*', definition], { StringEquals: owned }),
 
     // The employee creates the tagged log group before starting a workload.
     // Log stream ARNs inherit the reserved group path, not its IAM tags.

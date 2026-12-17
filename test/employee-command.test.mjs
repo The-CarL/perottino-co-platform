@@ -9,6 +9,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { activeEmployeeTurn, withEmployeeTurn } from '../src/company-events.mjs';
+import { createCompanyService } from '../src/company-service.mjs';
+import { runCompanyPulse } from '../src/company-worker.mjs';
+import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { startWorkspaceRuntime } from '../src/workspace-runtime.mjs';
 
 const run = promisify(execFile);
@@ -74,6 +77,67 @@ test('only the current parent thread may use the employee command channel',async
   assert.deepEqual(calls,['pass']);
   await turn();
   assert.throws(()=>runtime.bindCompanyTools(handler),/Cannot bind/);
+});
+
+test('employee application.ecs journals create and update submissions and identifies uncertain results',async t=>{
+  const {runtime,shell}=await setup(t);
+  const actor={id:'tester',handle:'tester',role:'Engineer',name:'Tester',desiredState:'active',createdAt:'2020-01-01T00:00:00Z'};
+  const store={employee:id=>id===actor.id ? actor : undefined,listEmployees:()=>[actor],ceoId:()=>actor.id};
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const calls=[];
+  const {execute}=createCompanyService({records,store,adapters:{projectEcs:async input=>{
+    calls.push(input);
+    if (input.operation==='create' && !input.author) throw Object.assign(Error('private'),{status:400,code:'ECS_INPUT'});
+    if (input.desiredCount===2) throw Object.assign(Error('private'),{status:409,code:'ECS_UNKNOWN'});
+    return {state:'submitted',desiredCount:input.desiredCount};
+  }}});
+  const {conversation}=await execute('owner','conversations.dm',{peerId:actor.id});
+  await execute('owner','messages.post',{conversationId:conversation.id,requestId:'deploy',text:'Deploy the service.'});
+  const common={cluster:'fixture-app-cluster',service:'fixture-app-api',subnets:['subnet-01234567'],
+    securityGroups:['sg-01234567'],taskDefinitionArn:'arn:aws:ecs:us-east-1:111111111111:task-definition/fixture-app-api:3'};
+  const create={...common,operation:'create',desiredCount:1,commit:'a'.repeat(40),branch:'topic',author:'Tester',
+    targetGroupArn:'arn:aws:elasticloadbalancing:us-east-1:111111111111:targetgroup/fixture/1111111111111111',
+    containerName:'api',containerPort:8080};
+  const update={...common,operation:'update',desiredCount:0};
+  const employeeSession={async run(ctx,signal,impl,{tool,employeeWorkspace,onParentThread,instructions}) {
+    onParentThread('parent');
+    const turn={binding:employeeWorkspace.companyTurn};
+    assert.match(instructions,/standing authority.*PEROTTINO_PROJECT_BALANCER_PREFIX.*application\.ecs/);
+    const help=JSON.parse((await shell(turn,['help'])).stdout);
+    assert.equal(help.commands['application.ecs'].desiredCount,'integer');
+    assert.match(help.ecs,/create or update.*targetGroupArn, containerName and containerPort/);
+    for (const extra of [{agentId:'owner'},{requestId:'spoofed'},{subnets:'subnet-12345678'},{desiredCount:1.5}])
+      assert.match((await tool('application.ecs',{...create,...extra})).error,/Invalid fields/);
+    const invalid={...create,author:null};
+    assert.equal((await tool('application.ecs',invalid)).code,'ECS_INPUT');
+    assert.match((await tool('application.ecs',invalid)).error,/Same invalid request/);
+    const response=await shell(turn,['application.ecs','-'],{stdin:JSON.stringify(create)});
+    assert.deepEqual(JSON.parse(response.stdout),{state:'submitted',desiredCount:1});
+    const scaled=await shell(turn,['application.ecs',JSON.stringify(update)]);
+    assert.deepEqual(JSON.parse(scaled.stdout),{state:'submitted',desiredCount:0});
+    const uncertain=await tool('application.ecs',{...update,desiredCount:2});
+    assert.equal(uncertain.outcome,'unknown');
+    assert.match(uncertain.error,/DescribeServices/);
+    assert.doesNotMatch(uncertain.error,/private/);
+    const {steps}=await tool('journal.inspect',{turnId:ctx.turnId});
+    const deployment=steps.findLast(step=>step.op==='application.ecs');
+    assert.equal(deployment.status,'unknown');
+    assert.equal(deployment.input.service,common.service);
+    assert.doesNotMatch(JSON.stringify(steps),/arn:aws|subnet-|sg-/);
+    await tool('pass');
+  }};
+  assert.equal(await runCompanyPulse({actor,nativeWorkspace:true,workspace:runtime,employeeSession,
+    execute:(op,input)=>execute(actor.id,op,input)}),'worked');
+  assert.equal(calls.length,4);
+  assert.equal(new Set(calls.map(c=>c.requestId)).size,4);
+  assert.ok(calls.every(c=>c.agentId===actor.id && /^[a-f0-9]{64}$/.test(c.requestId)));
+  assert.deepEqual(calls[1],{...create,requestId:calls[1].requestId,agentId:actor.id});
+  const {events}=await execute('owner','activity.timeline',{kind:'tool.executed'});
+  const service=events.filter(e=>e.action==='application.ecs');
+  assert.equal(service.filter(e=>e.status==='succeeded').length,2);
+  assert.equal(service.filter(e=>e.status==='unknown').length,1);
+  assert.doesNotMatch(JSON.stringify(service),/private|fixture-app|arn:aws/);
 });
 
 test('malformed, oversized and out-of-workspace requests never reach the handler',async t => {

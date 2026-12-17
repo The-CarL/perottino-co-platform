@@ -14,6 +14,7 @@ import { iamDenial } from './aws-denials.mjs';
 export const roleServices = Object.freeze({
   lambda: { code: 'l', principal: 'lambda.amazonaws.com' },
   ecs: { code: 'e', principal: 'ecs-tasks.amazonaws.com' },
+  states: { code: 's', principal: 'states.amazonaws.com' },
   codebuild: { code: 'b', principal: 'codebuild.amazonaws.com' },
 });
 
@@ -39,8 +40,9 @@ export function rolePolicies({ account, scope, boundaryArn, policyArn }) {
 function trust(service, account, region, prefix) {
   const allow = { Effect: 'Allow', Principal: { Service: roleServices[service].principal }, Action: 'sts:AssumeRole' };
   if (service !== 'lambda') {
-    // ECS supplies a regional source ARN. CodeBuild supplies the project ARN.
+    // Bind service use to the requesting account and its application resource.
     const source = service === 'ecs' ? 'ecs:' + region + ':' + account + ':*'
+      : service === 'states' ? 'states:' + region + ':' + account + ':stateMachine:' + prefix + '*'
       : 'codebuild:' + region + ':' + account + ':project/' + prefix + '*';
     allow.Condition = { StringEquals: { 'aws:SourceAccount': account }, ArnLike: { 'aws:SourceArn': 'arn:aws:' + source } };
   }
