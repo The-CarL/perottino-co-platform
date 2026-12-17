@@ -48,6 +48,8 @@ Track open platform features and their next steps here. Keep the item numbers st
 
 11. [ ] **Agent and system observability (high priority).** Give the owner a searchable timeline from the company down to an employee, delegated helper, turn, command and individual service request. Link the triggering message or wake-up, goal, handoff, model and configuration revision, deployment, ECS task, OpenTelemetry trace and CloudWatch logs with stable IDs. Keep the history available after a task replacement or employee departure.
 
+   **Implemented to date** — [Activity](infra/TELEMETRY.md) records safe command labels, observed timing, exit status, service denials, available request IDs and caller and resource fingerprints. A command drill-down joins receipts and AWS observations by employee turn and item. Open an agenda revision to review a stated decision and its evidence. Search and counts apply to loaded events. Full command arguments, raw output, automatic CloudTrail reconciliation and end-to-end alerting remain outside this release.
+
    - **Commands.** Capture the exact command and arguments after redaction, working directory, start and end times, exit status or signal, and sanitized stdout and stderr excerpts. Mark omissions and truncation. Redact before storage, omit unsafe payloads, restrict access, audit reads and enforce retention limits. Never record credentials, tokens or private message bodies in diagnostics.
    - **Decisions.** Let employees and helpers briefly state their intent, evidence, options, tradeoffs, uncertainty, chosen action and next step at meaningful decisions. Show these summaries alongside independently observed outcomes. Exclude private model reasoning and hidden prompts.
    - **Failures and recovery.** Record the full service operation, caller role, target, region, request ID and returned error, including operations the platform has never seen. Link CloudTrail evidence and identify the blocking policy or condition when verified. Flag unknown causes. Count shell exits, distinct failed requests and repeated log entries separately. Show retries, recovery, unresolved blockers and who owns the next action.
@@ -109,6 +111,8 @@ The dashboard shows working, waiting and standby states, named dependencies, evi
 To verify locally, run `npm run check` with the dependencies in the README. The session, inbox, cadence, long-journal, checkpoint and console tests use synthetic employees. Validate actual model support, Fargate recovery and latency separately during an authorized live run.
 
 ## Reproducing a change
+
+For permission changes, run the [application lifecycle checks](infra/PROJECT-LIFECYCLE.md) and [deployed IAM simulation](infra/DELIVERY.md#release-checks-for-employee-access). Record the caller, service action, actual IAM resource type and effective boundary decision. Verify the owned creation, update, rollback and cleanup paths together with negative controls for protected infrastructure. Test the full approval path for unscopable AWS actions. A direct denial is only half the test.
 
 For each platform capability, commit its source, dependency pins, local entry point and a test of the user-facing behavior in the same change. Describe its configuration and how to verify it from a clean checkout. Provide a local substitute or fixture for each paid or account-specific dependency, and identify which acceptance check still requires the real provider.
 

@@ -43,6 +43,7 @@ COPY src/product-outputs.mjs ./src/
 COPY src/bedrock-models.mjs src/bedrock-converse.mjs ./src/
 COPY src/company-settings.mjs src/inference-settings.mjs src/resident-cadence.mjs src/workspace-checkpoint.mjs ./src/
 COPY src/workspace-runtime.mjs src/workspace-browser.mjs src/company-principles.mjs src/role-diagnostics.mjs src/ecs-diagnostics.mjs src/project-git-review.mjs ./src/
+COPY src/command-observation.mjs ./src/
 COPY src/mapping-diagnostics.mjs ./src/
 COPY src/employee-turn.mjs src/employee-reply.mjs src/conversations.mjs src/reorg-direction.mjs src/inbox-health.mjs ./src/
 COPY --from=dependencies /build/node_modules ./node_modules

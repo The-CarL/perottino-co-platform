@@ -69,6 +69,44 @@
 .turn-detail small { display:block; font-size:.8rem; }
 .turn-title h3 { margin:0; }
 
+.activity-views, .activity-counts, .shell-result { display:flex; flex-wrap:wrap; gap:4px 16px; }
+.activity-views { margin-bottom:14px; gap:6px; }
+.activity-views a { font-size:.9rem; font-weight:600; padding:7px 10px; border-radius:6px; }
+.activity-views [aria-current] { background:var(--wash); text-decoration:none; }
+.activity-options summary { color:var(--blue); cursor:pointer; font-weight:600; margin-bottom:12px; overflow-wrap:anywhere; }
+.portal-filters.activity-filters { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
+.activity-filters .field { font-size:.875rem; max-width:none; }
+.activity-filters :is(input,select) { min-width:0; }
+.activity-summary {
+  display:grid;
+  grid-template-columns:minmax(225px,30%) minmax(0,1fr);
+  gap:8px 22px;
+  align-items:center;
+  background:var(--side);
+  padding:14px 20px;
+  border-bottom:1px solid var(--line);
+}
+.activity-summary .field { margin:0; min-width:0; font-size:.875rem; }
+.activity-summary small { display:block; margin-top:5px; color:var(--soft); }
+.activity-counts { font-size:.875rem; font-variant-numeric:tabular-nums; }
+.activity-counts strong { font-size:1rem; }
+.denial-summary p, .event .shell-denials { margin:4px 0; color:#854018; }
+.denial-summary small { display:block; }
+.event :is(code,.details,.actions) { overflow-wrap:anywhere; }
+.event .event-trace { font-size:.85rem; }
+.event .event-trace summary { color:var(--blue); }
+.event .event-trace .details { margin:10px 0; font-size:.8rem; }
+@media (max-width:980px) {
+  .activity-summary { grid-template-columns:minmax(0,1fr); padding:12px 14px; }
+  .panel:has(.activity-summary) .section-head { flex-wrap:wrap; }
+}
+@media (max-width:600px) {
+  .activity-views { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .activity-views a { padding:4px; }
+  .portal-filters.activity-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .activity-filters .field:has(select[name=employeeId],input[type=datetime-local]), .activity-filters .actions { grid-column:1/-1; }
+}
+
 /* Group related settings so the same sections work at company, role and employee scope. */
 .config-overview { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(395px,100%),1fr)); }
 .config-values, .config-group { overflow-wrap:anywhere; }

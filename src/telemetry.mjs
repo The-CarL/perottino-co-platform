@@ -6,7 +6,8 @@ import { resourceFromAttributes } from '@opentelemetry/resources';
 import { TracerProvider, BatchSpanProcessor, ParentBasedSampler, RandomIdGenerator, TraceIdRatioBasedSampler } from '@opentelemetry/sdk-trace';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { PutTraceSegmentsCommand, XRayClient } from '@aws-sdk/client-xray';
-import { isAwsAction, isAwsReason, isResourceRef } from './aws-denials.mjs';
+import { isAwsAction, isAwsActionSource, isAwsReason, isResourceRef, isPrincipalType, isAwsRequestId } from './aws-denials.mjs';
+import { isCommandName, isShellReason } from './command-observation.mjs';
 import { inferenceActivities, reasoningEfforts } from './inference-settings.mjs';
 import { validBedrockId } from './bedrock-models.mjs';
 
@@ -15,6 +16,7 @@ const operations = new Set([
   'company.command', 'company.admin_read', 'worker.work', 'worker.decision', 'work.process', 'work.failure',
   'model.decision', 'model.subagent', 'browser.read', 'tool.execute', 'factory.hire', 'factory.reconcile',
   'resident.start', 'resident.heartbeat', 'resident.stop', 'deployment.probe', 'aws.denied',
+  'native.shell','native.file','native.subagent',
   'resident.restore','resident.inactive','resident.yield','resident.checkpoint','resident.inbox',
 ]);
 const knownValues = new Set([
@@ -89,7 +91,19 @@ function safeAttributes(attributes) {
     else if (key === 'reasoningEffort' && reasoningEfforts.includes(value)) safe.reasoningEffort = value;
     else if (key === 'command' && commandNames.has(value)) safe.command = value;
     else if (key === 'awsAction' && isAwsAction(value)) safe.awsAction=value;
-    else if (key === 'awsResource' && isResourceRef(value)) safe.awsResource=value;
+    else if (key === 'awsApiAction' && isAwsAction(value)) safe[key]=value;
+    else if (key === 'awsActionSource' && isAwsActionSource(value)) safe[key]=value;
+    else if (['awsResource','awsPrincipal','awsActionId'].includes(key) && isResourceRef(value)) safe[key]=value;
+    else if (key === 'awsPrincipalType' && isPrincipalType(value)) safe[key]=value;
+    else if (key === 'awsRequestId' && isAwsRequestId(value)) safe[key]=value;
+    else if (key === 'awsResourceScope' && value==='*') safe[key]=value;
+    else if (['turnId','itemId'].includes(key) && typeof value==='string' && /^[a-f0-9]{64}$/.test(value)) safe[key]=value;
+    else if (key==='commandName' && isCommandName(value)) safe[key]=value;
+    else if (key==='reasonCode' && (isShellReason(value)||isAwsReason(value))) safe[key]=value;
+    else if (key==='exitCode' && Number.isInteger(value) && Math.abs(value)<=255) safe[key]=value;
+    else if (['durationMs','fileCount','denialCount'].includes(key) && Number.isSafeInteger(value) && value>=0 && value<=1e9) safe[key]=value;
+    else if (['status','shellStatus'].includes(key) && ['started','succeeded','failed','unknown'].includes(value)) safe[key]=value;
+    else if (key==='helperAction' && ['spawn_agent','wait','send_input','resume_agent','close_agent'].includes(value)) safe[key]=value;
     else if (key === 'reason' && isAwsReason(value)) safe.reason=value;
     else if (enumKeys.has(key) && knownValues.has(value)) safe[key] = value;
     else if (counts.has(key) && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000) safe[key] = value;
@@ -237,7 +251,35 @@ export function createTelemetry({ mode = 'off', service = 'local', scope = '', r
       }
     });
   }
-  return { withSpan, traceCarrier, spanAttributes, operationEvent: emit,
+  // SDK callbacks carry elapsed time, so a closed item can be traced without
+  // keeping a span open across callbacks or using the receipt write as duration.
+  function nativeObservation(agentId, turnId, event) {
+    if (!enabled || !['native.shell','native.file','native.subagent'].includes(event.kind)) return;
+    const {kind, itemId, status, exitCode, commandName, reasonCode, durationMs, fileCount, denials=[]}=event;
+    const enclosing=storage.getStore();
+    const base=safeAttributes({agent_id:agentId,work_id:turnId,turnId,itemId,ecsTaskId:enclosing?.attributes?.ecsTaskId,
+      status,exitCode,commandName,reasonCode,durationMs,fileCount,denialCount:denials.length,
+      helperAction:kind==='native.subagent' ? event.action : undefined});
+    if (status==='started') return emit(kind,base);
+    const failed=status==='failed';
+    const outcome=failed ? 'error' : status==='succeeded' ? 'success' : 'uncertain';
+    const attributes={...base,outcome};
+    function publish() {
+      emit(kind,attributes,base.durationMs,failed);
+      for (const d of denials) emit('aws.denied',{...base,status:'denied',shellStatus:status,
+        awsAction:d.action,awsActionId:d.actionId,awsActionSource:d.actionSource,awsApiAction:d.apiAction,
+        awsResource:d.resourceId,awsResourceScope:d.resourceScope,
+        awsPrincipalType:d.principalType,awsPrincipal:d.principalId,awsRequestId:d.awsRequestId,
+        reason:d.reasonCode,reasonCode:d.reasonCode,outcome:'error'},0,true);
+    }
+    if (!tracer) return publish();
+    const now=Date.now(), parent=enclosing?.context ?? ROOT_CONTEXT;
+    const span=tracer.startSpan(kind,{attributes,startTime:now-(base.durationMs ?? 0)},parent);
+    if (failed) span.setStatus({code:SpanStatusCode.ERROR});
+    try { storage.run({...enclosing,span,attributes,context:trace.setSpan(parent,span)},publish); }
+    finally { span.end(now); }
+  }
+  return { withSpan, traceCarrier, spanAttributes, operationEvent: emit, nativeObservation,
     operationFailure(name, attributes, elapsedMs = 0) {
       const duration = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.round(elapsedMs) : 0;
       emit(name, { ...attributes, outcome: 'error' }, duration, true);
@@ -261,5 +303,6 @@ export const withSpan = (...args) => telemetry().withSpan(...args);
 export const traceCarrier = () => telemetry().traceCarrier();
 export const spanAttributes = attributes => telemetry().spanAttributes(attributes);
 export const operationEvent = (name, attributes, elapsedMs) => telemetry().operationEvent(name, attributes, elapsedMs);
+export const nativeObservation = (...args) => telemetry().nativeObservation(...args);
 export const flushTelemetry = () => telemetry().flushTelemetry();
 export const operationFailure = (name, attributes, elapsedMs) => telemetry().operationFailure(name, attributes, elapsedMs);

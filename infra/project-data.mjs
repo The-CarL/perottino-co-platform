@@ -23,6 +23,7 @@ export function projectDataStatements({ account, region, scope, tags }) {
   const allow = (Action, Resource, Condition) => ({ Effect: 'Allow', Action, Resource, ...(Condition && { Condition }) });
   const actions = (service, operations) => operations.split(' ').map(op => service + ':' + op);
   const pool = arn('cognito-idp', 'userpool/*');
+  const noPurpose = { 'aws:ResourceTag/perottino:purpose':'true' };
   const secret = arn('secretsmanager', 'secret:/factory/' + scope + '/projects/*');
   const fs = arn('elasticfilesystem', 'file-system/*');
   const point = arn('elasticfilesystem', 'access-point/*');
@@ -38,15 +39,18 @@ export function projectDataStatements({ account, region, scope, tags }) {
     // subsequent writes require stored ownership. No claiming a generated ID.
     allow('cognito-idp:CreateUserPool', '*', { StringEquals: creation }),
     // During tagged creation Cognito checks TagResource against userpool/*.
-    // Direct tagging targets an assigned <region>_<id>. Explicitly exclude
-    // every such ID, including existing pools that have no tags at all.
-    allow('cognito-idp:TagResource', pool, { StringEquals: creation }),
-    { Effect:'Deny', Action:['cognito-idp:TagResource','cognito-idp:UntagResource'],
+    // Make this creation grant inapplicable to EVERY assigned pool ID.
+    // A pool with a purpose fails the Null test. A pool without one hits
+    // the matching explicit deny. Only the owned grant below can authorize
+    // tagging an existing pool during UpdateUserPool.
+    allow('cognito-idp:TagResource', pool, { StringEquals: creation, Null: noPurpose }),
+    { Effect:'Deny', Action:'cognito-idp:TagResource', Condition:{Null:noPurpose},
       Resource:arn('cognito-idp','userpool/'+region+'_*') },
+    { Effect:'Deny', Action:'cognito-idp:UntagResource', Resource:'*' },
     allow('cognito-idp:*', pool, owned),
     // UpdateUserPool can replace the tag map. One deny per key catches
     // omission as well as mismatches without depending on condition ordering.
-    ...Object.entries(request).map(([key,value])=>({Effect:'Deny', Action:'cognito-idp:UpdateUserPool',
+    ...Object.entries(request).map(([key,value])=>({Effect:'Deny', Action:['cognito-idp:UpdateUserPool','cognito-idp:TagResource'],
       Resource:pool, Condition:{StringNotEquals:{[key]:value}}})),
     allow('elasticfilesystem:CreateFileSystem', '*', {
       StringEquals: creation, Bool: { 'elasticfilesystem:Encrypted': 'true' },

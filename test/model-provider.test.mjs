@@ -75,7 +75,12 @@ test('the pinned Codex CLI runs a workspace tool and resumes through Converse wi
   const output=requests[1].messages.at(-1).content.find(b=>b.toolResult)?.toolResult;
   assert.equal(output?.toolUseId,'local_action');
   assert.match(JSON.stringify(output.content),/fixture-ready/);
-  assert.ok(activity.some(e=>e.kind==='native.shell' && e.status==='succeeded'));
+  const shell=activity.find(e=>e.kind==='native.shell' && e.status==='succeeded');
+  assert.equal(shell.commandName,'test');
+  assert.equal(shell.exitCode,0);
+  assert.ok(Number.isSafeInteger(shell.durationMs));
+  assert.ok(activity.some(e=>e.itemId===shell.itemId && e.status==='started'));
+  assert.doesNotMatch(JSON.stringify(activity),/PEROTTINO_CONVERSE_KEY|printf|fixture-ready/);
   protocol.input='Continue the assignment.';
   await run();
   assert.equal(clients.length,1);

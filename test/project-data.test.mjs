@@ -64,10 +64,16 @@ test('Cognito clients require an owned pool and replacement tags cannot change o
     assert.ok(!allowed('cognito-idp:TagResource',creationTarget,{...create,[key]:undefined}));
     assert.ok(!allowed('cognito-idp:UpdateUserPool',pool,{...owned,...create,[key]:'other'}));
   }
-  for(const ctx of [create,{...create,...owned},{...create,'aws:ResourceTag/factory:s':'foreign'}]) {
-    assert.ok(!allowed('cognito-idp:TagResource',pool,ctx));
-    assert.ok(!allowed('cognito-idp:UntagResource',pool,ctx));
+  const update = { ...create, ...owned };
+  assert.ok(allowed('cognito-idp:TagResource',pool,update));
+  assert.ok(!allowed('cognito-idp:UntagResource',pool,update));
+  for (const key of [...Object.keys(request), ...Object.keys(owned)]) {
+    for (const value of [undefined, 'foreign']) {
+      assert.ok(!allowed('cognito-idp:TagResource',pool,{ ...update, [key]:value }),key);
+    }
   }
+  assert.ok(!allowed('cognito-idp:TagResource',pool,create));
+  assert.ok(!allowed('cognito-idp:UntagResource',pool,create));
   assert.ok(allowed('cognito-idp:CreateUserPoolDomain',pool,owned));
   assert.ok(!allowed('cognito-idp:CreateUserPoolDomain',pool,create));
   assert.ok(!allowed('cognito-idp:UpdateUserPool',pool,owned));

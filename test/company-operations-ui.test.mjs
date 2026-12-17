@@ -5,8 +5,10 @@ import { chromium } from 'playwright-core';
 import { hashPassword } from '../src/auth.mjs';
 import { createCloudHandler } from '../src/cloud-api.mjs';
 import { createCompanyService } from '../src/company-service.mjs';
+import { recordApplicationDenial } from '../src/company-activity.mjs';
 import { eventRows, withEmployeeTurn } from '../src/company-events.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
+import { observeNativeTurn } from '../src/native-activity.mjs';
 
 async function ownerPortal(t,company) {
   const origin='https://owner.example.test';
@@ -32,6 +34,112 @@ async function ownerPortal(t,company) {
     ![...document.querySelectorAll('dialog[open]')].some(dialog=>dialog.scrollWidth>dialog.clientWidth)));
   return {origin,page,errors,button,fits};
 }
+
+test('Activity separates shell exits from observed AWS requests and opens the employee decision on demand',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const people=[
+    {id:'ceo',handle:'lee',name:'Lee Howard',role:'Founder liaison',desiredState:'active'},
+    {id:'dev',handle:'cam',name:'Cam Voss',role:'Product engineer',managerId:'ceo',desiredState:'active'},
+  ];
+  const company=createCompanyService({records,store:{listEmployees:()=>people,employee:id=>people.find(p=>p.id===id)}});
+  const turnId='b'.repeat(64),requestId=randomUUID();
+  const failedRequest='User: arn:aws:sts::000000000000:assumed-role/private-test-role/session is not authorized to perform: '+
+    'logs:CreateLogGroup on resource: arn:aws:logs:us-east-1:000000000000:log-group:private-test-group '+
+    'because no identity-based policy allows it. Request ID: '+requestId;
+  const cmd='aws cloudformation describe-stack-events --stack-name private-test-stack';
+  const events=[];
+  for(const [id,command,exit_code,aggregated_output] of [
+    ['a',cmd,0,failedRequest+'\nAccessDenied: is not authorized to perform: s3:GetObject on resource: *'],
+    ['b',cmd,0,failedRequest],
+    ['c','npm test',127,'command not found private-test-output'],
+  ]) {
+    const item={type:'command_execution',command,id};
+    events.push({type:'item.started',item},
+      {type:'item.completed',item:{...item,status:'completed',exit_code,aggregated_output}});
+  }
+  events.push({type:'item.started',item:{type:'command_execution',command:'git push',id:'open'}});
+  const stream={runStreamed:async()=>({events})};
+  await observeNativeTurn(stream,'',{},event=>company.execute('dev','activity.record',{turnId,...event}));
+  await withEmployeeTurn('dev',turnId,()=>company.execute('dev','agenda.save',{
+    requestId:'follow-up',expectedRevision:0,focus:'Review deployment',goals:[],tasks:[],nextWakeAt:null,
+    decision:'Review the policy',reason:'Check which rule applied.',evidence:['Review reference A']}));
+  const {origin,page,errors,button,fits}=await ownerPortal(t,company);
+  await page.goto(origin+'/chat#activity');
+  const summary=page.locator('.activity-counts');
+  const search=page.getByLabel('Search loaded events');
+  const rows=page.locator('#content .event');
+  const view=async name=>{
+    await page.getByRole('link',{name,exact:true}).click();
+    await page.locator('#content:not([aria-busy]) .activity-views [aria-current=page]').filter({hasText:name}).waitFor();
+  };
+  await button('Decision and evidence').waitFor();
+  assert.match(await summary.innerText(),/1 shell failure/);
+  assert.match(await summary.innerText(),/1 unknown shell outcome/);
+  assert.match(await summary.innerText(),/3 denials observed/);
+  assert.match(await summary.innerText(),/1 distinct request ID/);
+  assert.match(await summary.innerText(),/1 repeat sighting/);
+  assert.match(await summary.innerText(),/1 without an ID/);
+  assert.doesNotMatch((await rows.allTextContents()).join(' '),/private-test|Review the policy|Review reference/);
+  await button('Decision and evidence').click();
+  await page.locator('#dialog').getByText('Check which rule applied.').waitFor();
+  await page.locator('#dialog').getByText('Review reference A').waitFor();
+  await page.locator('#dialog-close').click();
+  await fits();
+  await view('Failed commands');
+  await page.getByText('Command not found',{exact:true}).waitFor();
+  assert.equal(await rows.count(),1);
+  assert.match(await rows.innerText(),/npm test[\s\S]*Exit code 127/);
+  await view('Shell commands');
+  const reported=rows.filter({hasText:'2 AWS denials observed'});
+  await reported.waitFor();
+  assert.match(await reported.innerText(),/Exit code 0[\s\S]*\d+ ms/);
+  await recordApplicationDenial({records,actor:'ceo',op:'application.service',requestId:randomUUID(),
+    error:{status:403,awsDenial:{action:'ecs:CreateService',iamAction:'iam:PassRole',reasonCode:'access_denied',
+      awsRequestId:'aws-0123456789abcdef'}}});
+  await view('AWS permission failures');
+  await page.getByRole('heading',{name:'AWS permission failures'}).waitFor();
+  await page.getByText('AWS request ID unavailable').waitFor();
+  await search.fill('ecs:CreateService');
+  assert.match(await rows.innerText(),/iam:PassRole/);
+  assert.match(await rows.innerText(),/IAM action from the error message/);
+  assert.match(await rows.innerText(),/blocking policy is unknown/);
+  assert.match(await rows.innerText(),/Request fingerprint aws-/);
+  assert.equal(await rows.getByRole('link',{name:'View command'}).count(),0);
+  await search.fill(requestId.toUpperCase());
+  assert.equal(await rows.count(),2);
+  await search.fill('S3:GETOBJECT');
+  assert.match(await rows.innerText(),/Resource scope \*/);
+  await search.fill('private-test-output');
+  await page.getByText('No matching events loaded.').waitFor();
+  await search.fill('logs:CreateLogGroup');
+  const row=rows.first();
+  assert.match(await row.innerText(),/aws cloudformation describe-stack-events · shell succeeded · exit 0/);
+  await page.setViewportSize({width:360,height:720});
+  await row.getByText('Diagnostics').click();
+  assert.match(await row.innerText(),/assumed-role/);
+  assert.match(await row.innerText(),/Caller fingerprint\s+aws-[0-9a-f]{16}/);
+  assert.doesNotMatch(await row.innerText(),/private-test/);
+  await fits();
+  await search.fill('s3:GetObject');
+  await row.getByRole('link',{name:'View command'}).click();
+  await page.getByRole('heading',{name:'Command history'}).waitFor();
+  await page.getByText('Exit code 0',{exact:true}).waitFor();
+  assert.equal(await rows.count(),4);
+  assert.match(await summary.innerText(),/2 denials observed/);
+  assert.match(await summary.innerText(),/0 shell failures/);
+  assert.equal(await rows.getByRole('link',{name:'View command'}).count(),0);
+  await fits();
+  await view('Shell commands');
+  assert.equal(await rows.count(),2);
+  await page.getByRole('link',{name:'View turn'}).click();
+  await page.getByText('Showing one employee turn.').waitFor();
+  await view('Failed commands');
+  await page.getByText('Exit code 127',{exact:true}).waitFor();
+  assert.equal(new URLSearchParams(page.url().split('?')[1]).get('turnId'),turnId);
+  await fits();
+  assert.deepEqual(errors,[]);
+});
 
 test('owner can trace work, inspect unread counts without claiming messages, and publish scoped work settings',async t=>{
   const records = makeSqliteRecords({filename:':memory:'});
@@ -317,6 +425,8 @@ test('owner sees suspension, checks, decisions, effective configuration and part
   assert.equal(await button(/Suspended/).textContent(),'2Suspended');
   await page.getByText(/checks outstanding/).click();
   await see('Independent GitHub approval');
+  await see('Customer sign-in · Optional shared integration');
+  await see('Teams can choose their own sign-in system. Check each product separately.');
   await see('Unavailable · Setup required');
   await fits();
   await page.setViewportSize({width:360,height:740});

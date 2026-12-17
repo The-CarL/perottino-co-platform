@@ -143,7 +143,7 @@ function observedTurns(events,employeeId) {
     const last = Date.parse(items[0].at);
     const interrupted=items.find(event=>['turn.interrupted','model.failed'].includes(event.kind));
     const saved=items.find(event=>event.kind==='agenda.saved');
-    const failures = items.some(event=>event.kind!=='model.failed' && ['failed','denied','unknown','rejected'].includes(event.status) ||
+    const failures = items.some(event=>event.denialCount || event.kind!=='model.failed' && ['failed','denied','unknown','rejected'].includes(event.status) ||
       ['aws.denied','turn.deferred'].includes(event.kind));
     const result = items.some(event=>event.kind==='turn.deferred') ? 'Deferred'
       : interrupted && (!saved || saved.at<interrupted.at) ? 'Interrupted'
@@ -164,14 +164,14 @@ function turnChart(turns) {
     rows.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
     button.setAttribute('aria-pressed','true');
     const latest = turn.items[0];
-    const action = turn.items.find(event=>event.action);
+    const action = turn.items.find(event=>event.action || event.commandName);
     const trigger = turn.items.find(event=>event.kind==='turn.started');
     const cause = trigger?.conversationId ? 'Chat' : trigger?.threadId ? 'Email' : undefined;
     detail.replaceChildren(
       el('div',{class:'turn-title'},el('h3',{},summaryName(turn.actor)),
         el('a',{href:routeTo('activity',{turnId:turn.id})},'View turn')),
       facts([['First observation',title(turn.first)],['Last observation',title(turn.last)],
-        ['Source',cause],['Latest event',label(latest.kind)],['Latest action',action?.action],
+        ['Source',cause],['Latest event',label(latest.kind)],['Latest action',action?.action || action?.commandName],
         ['Result',turn.result],['Recorded events',turn.items.length]]),
       eventList(turn.items.slice(0,5),false,true));
   }

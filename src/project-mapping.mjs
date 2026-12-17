@@ -5,6 +5,7 @@ import { SQSClient, ListQueueTagsCommand } from '@aws-sdk/client-sqs';
 import { roleNamespace, rolePolicies, roleServices } from './project-roles.mjs';
 import { fault, shaFormat } from './project-source.mjs';
 import { mappingDiagnostics } from './mapping-diagnostics.mjs';
+import { awsDenialDetails } from './aws-denials.mjs';
 
 const valid = (value, pattern) => typeof value === 'string' && pattern.test(value);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -62,7 +63,7 @@ export function createProjectMapping(env = process.env, { lambda, sqs, now = Dat
         if (['AccessDenied','AccessDeniedException','UnauthorizedOperation'].includes(error?.name)) {
           const action = (isSqs ? 'sqs:' : 'lambda:')+command.constructor.name.replace(/Command$/,'');
           const resourceId = 'aws-'+createHash('sha256').update(JSON.stringify(pair)).digest('hex').slice(0,16);
-          fail('MAPPING_DENIED',403,{awsDenial:{ action,resourceId,reasonCode:'access_denied' }});
+          fail('MAPPING_DENIED',403,{awsDenial:{ action,resourceId,...awsDenialDetails(error) }});
         }
         if (!write) fail('MAPPING_READ');
         if (['InvalidParameterValueException','ResourceConflictException','ResourceNotFoundException'].includes(error?.name))

@@ -90,6 +90,7 @@ test('employee application.ecs journals create and update submissions and identi
     calls.push(input);
     if (input.operation==='create' && !input.author) throw Object.assign(Error('private'),{status:400,code:'ECS_INPUT'});
     if (input.desiredCount===2) throw Object.assign(Error('private'),{status:409,code:'ECS_UNKNOWN'});
+    if (input.operation==='deregister') return {state:'inactive',taskDefinitionArn:input.taskDefinitionArn};
     return {state:'submitted',desiredCount:input.desiredCount};
   }}});
   const {conversation}=await execute('owner','conversations.dm',{peerId:actor.id});
@@ -118,6 +119,13 @@ test('employee application.ecs journals create and update submissions and identi
     assert.deepEqual(JSON.parse(response.stdout),{state:'submitted',desiredCount:1});
     const scaled=await shell(turn,['application.ecs',JSON.stringify(update)]);
     assert.deepEqual(JSON.parse(scaled.stdout),{state:'submitted',desiredCount:0});
+    const retire={operation:'deregister',taskDefinitionArn:common.taskDefinitionArn.replace(':3',':2')};
+    for(const bad of [{...retire,cluster:common.cluster},{...retire,agentId:'owner'},
+      {operation:'deregister'},{...retire,operation:'create'},{...retire,operation:'update'}])
+      assert.match((await tool('application.ecs',bad)).error,/Invalid fields/);
+    assert.match(help.ecs,/deregister/);
+    const retired=await shell(turn,['application.ecs','-'],{stdin:JSON.stringify(retire)});
+    assert.deepEqual(JSON.parse(retired.stdout),{state:'inactive',taskDefinitionArn:retire.taskDefinitionArn});
     const uncertain=await tool('application.ecs',{...update,desiredCount:2});
     assert.equal(uncertain.outcome,'unknown');
     assert.match(uncertain.error,/DescribeServices/);
@@ -131,13 +139,13 @@ test('employee application.ecs journals create and update submissions and identi
   }};
   assert.equal(await runCompanyPulse({actor,nativeWorkspace:true,workspace:runtime,employeeSession,
     execute:(op,input)=>execute(actor.id,op,input)}),'worked');
-  assert.equal(calls.length,4);
-  assert.equal(new Set(calls.map(c=>c.requestId)).size,4);
+  assert.equal(calls.length,5);
+  assert.equal(new Set(calls.map(c=>c.requestId)).size,5);
   assert.ok(calls.every(c=>c.agentId===actor.id && /^[a-f0-9]{64}$/.test(c.requestId)));
   assert.deepEqual(calls[1],{...create,requestId:calls[1].requestId,agentId:actor.id});
   const {events}=await execute('owner','activity.timeline',{kind:'tool.executed'});
   const service=events.filter(e=>e.action==='application.ecs');
-  assert.equal(service.filter(e=>e.status==='succeeded').length,2);
+  assert.equal(service.filter(e=>e.status==='succeeded').length,3);
   assert.equal(service.filter(e=>e.status==='unknown').length,1);
   assert.doesNotMatch(JSON.stringify(service),/private|fixture-app|arn:aws/);
 });

@@ -247,7 +247,7 @@ async function render() {
     if (token !== revision) return;
     roster = directory.agents || [];
     showWorkforce(directory.operations);
-    if (currentPage==='dashboard' || (currentPage==='activity' && routeOption('kind')!=='aws.denied'))
+    if (currentPage==='dashboard')
       actions.append(el('a',{href:routeTo('activity',{kind:'aws.denied'})},'AWS permission failures'));
     if (!['messages', 'admin'].includes(currentPage)) actions.append(btn('Refresh', render));
     if (currentPage === 'dashboard') await dashboard(token);
@@ -359,13 +359,60 @@ function auditEventDetails(event) {
 }
 
 const awsDenialReasons={
-  access_denied:'AWS denied access.',
+  access_denied:'The blocking policy is unknown.',
   explicit_deny:'A policy explicitly denies this action.',
   no_identity_policy:'No identity policy allows this action.',
   no_resource_policy:'No resource policy allows this action.',
   permissions_boundary:'AWS cited the permissions boundary.',
   service_control_policy:'AWS cited a service control policy.',
+  session_policy:'AWS cited a session policy.',
+  resource_control_policy:'AWS cited a resource control policy.',
+  vpc_endpoint_policy:'AWS cited a VPC endpoint policy.',
 };
+
+// A command can report an older AWS denial even when the command itself succeeds.
+// Keep the observed AWS action, its source and the shell result distinct.
+function denialSummary(event) {
+  const source = {
+    iam:'IAM action from the error message',
+    api:'AWS API operation',
+    cli:'Operation inferred from the CLI command',
+    unknown:'Operation unknown',
+  }[event.actionSource];
+  const shell = event.itemId && [
+    event.commandName || 'command output',
+    event.shellStatus && 'shell '+event.shellStatus,
+    event.exitCode !== undefined && 'exit '+event.exitCode,
+  ].filter(Boolean).join(' · ');
+  return el('div',{class:'denial-summary'},
+    source ? el('small',{},source) : null,
+    el('p',{},awsDenialReasons[event.reasonCode] || 'The blocking policy is unknown.'),
+    event.apiAction ? el('small',{},'API operation ',el('code',{},event.apiAction)) : null,
+    el('small',{},shell ? ['Observed in ',el('code',{},shell)] : 'Reported by the application API.'),
+    event.resourceId ? el('small',{},'Resource fingerprint ',el('code',{},event.resourceId)) :
+      event.resourceScope==='*' ? el('small',{},'Resource scope ',el('code',{},'*')) : null,
+    el('small',{},event.awsRequestId ? [event.awsRequestId.startsWith('aws-')?'Request fingerprint ':'AWS request ID ',
+      el('code',{},event.awsRequestId)] : 'AWS request ID unavailable'));
+}
+
+// Only render known metadata. Read employee decisions from the journal on demand.
+function eventDiagnostics(event) {
+  const rows=[
+    ['Observed at',event.at],['Employee ID',event.employeeId],['Turn ID',event.turnId],
+    ['Item ID',event.itemId],['Trace ID',event.traceId],['Event ID',event.id],
+    ['Configuration revision',event.guidance?.ownerVersion],['SOUL revision',event.guidance?.soulVersion],
+    ['Reason code',event.reasonCode],['Action fingerprint',event.actionId],
+    ['Caller type',event.principalType],['Caller fingerprint',event.principalId],
+    ['Duration (ms)',event.durationMs],
+  ].filter(([,value])=>value!=null);
+  if (rows.length) return el('details',{class:'event-trace'},
+    el('summary',{},'Diagnostics'),facts(rows.map(([title,value])=>[title,el('code',{},value)])));
+}
+
+function denialCountNote(event) {
+  if (event.denialCount) return el('small',{class:'shell-denials'},
+    event.denialCount===1 ? '1 AWS denial observed' : event.denialCount+' AWS denials observed');
+}
 
 function eventList(events, audited = false, compact = false, links) {
   if (!events.length) return empty('Company activity will appear here.');
@@ -375,6 +422,7 @@ function eventList(events, audited = false, compact = false, links) {
     { class: 'rows' },
     events.map((event) => {
       const denial = event.kind==='aws.denied';
+      const shell = event.kind==='native.shell';
       const title = ({'aws.denied':'AWS permission failure','native.shell':'Shell command','native.file':'File edit','native.subagent':'SDK subagent','tool.executed':'Tool call'})[event.kind] || label(event.kind);
       const who = event.actor ? employeeName(event.actor) : '';
       const people = [who, event.employeeId && event.employeeId!==event.actor && employeeName(event.employeeId)].filter(Boolean).join(' → ');
@@ -388,7 +436,8 @@ function eventList(events, audited = false, compact = false, links) {
         return el('li', { class: 'row event' },
           el('div', {},
             el('strong', {}, event.turnId ? el('a',{href:routeTo('activity',{turnId:event.turnId})},title) : title),
-            event.action ? el('code',{class:'event-action'},event.action) : null,
+            event.action || event.commandName ? el('code',{class:'event-action'},denial ? event.action : event.commandName || event.action) : null,
+            denialCountNote(event),
             subject && btn(subject, () => event.taskId ? showWork('tasks', event.taskId) : showWork('goals', event.goalId), {
               class: 'link event-subject',
             }),
@@ -399,6 +448,8 @@ function eventList(events, audited = false, compact = false, links) {
       const related = el('div', { class: 'actions' });
       if (event.kind==='turn.deferred' && event.employeeId && event.agendaRevision)
         related.append(btn('Recovery note',()=>showAgendaEntry(event.employeeId,event.agendaRevision),{class:'link'}));
+      if (!audited && event.kind==='agenda.saved' && event.employeeId && event.agendaRevision)
+        related.append(btn('Decision and evidence',()=>showAgendaEntry(event.employeeId,event.agendaRevision),{class:'link'}));
       if (!audited && (event.threadId || event.conversationId)) {
         const channel=event.threadId ? 'email' : 'chat';
         const threadId=event.threadId || event.conversationId;
@@ -410,6 +461,8 @@ function eventList(events, audited = false, compact = false, links) {
       }
       if (!audited && event.projectId && (event.prNumber || event.commitSha))
         related.append(btn(event.prNumber ? 'PR #'+event.prNumber : 'Project commit',()=>projectDialog(event.projectId),{class:'link'}));
+      if (!audited && (shell || denial) && event.turnId && event.itemId && event.itemId!==routeOption('itemId'))
+        related.append(el('a',{href:routeTo('activity',{turnId:event.turnId,itemId:event.itemId})},'View command'));
       if (!audited && event.turnId && event.turnId!==routeOption('turnId'))
         related.append(el('a',{href:routeTo('activity',{turnId:event.turnId})},'View turn'));
       if (!audited && event.traceId && links?.logs && /^[a-f0-9]{32}$/.test(event.traceId)) {
@@ -424,31 +477,24 @@ function eventList(events, audited = false, compact = false, links) {
       return el(
         'li',
         { class: 'row event' },
-        el('span', { class: denial ? 'event-mark denied' : 'event-mark', 'aria-hidden': 'true' }),
+        el('span', { class: denial || event.status==='failed' ? 'event-mark denied' : 'event-mark', 'aria-hidden': 'true' }),
         el(
           'div',
           {},
           el('strong', {}, title),
-          denial ? el('code',{class:'event-action'},event.action) :
+          denial || (shell && event.commandName) ? el('code',{class:'event-action'},denial ? event.action : event.commandName) :
             event.action ? el('span',{class:'event-action'},label(event.action)) : null,
-          denial ? el('p',{},awsDenialReasons[event.reasonCode] || 'AWS denied access.',
-            event.itemId ? ' Observed in command output.' : ' Reported by the application role service.') : null,
-          denial && event.resourceId ? el('small',{},'Resource fingerprint ',el('code',{},event.resourceId)) : null,
-          event.exitCode !== undefined ? el('small',{},'Exit code '+event.exitCode) : null,
+          denial ? denialSummary(event) : null,
+          shell ? el('div',{class:'shell-result'},
+            event.exitCode !== undefined ? el('small',{},'Exit code '+event.exitCode) : null,
+            event.durationMs !== undefined ? el('small',{},event.durationMs.toLocaleString()+' ms') : null,
+            event.reasonCode && event.reasonCode!=='aws_denied' ? el('small',{},label(event.reasonCode)) : null,
+            denialCountNote(event)) : null,
           event.fileCount !== undefined ? el('small',{},event.fileCount+' '+(event.fileCount===1 ? 'file' : 'files')+' affected') : null,
           event.fileSha256 ? el('details',{class:'event-trace'},el('summary',{},'File receipt'),facts([['Version',event.fileVersion],['SHA-256',el('code',{},event.fileSha256)]])) : null,
           el('small', {}, details),
           related.childElementCount ? related : null,
-          audited
-            ? auditEventDetails(event)
-            : event.traceId
-              ? el(
-                  'details',
-                  { class: 'event-trace' },
-                  el('summary', {}, 'Trace ID'),
-                  el('code', {}, event.traceId),
-                )
-              : null,
+          audited ? auditEventDetails(event) : eventDiagnostics(event),
         ),
       );
     }),
@@ -495,8 +541,43 @@ async function workPage(kind, token) {
   );
   await load();
 }
+function activityViews({kind,status,...scope}) {
+  const views=[['All events',{}],['Shell commands',{kind:'native.shell'}],
+    ['Failed commands',{kind:'native.shell',status:'failed'}],['AWS permission failures',{kind:'aws.denied'}]];
+  return el('div',{class:'activity-views',role:'group','aria-label':'Activity views'},views.map(([title,view])=>
+    el('a',{href:routeTo('activity',{...scope,...view}),
+      'aria-current':view.kind===kind && view.status===status ? 'page' : null},title)));
+}
+
+function matchesActivity(event,query) {
+  return [event.kind,event.status,event.commandName,event.action,event.apiAction,event.reasonCode,event.principalType,
+    label(event.kind),label(event.reasonCode),event.shellStatus,
+    event.exitCode!==undefined ? 'exit code '+event.exitCode : undefined,
+    event.actor,event.employeeId,summaryName(event.actor || event.employeeId),event.turnId,event.itemId,
+    event.actionId,event.awsRequestId,event.principalId,event.resourceId,event.traceId,event.id]
+    .some(value=>typeof value==='string' && value.toLowerCase().includes(query));
+}
+
+function activityCounts(events,total,more) {
+  const shells=events.filter(event=>event.kind==='native.shell');
+  const denials=events.filter(event=>event.kind==='aws.denied');
+  const requests=denials.map(event=>event.awsRequestId).filter(Boolean);
+  const distinct=new Set(requests).size;
+  const count=(n,title,plural=title)=>el('span',{},el('strong',{},n),' '+(n===1?title:plural));
+  const stats=[count(events.length,'shown')];
+  if(shells.length) stats.push(count(shells.filter(e=>e.status==='failed').length,'shell failure','shell failures'),
+    count(shells.filter(e=>e.status==='unknown').length,'unknown shell outcome','unknown shell outcomes'));
+  if(denials.length) stats.push(count(denials.length,'denial observed','denials observed'),
+    count(distinct,'distinct request ID','distinct request IDs'),
+    count(requests.length-distinct,'repeat sighting','repeat sightings'),count(denials.length-requests.length,'without an ID','without IDs'));
+  return el('div',{},
+    el('div',{class:'activity-counts'},stats),
+    el('small',{},'Based on '+total+' loaded '+(total===1?'event.':'events.')+(more?' Earlier events are available.':''),
+      denials.length?' Commands may report past denials. Requests without IDs cannot be deduplicated.':''));
+}
+
 async function activityPage(token) {
-  const filters = Object.fromEntries(['employeeId','kind','status','turnId','since','until']
+  const filters = Object.fromEntries(['employeeId','kind','status','turnId','itemId','since','until']
     .map(key=>[key,routeOption(key)]).filter(([,value])=>value));
   const employee=optionSelect('employeeId',[['','All employees'],['owner','Owner'],...roster.map(a=>[a.id,a.name+' · '+a.role])],filters.employeeId,false);
   const kinds=['turn.started','turn.interrupted','turn.deferred','model.failed','aws.denied','native.shell','native.file','native.subagent','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved','browser.action','browser.resolved'];
@@ -512,10 +593,11 @@ async function activityPage(token) {
     return control;
   };
   const since=timeInput('since'), until=timeInput('until');
-  const bar=el('form',{class:'portal-filters','aria-label':'Activity filters'},field('Employee',employee),field('Event type',kind),
+  const bar=el('form',{class:'portal-filters activity-filters','aria-label':'Activity filters'},field('Employee',employee),field('Event type',kind),
     el('datalist',{id:'activity-kinds'},kinds.map(value=>el('option',{value}))),field('Outcome',outcome),
     field('From',since),field('To',until),
-    el('button',{type:'submit'},'Apply filters'),Object.keys(filters).length ? link('activity','Clear filters') : null);
+    el('div',{class:'actions'},el('button',{type:'submit'},'Apply filters'),
+      Object.keys(filters).length ? link('activity','Clear filters') : null));
   bar.addEventListener('submit',event=>{
     event.preventDefault();
     if (since.value && until.value && since.value>until.value) { notify('Choose an end time after the start time.'); return; }
@@ -524,7 +606,18 @@ async function activityPage(token) {
     location.hash=routeTo('activity',next);
   });
   const rows=el('div'),events=[], destinations=el('div',{class:'actions'});
+  const search=textControl('search','',{type:'search',max:180,required:false});
+  search.placeholder='Command, action, employee or ID';
+  const counts=el('div',{'aria-live':'polite'});
   let after,links;
+  function draw() {
+    const query=search.value.trim().toLowerCase();
+    const matches=query ? events.filter(event=>matchesActivity(event,query)) : events;
+    counts.replaceChildren(activityCounts(matches,events.length,after));
+    rows.replaceChildren(matches.length ? eventList(matches,false,false,links) :
+      empty(query || after ? 'No matching events loaded.' : 'No activity matches this view.'));
+  }
+  search.addEventListener('input',draw);
   const more=btn('Load more activity',load,{hidden:true});
   async function load() {
     more.disabled=true;
@@ -534,20 +627,29 @@ async function activityPage(token) {
       events.push(...data.events);
       after=data.next;
       more.hidden=!after;
-      rows.replaceChildren(events.length ? eventList(events,false,false,links) :
-        empty(after?'No matching events on this page.':'No activity matches this view.'));
+      draw();
     } finally {more.disabled=false;}
   }
   const denials=filters.kind==='aws.denied';
-  content.replaceChildren(bar,...(filters.turnId?[sectionNote('Showing one employee turn.')]:[]),
-    ...(denials?[sectionNote('Times show when each denial was observed. Matching fingerprints refer to the same AWS resource identifier.')]:[]),
-    panel(denials?'AWS permission failures':'Company events',rows,destinations),el('div',{class:'page-more'},more));
+  const filterBox=matchMedia('(max-width:600px)').matches ?
+    el('details',{class:'activity-options'},el('summary',{},'Filters',
+      filters.employeeId ? ' · '+summaryName(filters.employeeId) : '',
+      filters.since || filters.until ? ' · Time range applied' : ''),bar) : bar;
+  const scope=filters.itemId ? el('p',{class:'section-note'},'Showing one command. ',
+    el('a',{href:routeTo('activity',{turnId:filters.turnId})},'View turn')) :
+    filters.turnId ? sectionNote('Showing one employee turn.') : null;
+  const diagnostics=el('div',{class:'activity-summary'},field('Search loaded events',search),counts);
+  content.replaceChildren(activityViews(filters),filterBox,...(scope?[scope]:[]),
+    panel(denials?'AWS permission failures':filters.itemId?'Command history':'Company events',el('div',{},diagnostics,rows),destinations),
+    el('div',{class:'page-more'},more));
   const readLinks=api('telemetry.links').then(result=>{
     if(token!==revision || !result.links) return;
     links=result.links;
     for(const [key,name] of [['logs','CloudWatch logs'],['dashboard','Operations dashboard'],['ecs','ECS tasks']])
       if(links[key]) destinations.append(webLink(links[key],name));
-    if(events.length) rows.replaceChildren(eventList(events,false,false,links));
+    if(events.length) draw();
+  }).catch(()=>{
+    if(token===revision) destinations.replaceChildren(el('small',{},'AWS console links unavailable.'));
   });
   await Promise.all([load(),readLinks]);
 }

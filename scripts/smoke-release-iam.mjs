@@ -113,6 +113,7 @@ function scenarios({ account, region, scope, zoneId }, { prefix, platform, roles
   worker('user pool creation', 'cognito-idp:CreateUserPool', '*', create);
   worker('user pool creation tags', 'cognito-idp:TagResource', arn('cognito-idp', 'userpool/*'), create);
   worker('user pool client', 'cognito-idp:CreateUserPoolClient', pool, owned);
+  worker('user pool update and dependent tags','cognito-idp:UpdateUserPool cognito-idp:TagResource',pool,{...owned,...create});
   const network = { ...owned, 'ec2:Region':region };
   worker('load balancer VPC check', 'ec2:GetSecurityGroupsForVpc', arn('ec2','vpc/vpc-11111111111111111'), network);
   worker('load balancer security group check', 'ec2:ValidateSecurityGroupQuotasForInterface',
@@ -145,6 +146,20 @@ function scenarios({ account, region, scope, zoneId }, { prefix, platform, roles
   worker('registration', 'ecs:RegisterTaskDefinition', def, { ...create, 'ecs:compute-compatibility': ['FARGATE'], 'ecs:privileged': false });
   worker('registration tags', 'ecs:TagResource', def, { 'ecs:CreateAction': 'RegisterTaskDefinition' });
   worker('direct service', 'ecs:CreateService', service, { ...create, ...task }, 'deny');
+  worker('service retirement','ecs:DeleteService',service,{...owned,'ecs:cluster':task['ecs:cluster']});
+  worker('revision deletion','ecs:DeleteTaskDefinitions',def,owned);
+  worker('foreign revision deletion','ecs:DeleteTaskDefinitions',def.replace(name,foreign),owned,'deny');
+  worker('cluster retirement','ecs:DeleteCluster',task['ecs:cluster'],owned);
+  // A revision ARN is invalid simulator evidence for deregistration. AWS
+  // evaluates the action on *, including in the shared permissions boundary.
+  for (const caller of [worker,runtime]) caller('direct revision retirement','ecs:DeregisterTaskDefinition','*',{},'deny');
+  api('revision retirement','ecs:DeregisterTaskDefinition','*');
+  api('revision cluster inventory','ecs:ListClusters','*');
+  api('revision service inventory','ecs:ListServices','*',{'ecs:cluster':task['ecs:cluster']});
+  api('revision task inventory','ecs:ListTasks',arn('ecs','container-instance/'+name+'/'+'1'.repeat(32)),{'ecs:cluster':task['ecs:cluster']});
+  api('revision task references','ecs:DescribeTasks',arn('ecs','task/'+name+'/'+'1'.repeat(32)),{'ecs:cluster':task['ecs:cluster']});
+  api('revision service references','ecs:DescribeServices',service,{'ecs:cluster':task['ecs:cluster']});
+  api('revision cluster inspection','ecs:DescribeClusters',task['ecs:cluster']);
   const mapContext = { ...request(integration), ...destination };
   worker('direct mapping', 'lambda:CreateEventSourceMapping', '*', mapContext, 'deny');
   api('function inspection', 'lambda:GetFunctionConfiguration lambda:ListTags', fn, owned);
@@ -190,7 +205,8 @@ function assessment(test, reply) {
       ['allowed', 'explicitDeny', 'implicitDeny'].includes(row.EvalDecision);
     const decision = complete ? row.EvalDecision : 'unknown';
     const match = (decision === 'allowed') === (test.expect === 'allow');
-    const outcome = !complete || missing.length ? 'incomplete' : match ? 'pass' : 'mismatch';
+    const outcome = !complete || missing.length || (boundary===false && decision==='allowed') ? 'incomplete'
+      : match ? 'pass' : 'mismatch';
     return { role:test.role, check:test.label, action, expect:test.expect, decision, outcome,
       boundary: typeof boundary === 'boolean' ? boundary : 'unreported', ...(missing.length && { missing }),
       ...(reply.unavailable && { unavailable: reply.unavailable }) };
@@ -217,6 +233,7 @@ export async function smoke(options, aws = cli) {
       .map(([k,v]) => ['aws:PrincipalTag/' + k,v]));
     const context = { ...principal, 'aws:RequestedRegion': region, 'aws:PrincipalArn': role.arn,
       'aws:PrincipalAccount': account, 'aws:PrincipalType': 'AssumedRole', 'aws:PrincipalIsAWSService': false,
+      'aws:userid': role.id + ':permission-check',
       'aws:SecureTransport': true, ...test.context };
     const ContextEntries = Object.entries(context).map(([ContextKeyName,v]) => ({
       ContextKeyName, ContextKeyValues:[v].flat().map(String),

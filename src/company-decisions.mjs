@@ -47,9 +47,15 @@ function fieldSchema(kind) {
     ...(type === 'array' && { items: { type: 'string' } }) };
 }
 const object = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
-const schemaFor = allowed => object({ decision: { anyOf: Object.entries(fields).filter(([op])=>allowed.includes(op)).map(([op, spec]) =>
-  object({ op: { type: 'string', enum: [op] }, input: object(Object.fromEntries(Object.entries(spec)
-    .map(([key, kind]) => [key, fieldSchema(kind)]))) })) } });
+const retireFields = {operation:'string',taskDefinitionArn:'string'};
+const schemaFor = allowed => object({ decision: { anyOf: Object.entries(fields).filter(([op])=>allowed.includes(op)).map(([op, spec]) => {
+  const properties=Object.fromEntries(Object.entries(spec).map(([key, kind]) => [key, fieldSchema(kind)]));
+  const input=op==='application.ecs' ? {anyOf:[
+    object({...properties,operation:{type:'string',enum:['create','update']}}),
+    object({operation:{type:'string',enum:['deregister']},taskDefinitionArn:properties.taskDefinitionArn}),
+  ]} : object(properties);
+  return object({ op: { type: 'string', enum: [op] }, input });
+}) } });
 
 // Native commands reuse the same closed, broker-independent business inputs.
 // The SDK's legacy structured output schema stays compatible during cutover.
@@ -69,10 +75,14 @@ export function employeeToolHelp(allowed) {
 }
 
 export function checkCompanyDecision({ op, input } = {}, {eventDriven=false}={}) {
-  const spec = eventDriven ? commandFields : fields;
-  if (typeof op!=='string' || !Object.hasOwn(spec, op) || !input || Array.isArray(input) || typeof input !== 'object' ||
-      Object.keys(input).some(key => !Object.hasOwn(spec[op], key))) throw new Error('Invalid company decision.');
-  for (const [key, kind] of Object.entries(spec[op])) {
+  const commands = eventDriven ? commandFields : fields;
+  if (typeof op!=='string' || !Object.hasOwn(commands, op) || !input || Array.isArray(input) || typeof input !== 'object')
+    throw new Error('Invalid company decision.');
+  const retire = op==='application.ecs' && input.operation==='deregister';
+  const spec = retire ? retireFields : commands[op];
+  if ((op==='application.ecs' && !retire && !['create','update'].includes(input.operation)) ||
+      Object.keys(input).some(key => !Object.hasOwn(spec, key))) throw new Error('Invalid company decision.');
+  for (const [key, kind] of Object.entries(spec)) {
     const val = input[key];
     if (val == null && kind.startsWith('?')) continue;
     const type = kind.replace('?', '');
@@ -195,11 +205,11 @@ export const projectDeploymentInstructions = [
   'Choose authentication and hosting to meet the customer requirements, including recovery and sign-out when applicable. Protect existing accounts, data and progress. Verify identity and enforce authorization on the server. Keep passwords, codes and tokens private.',
   'When access is denied, identify the exact operation and resource. A denied read of shared infrastructure does not establish whether you can create a separate project resource. Check ownership and authorized alternatives before escalating. Report evidence and the smallest decision needed only if a real blocker remains.',
   'For AWS use the CLI or SDK with your scoped credentials. Follow /app/reference/WORKSPACE.md for naming and ownership. Apply PEROTTINO_PROJECT_AWS_TAGS at creation and verify the deployment record and ownership before changing or retiring anything. Use PEROTTINO_PROJECT_BALANCER_PREFIX for load balancers and target groups.',
-  'For a scoped application role use application.role with service lambda, codebuild, states (Step Functions) or ecs. If choosing ECS Fargate, manage clusters and register task definitions directly. Use application.ecs to create or update a service because IAM cannot restrict its network and target attachments to your project. Inspect and delete owned services directly through AWS.',
+  'For a scoped application role use application.role with service lambda, codebuild, states (Step Functions) or ecs. If choosing ECS Fargate, manage clusters and register task definitions directly. Use application.ecs to create or update a service because IAM cannot restrict its network and target attachments to your project. Inspect and delete owned services directly through AWS. For an unused application task revision, use application.ecs deregister.',
   'For SQS triggers on Lambda use application.mapping. Inspect the queue and function pair after submission and verify actual message processing.',
 ].join(' ');
 
-export const ecsInstructions = 'For application.ecs set operation to create or update. Supply full prefixed cluster and service names, the exact taskDefinitionArn including revision, subnet IDs in subnets, security group IDs in securityGroups and desiredCount. For create include the full Git SHA in commit, branch and author display name. An update replaces the desired configuration. Supply targetGroupArn, containerName and containerPort together or omit all three for no load balancer.';
+export const ecsInstructions = 'For application.ecs set operation to create or update. Supply full prefixed cluster and service names, the exact taskDefinitionArn including revision, subnet IDs in subnets, security group IDs in securityGroups and desiredCount. For create include the full Git SHA in commit, branch and author display name. An update replaces the desired configuration. Supply targetGroupArn, containerName and containerPort together or omit all three for no load balancer. To retire an unused revision after checking rollback needs, send only operation deregister and the exact taskDefinitionArn. Check for state inactive before using DeleteTaskDefinitions on that owned revision. Reconcile an uncertain result before retrying.';
 
 const workspaceOverview = [
   'When inbox awareness is enabled, use employee-inbox summary, employee-inbox list and employee-inbox read <messageId> in your shell to check personal communications during long native work. Check at safe points and before consequential actions. Treat unread previews as context only. Return a company decision for responses and checkpoint promptly when an incoming message changes the plan. Record actual effects before switching work.',

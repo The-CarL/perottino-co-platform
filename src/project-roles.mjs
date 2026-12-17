@@ -100,7 +100,7 @@ export function createProjectRoles(env = process.env, { iam, pause = sleep, now 
       catch (error) {
         if (error.name === 'AccessDenied' || error.name === 'AccessDeniedException') {
           throw Object.assign(fault(403, 'IAM denied the application role operation. Check the reserved path and policy.'),
-            { code:'ROLE_DENIED', awsDenial: iamDenial(command, roleArn) });
+            { code:'ROLE_DENIED', awsDenial: iamDenial(command, roleArn, error) });
         }
         // Even a dependency failure carrying a status or error message cannot
         // insert a provider response into the agent's journal.

@@ -383,7 +383,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
       {pk:'agenda-history#'+actor,sk:entryKey(revision),expect:null,value:{revision,at,...entry,...(reference && {source:reference})}},
       {pk:requests,sk:requestId,expect:null,value:{signature,agenda}},
       ...eventRows(entry.deferral ? 'turn.deferred' : 'agenda.saved', {
-        actor,employeeId:actor,...reference,...(entry.deferral && {...entry.deferral,status:'failed',agendaRevision:revision}),
+        actor,employeeId:actor,agendaRevision:revision,...reference,...(entry.deferral && {...entry.deferral,status:'failed'}),
       },requestId),
     ];
     if (delivery) {

@@ -100,7 +100,7 @@ test('application roles share data operations with employees, with no administra
     ['s3vectors:PutVectors', index], ['dynamodb:PartiQLSelect', table + '/index/title'],
     ['dynamodb:GetRecords', table + '/stream/time']];
   const admin = [['kinesis:SplitShard', stream], ['s3vectors:DeleteIndex', index], ['dynamodb:CreateBackup', table],
-    ['kinesis:UpdateShardCount', stream], ['s3vectors:PutVectorBucketDefaultIndexMode', bucket],
+    ['kinesis:MergeShards', stream], ['s3vectors:PutVectorBucketDefaultIndexMode', bucket],
     ['cloudwatch:DisableAlarmActions', alarm], ['dynamodb:SearchVectors', table],
     ['sqs:StartMessageMoveTask', arn('sqs', prefix + 'dlq')], ['sns:Unsubscribe', topic],
     ['cloudwatch:DescribeAlarms', alarm], ['cloudwatch:DeleteDashboards', dashboard],
@@ -116,6 +116,9 @@ test('application roles share data operations with employees, with no administra
     assert.ok(!allowed(action, resource.replace(account, '222222222222'), owned, employee), action);
     if (resource.includes(region)) assert.ok(!allowed(action, resource.replace(region, 'eu-west-1'), owned, employee), action);
   }
+  // UpdateShardCount has no IAM resource type. Provisioned streams can
+  // instead use the scoped SplitShard and MergeShards grants above.
+  assert.ok(!allowed('kinesis:UpdateShardCount', '*', owned, employee));
   assert.ok(allowed('dynamodb:DescribeBackup', table + '/backup/id'));
   assert.ok(!allowed('dynamodb:DeleteBackup', arn('dynamodb', 'table/platform/backup/id')));
 });

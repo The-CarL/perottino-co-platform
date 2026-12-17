@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { checkCompanyDecision, companySdkDecision, localCompanyDecision } from './company-decisions.mjs';
 import { capabilitiesFor, useCapability, capabilityFields } from './company-capabilities.mjs';
-import { withSpan, operationEvent, operationFailure, spanAttributes } from './telemetry.mjs';
+import { withSpan, operationEvent, nativeObservation, spanAttributes } from './telemetry.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { roleDiagnostics } from './role-diagnostics.mjs';
 import { ecsDiagnostics } from './ecs-diagnostics.mjs';
@@ -415,10 +415,7 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
         onModelUsage:input=>command('cost.record',input,AbortSignal.timeout(2000)),
         onNativeActivity:event=>{
           monitor.progress(event);
-          for (const denial of event.denials ?? []) {
-            operationFailure('aws.denied',{agent_id:actor.id,work_id:id,status:'denied',awsAction:denial.action,
-              awsResource:denial.resourceId,reason:denial.reasonCode});
-          }
+          nativeObservation(actor.id,id,event);
           return command('activity.record',{...event,turnId:id,guidance},AbortSignal.timeout(5000));
         }
       };

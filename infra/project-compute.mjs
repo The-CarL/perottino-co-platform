@@ -22,7 +22,7 @@ function computeScope({ account, region, prefix, tags, scope }) {
 // Only the broker can place a service. ECS has no IAM conditions for the
 // security groups or load balancer targets used by its service-linked role.
 export function projectEcsBrokerStatements(options) {
-  const { cluster, service, definition, allow, request, owned } = computeScope(options);
+  const { cluster, service, definition, allow, request, owned, resource } = computeScope(options);
   // The long service ARN fixes both the cluster and the service namespace.
   const bindings = { 'ecs:task-definition': definition };
   return [
@@ -31,9 +31,15 @@ export function projectEcsBrokerStatements(options) {
     allow('ecs', 'TagResource', service, { StringEquals: { 'ecs:CreateAction': 'CreateService' } }),
     allow('ecs', 'UpdateService', service, { StringEquals: owned, ArnLike: bindings }),
     allow('ecs', 'DescribeClusters DescribeServices ListTagsForResource', [cluster, service, definition]),
+    allow('ecs', 'ListServices ListTasks', '*', { ArnLike: { 'ecs:cluster': cluster } }),
+    allow('ecs', 'DescribeTasks', resource('ecs', 'task/') + '/*'),
+    // DeregisterTaskDefinition has no resource type or resource tag condition.
+    // Only the employee API can submit an exact, verified, unused app revision.
+    // The deployed boundary must independently allow this regional operation.
+    allow('ecs', 'DeregisterTaskDefinition', '*', { StringEquals: { 'aws:RequestedRegion': options.region } }),
     // These metadata calls lack resource-level authorization. The broker
     // checks the exact requested IDs and returns no task or network details.
-    { Effect: 'Allow', Action: ['ecs:DescribeTaskDefinition', 'ec2:DescribeVpcs', 'ec2:DescribeSubnets',
+    { Effect: 'Allow', Action: ['ecs:DescribeTaskDefinition', 'ecs:ListClusters', 'ec2:DescribeVpcs', 'ec2:DescribeSubnets',
       'ec2:DescribeSecurityGroups', 'elasticloadbalancing:DescribeTargetGroups', 'elasticloadbalancing:DescribeTags'],
       Resource: '*', Condition: { StringEquals: { 'aws:RequestedRegion': options.region } } },
   ];

@@ -67,7 +67,8 @@ function fixture(guarded = false) {
     return {EvaluationResults:input.ActionNames.map(action=>{
       const deny = action==='route53:ChangeResourceRecordSets' || resource.includes('unrelated-smoke') || resource.includes('/private-') ||
         context['aws:RequestTag/perottino:purpose']?.[0]==='unrelated' || context['aws:ResourceTag/factory:s']?.[0]==='unrelated' ||
-        action==='cognito-idp:TagResource' && !resource.endsWith('userpool/*') ||
+        action==='cognito-idp:TagResource' && !resource.endsWith('userpool/*') && !context['aws:ResourceTag/factory:s'] ||
+        action==='ecs:DeregisterTaskDefinition' && role!=='ManagerRole' ||
         action==='cognito-idp:DeleteUserPool' || action==='lambda:UntagResource' ||
         context['lambda:FunctionArn']?.[0].includes('unrelated-smoke') ||
         role==='WorkerRole' && ['ecs:CreateService','lambda:CreateEventSourceMapping'].includes(action);
@@ -111,6 +112,9 @@ test('only read operations simulate scoped workflows on the three deployed ident
       assert.ok(one(action).ContextEntries.some(c=>c.ContextKeyName==='aws:ResourceTag/factory:s' && c.ContextKeyValues[0]===scope));
     }
     assert.ok(one('ecs:DeleteCluster').ResourceArns[0].endsWith('/private-employees'));
+    for (const role of Object.keys(purpose))
+      assert.deepEqual(one('ecs:DeregisterTaskDefinition',role).ResourceArns,['*']);
+    assert.deepEqual(one('ecs:DeleteTaskDefinitions').ResourceArns,one('ecs:RegisterTaskDefinition').ResourceArns);
     assert.ok(one('dynamodb:DeleteTable').ResourceArns[0].endsWith('/private-state'));
     assert.deepEqual(one('secretsmanager:ListSecrets').ResourceArns,['*']);
     assert.deepEqual(one('cognito-idp:DescribeUserPoolDomain').ResourceArns,['*']);
@@ -125,6 +129,22 @@ test('only read operations simulate scoped workflows on the three deployed ident
     assert.ok(one('sqs:ReceiveMessage','ProjectRuntimeRole'));
     assert.equal(f.calls.filter(c=>c==='get-role').length,6);
   }
+});
+
+test('an explicit boundary denial blocks readiness even if registration and deletion work',async ()=>{
+  const f=fixture();
+  const report=await smoke(target,async (...args)=>{
+    const data=await f.aws(...args);
+    const row=data.EvaluationResults?.[0];
+    if(row?.EvalActionName==='ecs:DeregisterTaskDefinition' && args[2].PolicySourceArn===f.roles.ManagerRole.Arn) {
+      row.EvalDecision='explicitDeny';
+      row.PermissionsBoundaryDecisionDetail={AllowedByPermissionsBoundary:false};
+    }
+    return data;
+  });
+  assert.equal(report.mismatch,1);
+  assert.deepEqual(report.results.filter(r=>r.outcome==='mismatch'),[{role:'ManagerRole',check:'revision retirement',
+    action:'ecs:DeregisterTaskDefinition',expect:'allow',decision:'explicitDeny',outcome:'mismatch',boundary:false}]);
 });
 
 test('application DNS discovery checks only the selected zone without exporting its ID',async ()=>{

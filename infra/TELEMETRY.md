@@ -60,7 +60,22 @@ The owner’s Activity view reads the company’s DynamoDB table. Each personal 
 
 Filter Activity by `native.subagent` to see Codex helper operations under the parent employee’s turn. The action and status describe the SDK call. A completed spawn confirms the helper started. Only the parent can report the verified work. The callback omits prompts, child thread identifiers, private state and answers.
 
-A native callback consumes the pinned Codex SDK’s shell and file-change lifecycle events. It records an opaque item ID, observed state, and an exit code or file count when supplied. Simple commands may be labeled as tests, Git commits and pushes, or GitHub PR operations. A successful shell exit describes that command. A provider receipt establishes the state of the remote PR, deployment or email. An interrupted stream records an unknown outcome for an open item when possible. A start without a terminal record leaves the outcome unconfirmed. A recording outage emits a telemetry failure and the employee can continue its work.
+Use `native.shell` for commands, `native.file` for edit counts and `aws.denied` for AWS diagnostics. The owner can filter `activity.timeline` by `turnId` and `itemId` together to see a command and its AWS observations. Follow the response cursor even when a filtered page has no rows.
+
+The Codex SDK callback records a safe command label such as `aws ecs list-clusters`, shell outcome, exit code, observed denial count and a failure category when available. Complex commands may have only a tool name or the label `shell`. The elapsed time measures the interval between observed start and completion. An interrupted stream records an unknown outcome for an open item when possible. A start without a terminal record leaves the outcome unconfirmed. A recording outage emits a telemetry failure and the employee can continue working.
+
+The worker writes structured CloudWatch events for each observed SDK item and emits a child OpenTelemetry span on completion. A terminal shell event records the observed duration when the stream included a start. Join `agent_id`, `turnId` and `itemId` across the portal and CloudWatch. An `aws.denied` event includes the observed IAM action in `awsAction`, its source in `awsActionSource` and the API operation in `awsApiAction` when both are available and differ. The role, target and request fields are present only when the provider supplies enough information.
+
+```text
+fields @timestamp, agent_id, commandName, status, exitCode, durationMs, awsApiAction, awsAction, awsActionSource, reasonCode, awsPrincipal, awsResource, awsRequestId, turnId, itemId, traceId
+| filter operation in ["native.shell", "aws.denied"]
+| sort @timestamp desc
+| limit 100
+```
+
+An AWS observation can describe an earlier failure. For example, a successful stack event query can return two failed operations. Read the shell status separately from each denial. The action source distinguishes an explicit IAM action in the message, an API operation, an inference from the CLI command and an unknown action. An ECS request can fail because a dependent IAM action was denied. When the service reports both, the activity includes the API operation and the underlying denied action. Use the AWS request ID to confirm a report against provider records when available. Unfamiliar operation names, non-UUID request IDs, targets and caller roles use opaque fingerprints. A literal wildcard scope is shown separately. An assumed role keeps the same fingerprint across sessions.
+
+The observer examines up to 131,072 characters of command output, sampling both ends of long responses. It records at most 16 distinct observations per command. Repeated lines and retried callbacks are deduplicated. A later query of the same stack can report the same incident again. Diagnostic text is untrusted and can be incomplete. No shell arguments, raw output, credentials or private model reasoning are collected by this observer.
 
 A direct failed model attempt records `model.failed` with its usage receipt. A delivery retry records `turn.interrupted` in the journal. Both can describe the same incident. Use the employee’s current agenda for pending recoveries and absent or overdue personal reminders. Successful recovery clears the current warning and preserves event history.
 

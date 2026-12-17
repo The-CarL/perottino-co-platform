@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { validDenials } from '../src/aws-denials.mjs';
 import { projectBalancerPrefix } from '../src/project-balancer-prefix.mjs';
 import { createProjectEcs } from '../src/project-ecs.mjs';
 
@@ -29,6 +31,9 @@ const config = { cluster, service, taskDefinitionArn, subnets, securityGroups, d
   agentId: 'employee-7', requestId: 'test-123' };
 const create = { ...config, operation: 'create', branch: 'feature/site', author: 'Test Author', commit: 'a'.repeat(40) };
 const update = { ...config, operation: 'update', desiredCount: 0 };
+const deregister = { operation: 'deregister', taskDefinitionArn, agentId: config.agentId, requestId: config.requestId };
+const taskArn = ecs + 'task/' + cluster + '/' + 'c'.repeat(32);
+const newer = taskDefinitionArn.replace(/:3$/, ':4');
 const ecsTags = () => Object.entries(owner).map(([key, value]) => ({ key, value }));
 const tags = () => Object.entries(owner).map(([Key, Value]) => ({ Key, Value }));
 
@@ -42,6 +47,11 @@ function fixture() {
   const responses = {
     DescribeClusters: { clusters: [{ clusterArn, clusterName: cluster, status: 'ACTIVE', tags: ecsTags() }] },
     DescribeTaskDefinition: { taskDefinition: task, tags: ecsTags() },
+    ListClusters: { clusterArns: [clusterArn] },
+    ListServices: { serviceArns: [] },
+    ListTasks: { taskArns: [] },
+    DescribeTasks: { tasks: [{ taskArn, clusterArn, taskDefinitionArn, lastStatus: 'PENDING' }] },
+    DeregisterTaskDefinition: { taskDefinition: { ...task, status: 'INACTIVE' } },
     DescribeServices: { services: [current] },
     DescribeVpcs: { Vpcs: [{ VpcId, OwnerId: account, Tags: tags() }] },
     DescribeSubnets: { Subnets: subnets.map(SubnetId => ({ SubnetId, VpcId, OwnerId: account, Tags: tags() })) },
@@ -57,6 +67,7 @@ function fixture() {
     assert.ok(Object.hasOwn(responses, op), op);
     calls.set(op, command.input);
     if (responses[op] instanceof Error) throw responses[op];
+    if (typeof responses[op] === 'function') return responses[op](command.input);
     return responses[op];
   } };
   const run = createProjectEcs(env, { ecs: client, ec2: client, elb: client });
@@ -209,5 +220,158 @@ test('provider denials and uncertain results expose no raw provider detail', asy
       return true;
     });
     assert.equal(calls.has('CreateService'), op === 'CreateService');
+  }
+});
+
+test('deregister only the requested revision and never disclose its container configuration', async () => {
+  for (const agentId of ['owner', deregister.agentId]) {
+    const { run, responses, calls } = fixture();
+    const otherCluster = ecs + 'cluster/employees';
+    responses.ListClusters = ({nextToken}) => nextToken === 'next'
+      ? {clusterArns: [clusterArn]} : {clusterArns: [otherCluster], nextToken: 'next'};
+    responses.ListServices = { serviceArns: [serviceArn] };
+    responses.DescribeServices.services[0].taskDefinition = newer;
+    responses.ListTasks = { taskArns: [taskArn] };
+    responses.DescribeTasks.tasks[0].taskDefinitionArn = newer;
+    delete responses.DescribeTaskDefinition.taskDefinition.taskRoleArn;
+    assert.deepEqual(await run({ ...deregister, agentId }), { taskDefinitionArn, state: 'inactive' });
+    assert.deepEqual(calls.get('DescribeTaskDefinition'), { taskDefinition: taskDefinitionArn, include: ['TAGS'] });
+    assert.deepEqual(calls.get('DescribeClusters'), { clusters: [clusterArn], include: ['TAGS'] });
+    assert.equal(calls.get('ListServices').cluster, clusterArn);
+    assert.equal(calls.get('ListTasks').family, service);
+    assert.equal(calls.get('ListTasks').desiredStatus, 'RUNNING');
+    assert.deepEqual(calls.get('DescribeTasks'), { cluster: clusterArn, tasks: [taskArn] });
+    assert.deepEqual(calls.get('DeregisterTaskDefinition'), { taskDefinition: taskDefinitionArn });
+    assert.doesNotMatch(JSON.stringify([...calls]), /employees|containerDefinitions/);
+    calls.clear();
+    responses.DescribeTaskDefinition.taskDefinition.status = 'INACTIVE';
+    assert.deepEqual(await run({ ...deregister, agentId }), { taskDefinitionArn, state: 'inactive' });
+    assert.deepEqual([...calls.keys()], ['DescribeTaskDefinition']);
+  }
+});
+
+test('deregister rejects additional fields and any ambiguous or foreign identity before reading ECS', async () => {
+  const { run, calls } = fixture();
+  for (const bad of [
+    { agentId: undefined }, { requestId: '' }, { taskDefinitionArn: undefined },
+    { cluster }, { service }, { force: true }, { role }, { commit: create.commit }, { desiredCount: 0 },
+    ...[service, service + ':3', taskDefinitionArn.slice(0, -2), taskDefinitionArn + '*',
+      taskDefinitionArn.replace(region, 'us-west-2'), taskDefinitionArn.replace(account, '222222222222'),
+      taskDefinitionArn.replace(prefix, ''), taskDefinitionArn.replace(service, prefix),
+      taskDefinitionArn.replace(/:3$/, ':03'), taskDefinitionArn.replace(/:3$/, ':0'),
+    ].map(taskDefinitionArn => ({taskDefinitionArn})),
+  ]) await assert.rejects(run({ ...deregister, ...bad }), { status: 400, code: 'ECS_INPUT' }, JSON.stringify(bad));
+  assert.equal(calls.size, 0);
+});
+
+test('retirement works after cluster removal and revalidates ownership at the end of discovery', async () => {
+  for (const changed of [false, true]) {
+    const { run, responses, calls } = fixture();
+    responses.ListClusters = () => {
+      if (changed) responses.DescribeTaskDefinition.tags[0].value = 'different-project';
+      return { clusterArns: [ecs + 'cluster/employees'] };
+    };
+    if (changed) await assert.rejects(run(deregister), { code: 'ECS_TASK' });
+    else assert.deepEqual(await run(deregister), { taskDefinitionArn, state: 'inactive' });
+    assert.equal(calls.has('DeregisterTaskDefinition'), !changed);
+    assert.ok(!calls.has('DescribeClusters') && !calls.has('ListServices') && !calls.has('ListTasks'));
+  }
+});
+
+test('deregister verifies exact family, revision, Fargate roles and every ownership tag, including on replay', async () => {
+  for (const bad of [
+    { family: prefix + 'other' }, { taskDefinitionArn: newer }, { revision: 4 }, { revision: '3' },
+    { status: 'DELETE_IN_PROGRESS' }, { networkMode: 'bridge' },
+    { requiresCompatibilities: ['FARGATE','EC2'] }, { executionRoleArn: undefined },
+    { executionRoleArn: role.replace(account, '222222222222') }, { taskRoleArn: iam + 'role/employees' },
+    { taskRoleArn: role.replace('e1234567', 'l1234567') }, { taskRoleArn: '' },
+  ]) {
+    const { run, responses, calls } = fixture();
+    Object.assign(responses.DescribeTaskDefinition.taskDefinition, bad);
+    await assert.rejects(run(deregister), { code: 'ECS_TASK' }, JSON.stringify(bad));
+    assert.deepEqual([...calls.keys()], ['DescribeTaskDefinition']);
+  }
+  for (const tag of ecsTags()) {
+    for (const tags of [ecsTags().filter(t => t.key !== tag.key), [...ecsTags(), { key: tag.key, value: 'other' }]]) {
+      const { run, responses, calls } = fixture();
+      responses.DescribeTaskDefinition.tags = tags;
+      responses.DescribeTaskDefinition.taskDefinition.status = 'INACTIVE';
+      await assert.rejects(run(deregister), { code: 'ECS_TASK' });
+      assert.deepEqual([...calls.keys()], ['DescribeTaskDefinition']);
+    }
+  }
+});
+
+test('deregister blocks scaled-down services, rolling deployments, task sets and pending tasks across pages', async () => {
+  for (const reference of ['service', 'deployments', 'taskSets', 'task']) {
+    const { run, responses, calls } = fixture();
+    const current = responses.DescribeServices.services[0];
+    current.desiredCount = 0;
+    if (reference !== 'service') current.taskDefinition = newer;
+    if (['deployments', 'taskSets'].includes(reference)) current[reference] = [{ taskDefinition: taskDefinitionArn }];
+    responses.ListServices = ({ nextToken }) => nextToken ? { serviceArns: [serviceArn] } :
+      { serviceArns: [], nextToken: 'services' };
+    responses.ListTasks = ({ nextToken }) => nextToken ? { taskArns: [taskArn] } :
+      { taskArns: [], nextToken: 'tasks' };
+    await assert.rejects(run(deregister), { status: 409, code: 'ECS_IN_USE' }, reference);
+    assert.ok(!calls.has('DeregisterTaskDefinition'));
+  }
+});
+
+test('incomplete, foreign or stalled project inventory blocks retirement', async () => {
+  for (const change of [
+    r => r.ListClusters.clusterArns.push(clusterArn.replace(region,'us-west-2')),
+    r => r.ListClusters = {clusterArns: [], nextToken: 'loop'},
+    r => r.DescribeClusters.clusters[0].tags.pop(),
+    r => r.ListServices = {},
+    r => r.ListServices.serviceArns = [serviceArn.replace(cluster, 'employees')],
+    r => r.DescribeServices.failures = [{ reason: 'MISSING' }],
+    r => r.DescribeServices.services[0].tags.pop(),
+    r => r.DescribeServices.services[0].clusterArn = 'other',
+    r => r.DescribeServices.services[0].deployments = [{}],
+    r => r.ListTasks.taskArns = [taskArn.replace(cluster, 'employees')],
+    r => r.DescribeTasks.tasks = [],
+    r => r.DescribeTasks.tasks[0].clusterArn = 'other',
+  ]) {
+    const { run, responses, calls } = fixture();
+    responses.ListServices.serviceArns = [serviceArn];
+    responses.DescribeServices.services[0].taskDefinition = newer;
+    responses.ListTasks.taskArns = [taskArn];
+    responses.DescribeTasks.tasks[0].taskDefinitionArn = newer;
+    change(responses);
+    await assert.rejects(run(deregister), { code: 'ECS_REFERENCES' }, String(change));
+    assert.ok(!calls.has('DeregisterTaskDefinition'));
+  }
+});
+
+test('deny diagnostics identify the actual AWS operation, revision, request and permission boundary safely', async () => {
+  const awsRequestId = '11111111-2222-4444-8888-999999999999';
+  for (const operation of ['DescribeTaskDefinition','ListClusters','ListServices','ListTasks','DeregisterTaskDefinition']) {
+    const { run, responses, calls } = fixture();
+    responses[operation] = Object.assign(new Error('denied on resource: * by permissions boundary. private payload'), {
+      name: 'AccessDeniedException', $metadata: { requestId: awsRequestId },
+    });
+    await assert.rejects(run(deregister), error => {
+      assert.equal(error.status, 403);
+      assert.equal(error.code, 'ECS_DENIED');
+      assert.ok(validDenials([error.awsDenial]));
+      const target = operation === 'ListClusters' ? '*' : operation.startsWith('List') ? clusterArn : taskDefinitionArn;
+      assert.deepEqual(error.awsDenial, {
+        action: 'ecs:' + operation, reasonCode: 'permissions_boundary', resourceScope: '*', awsRequestId,
+        resourceId: 'aws-' + createHash('sha256').update(target).digest('hex').slice(0,16),
+      });
+      assert.doesNotMatch(error.message + JSON.stringify(error), /private payload|arn:aws/);
+      return true;
+    });
+    assert.equal(calls.has('DeregisterTaskDefinition'), operation === 'DeregisterTaskDefinition');
+  }
+});
+
+test('unknown deregistration result needs reconciliation and never reports success', async () => {
+  for (const response of [new Error('provider detail'), {}, { status: 'ACTIVE' }, { taskDefinitionArn: newer }, { revision: 7 }]) {
+    const { run, responses } = fixture();
+    if (response instanceof Error || !Object.keys(response).length) responses.DeregisterTaskDefinition = response;
+    else Object.assign(responses.DeregisterTaskDefinition.taskDefinition, response);
+    await assert.rejects(run(deregister), { status: 409, code: 'ECS_DEREGISTER_UNKNOWN' });
   }
 });

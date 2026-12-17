@@ -3,7 +3,7 @@
 let workforce, lastComplete, staleTimer;
 const integrationLabels={
   writer:'Project writes',reviewer:'Independent GitHub approval',deploy:'Managed HTTPS publication',
-  mail:'External email',login:'Customer sign-in',
+  mail:'External email',login:'Customer sign-in · Optional shared integration',
 };
 function hiringBlocked() {
   if(!workforce)return '';
@@ -139,8 +139,9 @@ function readinessView(data) {
   const view=el('details',{},el('summary',{},unresolved.length+' of '+data.rows.length+' checks outstanding'),
     sectionNote('Owner checks for this release. A configured connection still needs a successful test.'),
     ...data.rows.map(r=>el('div',{class:'check-line'},el('div',{},el('strong',{},integrationLabels[r.key]),
-      el('small',{},!r.canVerify?'Unavailable · Setup required':
+      el('small',{},!r.canVerify?(r.key==='login'?'Shared integration unavailable':'Unavailable · Setup required'):
         (r.configured?'Configured · ':'')+label(r.result)+(r.at&&!r.previousRelease?' · '+date(r.at):'')),
+      r.key==='login'?el('small',{},'Teams can choose their own sign-in system. Check each product separately.'):null,
       r.slot&&r.result!=='tested'?el('small',{},'Reviewer slot only. Enrollment needs verification.'):null,
       r.previousRelease?el('small',{},'Last checked for a previous release · '+date(r.at)):null,
       r.lastPassedAt&&r.result!=='tested'?el('small',{},'Last passed '+date(r.lastPassedAt)):null),

@@ -91,7 +91,9 @@ An update replaces the full placement. Keep `targetGroupArn`, `containerName` an
 node -e 'console.log(JSON.stringify({...require("./placement.json"),operation:"update"}))' | employee application.ecs -
 ```
 
-`submitted` means ECS accepted the request. Use `aws ecs describe-services` and `aws ecs wait services-stable` with `--cluster` and `--services`. Verify the running revision, count, events, target health and real app traffic. If the result is unknown, reconcile the live service and journal before retrying. Use native AWS commands to inspect and retire owned services and empty clusters. Record unused task revisions for operator review. Direct `RunTask` and task definition deregistration are unavailable.
+`submitted` means ECS accepted the request. Use `aws ecs describe-services` and `aws ecs wait services-stable` with `--cluster` and `--services`. Verify the running revision, count, events, target health and real app traffic. If the result is unknown, reconcile the live service and journal before retrying. Use native AWS commands to inspect and retire owned services and empty clusters. Direct `RunTask` is unavailable.
+
+After the rollback window closes, use `employee application.ecs` to retire one unused project revision. Send exactly `{"operation":"deregister","taskDefinitionArn":"FULL_REVISION_ARN"}`. Coordinate with deployers first. The API checks tagged ownership and active project references, including zero-scale services. AWS provides no lock against simultaneous deployments. Pause retirement when the inventory is incomplete. Once the API confirms `inactive`, you can use `aws ecs delete-task-definitions` for that exact owned revision. If the result is uncertain, reconcile the exact revision with an authorized operator before another attempt. If the account boundary blocks deregistration, report the remaining revision separately from running capacity.
 
 ## Change reporting lines
 

@@ -69,7 +69,7 @@ For an EC2 host, use native tagged creation calls for a new VPC, subnet, interne
 
 ## Run a public Fargate service
 
-Use the existing ECS and load balancer service-linked roles. Their IAM descriptions can be restricted. Escalate only if provisioning reports a missing role and no permitted alternative works. Budget for running tasks, public IPv4 addresses, load balancer hours, traffic and logs, including idle time. Use native AWS commands or project IaC for the resources below. Use [`application.ecs`](RESIDENT-TOOLS.md#deploy-a-fargate-service) for service creation and updates.
+Use the existing ECS and load balancer service-linked roles. Their IAM descriptions can be restricted. Escalate only if provisioning reports a missing role and no permitted alternative works. Budget for running tasks, public IPv4 addresses, load balancer hours, traffic and logs, including idle time. Use native AWS commands or project IaC for the resources below. Use [`application.ecs`](RESIDENT-TOOLS.md#deploy-a-fargate-service) for service creation, updates and retirement of unused task definition revisions.
 
 ### Package an image without Docker
 

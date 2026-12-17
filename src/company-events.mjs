@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { traceCarrier } from './telemetry.mjs';
+import { isCommandName } from './command-observation.mjs';
+import { isAwsAction, isAwsActionSource, isAwsRequestId, isPrincipalType, isResourceRef } from './aws-denials.mjs';
 
 const turnContext = new AsyncLocalStorage();
 export function withEmployeeTurn(employeeId,turnId,fn) {
@@ -33,6 +35,23 @@ export function eventRows(kind, attributes, eventId, timestamp = Date.now()) {
     if (key==='exitCode' && Number.isSafeInteger(item) && item>=-255 && item<=255) value[key]=item;
     else if (['amountCents','policyVersion','prNumber','fileCount','fileVersion','agendaRevision'].includes(key) && Number.isSafeInteger(item) && item>=0) value[key]=item;
     else if (typeof item === 'string' && /^[A-Za-z0-9_.:/#-]{1,180}$/.test(item)) value[key] = item;
+  }
+  // Keep the broader command grammar and wildcard scope out of generic fields.
+  if (kind==='native.shell' || kind==='aws.denied') {
+    if (isCommandName(attributes.commandName)) value.commandName=attributes.commandName;
+    if (Number.isSafeInteger(attributes.durationMs) && attributes.durationMs>=0) value.durationMs=attributes.durationMs;
+    if (kind==='native.shell' && Number.isSafeInteger(attributes.denialCount) && attributes.denialCount>0)
+      value.denialCount=attributes.denialCount;
+  }
+  if (kind==='aws.denied') {
+    if (isAwsActionSource(attributes.actionSource)) value.actionSource=attributes.actionSource;
+    if (isAwsAction(attributes.apiAction)) value.apiAction=attributes.apiAction;
+    if (isAwsRequestId(attributes.awsRequestId)) value.awsRequestId=attributes.awsRequestId;
+    if (isPrincipalType(attributes.principalType)) value.principalType=attributes.principalType;
+    if (isResourceRef(attributes.principalId)) value.principalId=attributes.principalId;
+    if (isResourceRef(attributes.actionId)) value.actionId=attributes.actionId;
+    if (attributes.resourceScope==='*') value.resourceScope='*';
+    if (['succeeded','failed','unknown'].includes(attributes.shellStatus)) value.shellStatus=attributes.shellStatus;
   }
   const traceId = traceCarrier()?.traceparent?.split('-')[1];
   if (traceId && /^[a-f0-9]{32}$/.test(traceId)) value.traceId = traceId;

@@ -58,7 +58,12 @@ test('custom buses and rules require both the project prefix and ownership tags'
   }
   const connection = arn('events', 'connection/' + prefix + 'partner/generated');
   assert.ok(!allowed(worker, 'events:CreateConnection', connection, { ...owned, ...request }));
-  assert.ok(allowed(worker, 'events:ListRules', bus, owned));
+  // ListRules has no resource type. A bus ARN would simulate a false allow.
+  assert.ok(!allowed(worker, 'events:ListRules', '*', owned));
+  for (const op of ['DescribeRule', 'ListTargetsByRule']) {
+    assert.ok(allowed(worker, 'events:' + op, rule, owned));
+    assert.ok(!allowed(worker, 'events:' + op, rule.replace(prefix, 'foreign-'), owned));
+  }
   assert.ok(!allowed(worker, 'events:DeleteRule', rule.replace(account, '222222222222'), owned));
   assert.ok(!allowed(worker, 'events:DeleteEventBus', bus.replace(region, 'eu-central-1'), owned));
   assert.ok(!allowed(worker, 'events:TagResource', bus, { ...owned, 'aws:RequestTag/factory:s': 'foreign' }));

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { operationFailure } from './telemetry.mjs';
 import { awsDenials } from './aws-denials.mjs';
+import { commandName, shellFailureReason } from './command-observation.mjs';
 
 const commands = [
   ['tests.run', /^(?:npm (?:test|run test)|yarn test|pnpm (?:test|run test)|node --test|pytest|python3? -m pytest|go test|cargo test)(?: |$)/],
@@ -25,6 +26,7 @@ function shellAction(raw) {
 // Consume the SDK event stream once. Keep raw shell commands, output and paths local.
 export async function observeNativeTurn(thread,prompt,options,publish,meter,onParentThread) {
   const attempt=randomUUID(), open=new Map(), items=[];
+  const elapsed=start=>({durationMs:Math.max(0,Math.round(performance.now()-start))});
   let finalResponse='', usage=null, failed=false;
   async function emit(event) {
     try { await publish(event); }
@@ -53,21 +55,27 @@ export async function observeNativeTurn(thread,prompt,options,publish,meter,onPa
         item.type==='file_change' ? 'native.file' : null;
       if (!kind || typeof item.id!=='string' || !item.id) continue;
       const itemId=createHash('sha256').update(JSON.stringify([attempt,kind,item.id])).digest('hex');
-      const action = subagent ? item.tool : kind==='native.shell' ? shellAction(item.command) : undefined;
-      const activity = {kind,itemId,...(action && {action})};
+      const previous=open.get(itemId);
+      const shell=kind==='native.shell';
+      const action = subagent ? item.tool : shell ? shellAction(item.command) ?? previous?.activity.action : undefined;
+      const name=shell && (item.command ? commandName(item.command) : previous?.activity.commandName ?? 'shell');
+      const activity = {kind,itemId,...(action && {action}),...(shell && {commandName:name})};
       if (event.type==='item.started') {
-        open.set(itemId,activity);
+        open.set(itemId,{activity,start:performance.now()});
         await emit({...activity,status:'started'});
       } else {
         open.delete(itemId);
-        const exit=kind==='native.shell' && Number.isInteger(item.exit_code);
-        const status=item.status==='failed' || (exit && item.exit_code!==0) ? 'failed' :
+        const exit=shell && Number.isInteger(item.exit_code);
+        const status=item.status==='failed' || item.status==='declined' || (exit && item.exit_code!==0) ? 'failed' :
           item.status==='completed' ? 'succeeded' : 'unknown';
         if (!subagent) items.push({type:item.type,status:item.status,...(exit && {exit_code:item.exit_code})});
         // Stack event queries can succeed while reporting a failed resource action.
         // Keep those observations separate from the exit status of the shell.
-        const denials=kind==='native.shell' ? awsDenials(item.command,item.aggregated_output) : [];
+        const denials=shell ? awsDenials(item.command ?? name,item.aggregated_output) : [];
         await emit({...activity,status,...(exit && item.exit_code>=-255 && item.exit_code<=255 && {exitCode:item.exit_code}),
+          ...(shell && previous && elapsed(previous.start)),
+          ...(shell && status==='failed' && {reasonCode:shellFailureReason(item,action,denials)}),
+          ...(shell && status==='unknown' && {reasonCode:'unknown_outcome'}),
           ...(denials.length && {denials}),
           ...(kind==='native.file' && Array.isArray(item.changes) && {fileCount:item.changes.length})});
       }
@@ -75,7 +83,8 @@ export async function observeNativeTurn(thread,prompt,options,publish,meter,onPa
   } catch (error) {
     if (!failed) throw error;
   } finally {
-    for (const activity of open.values()) await emit({...activity,status:'unknown'});
+    for (const {activity,start} of open.values()) await emit({...activity,status:'unknown',
+      ...(activity.kind==='native.shell' && {...elapsed(start),reasonCode:'interrupted'})});
   }
   if (failed) throw new Error('Native model turn failed.');
   return {items,finalResponse,usage};

@@ -40,6 +40,51 @@ test('AWS denial telemetry exports only known actions, opaque targets and safe r
   await t.shutdown();
 });
 
+test('native receipts link a command to a denied dependency without exposing the shell or confusing exit status',async()=>{
+  const exporter=new InMemorySpanExporter(), logs=[];
+  const t=createTelemetry({mode:'aws',service:'resident',scope,exporter,write:raw=>logs.push(JSON.parse(raw))});
+  const agentId='e-'+'a'.repeat(24), itemId='b'.repeat(64), requestId='11111111-1111-4111-8111-111111111111';
+  const base={kind:'native.shell',itemId,commandName:'aws ecs create-service',command:secret,output:secret};
+  await t.withSpan('worker.work',{agent_id:agentId,ecsTaskId:'c'.repeat(32)},async()=>{
+    t.nativeObservation(agentId,opaque,{...base,status:'started'});
+    t.nativeObservation(agentId,opaque,{...base,status:'succeeded',exitCode:0,durationMs:243,denials:[
+      {action:'iam:PassRole',actionSource:'iam',apiAction:'ecs:CreateService',resourceId:'aws-abcdef1234567890',
+        principalId:'aws-0123456789abcdef',principalType:'assumed-role',awsRequestId:requestId,
+        reasonCode:'permissions_boundary',resourceScope:'*',message:secret}]});
+    t.nativeObservation(agentId,opaque,{...base,commandName:'npm test',reasonCode:'test_failed',status:'failed',exitCode:1,durationMs:520});
+    t.nativeObservation(agentId,opaque,{...base,status:'unknown',reasonCode:'interrupted',commandName:secret,
+      denials:[{action:secret,actionSource:secret,apiAction:secret,principalType:secret,awsRequestId:secret}]});
+  });
+  await t.flushTelemetry();
+  const [start,command,denial,failure,unknown]=logs;
+  assert.equal(start.Operations,undefined);
+  assert.equal(command.Failures,0);
+  assert.equal(command.commandName,'aws ecs create-service');
+  assert.equal(command.DurationMs,243);
+  assert.equal(command.exitCode,0);
+  assert.equal(denial.shellStatus,'succeeded');
+  assert.equal(denial.awsRequestId,requestId);
+  assert.equal(denial.awsPrincipalType,'assumed-role');
+  assert.equal(denial.awsPrincipal,'aws-0123456789abcdef');
+  assert.equal(denial.awsApiAction,'ecs:CreateService');
+  assert.equal(denial.awsAction,'iam:PassRole');
+  assert.equal(denial.awsActionSource,'iam');
+  assert.equal(denial.awsResourceScope,'*');
+  assert.equal(denial.awsResource,'aws-abcdef1234567890');
+  assert.equal(denial.turnId,opaque);
+  assert.equal(denial.itemId,itemId);
+  assert.equal(denial.spanId,command.spanId);
+  assert.equal(failure.Failures,1);
+  assert.equal(failure.reasonCode,'test_failed');
+  assert.equal(unknown.outcome,'uncertain');
+  const spans=exporter.getFinishedSpans().filter(s=>s.name==='native.shell');
+  assert.equal(spans.length,3);
+  assert.equal(spans[0].attributes.commandName,command.commandName);
+  assert.equal(spans[1].status.code,SpanStatusCode.ERROR);
+  assert.ok(!JSON.stringify([logs,spans.map(s=>s.attributes)]).includes(secret));
+  await t.shutdown();
+});
+
 test('traceparent crosses an internal handoff, child spans nest, and retries can use new linked traces', async () => {
   const exporter = new InMemorySpanExporter(), logs = [];
   const t = createTelemetry({ mode: 'test', exporter, write: raw => logs.push(JSON.parse(raw)) });

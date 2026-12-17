@@ -276,7 +276,7 @@ test('whole-service actions cover owned applications without touching the platfo
     ['dynamodb','table/','UpdateTable'], ['lambda','function:','UpdateFunctionCode'],
     ['ecr','repository/','PutImage'], ['sqs','','PurgeQueue'], ['sns','','Publish'],
     ['logs','log-group:/aws/lambda/','PutRetentionPolicy'], ['states','stateMachine:','PublishStateMachineVersion'],
-    ['ecs','cluster/','DeleteCluster'], ['kinesis','stream/','UpdateShardCount'],
+    ['ecs','cluster/','DeleteCluster'], ['kinesis','stream/','SplitShard'],
   ]) {
     const own=arnFor(service,resource+access.prefix+'game');
     const matches=applicable(service+':'+example,own);
