@@ -6,6 +6,7 @@
 !src/
 src/**
 !src/*.mjs
+!src/model-rate-catalog.json
 !src/employee-entrypoint.sh
 !scripts/
 scripts/**

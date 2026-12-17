@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const read = file => readFileSync(new URL('../' + file,import.meta.url),'utf8');
@@ -29,6 +29,19 @@ test('employee image includes local module dependencies and the documented works
     for (const [,specifier] of source.matchAll(/(?:import\s*\(?|from)\s*['"](\.[^'"]+\.mjs)['"]/g)) {
       const dependency = join(dirname(file),specifier);
       assert.ok(sources.has(dependency),file + ' requires ' + dependency + ' in the employee image');
+    }
+  }
+});
+
+test('Lambda build context includes each JSON module imported by application code', () => {
+  const context = read('.dockerignore').split('\n');
+  assert.match(read('Dockerfile.lambda'), /^COPY src\/ \.\/src\/$/m);
+  for (const file of readdirSync(new URL('../src/', import.meta.url)).filter(name => name.endsWith('.mjs'))) {
+    for (const [,specifier] of read('src/' + file).matchAll(/(?:import\s*\(?|from)\s*['"](\.[^'"]+\.json)['"]/g)) {
+      const dependency = join('src',specifier);
+      assert.ok(context.lastIndexOf('!' + dependency) > context.lastIndexOf('src/**'),
+        file + ' requires ' + dependency + ' in the Lambda build context');
+      JSON.parse(read(dependency));
     }
   }
 });
