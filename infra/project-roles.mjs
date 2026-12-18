@@ -1,6 +1,31 @@
-import { roleNamespace, rolePolicies, roleServices } from '../src/project-roles.mjs';
 import { projectServiceRuntimeStatements } from './project-services.mjs';
 import { projectEventRuntimeStatements } from './project-events.mjs';
+
+export const roleServices = Object.freeze({
+  lambda: { code: 'l', principal: 'lambda.amazonaws.com' },
+  ecs: { code: 'e', principal: 'ecs-tasks.amazonaws.com' },
+  states: { code: 's', principal: 'states.amazonaws.com' },
+  codebuild: { code: 'b', principal: 'codebuild.amazonaws.com' },
+});
+
+export function roleNamespace({ account, region, scope, prefix, tags }) {
+  if (!/^\d{12}$/.test(account) || !/^[a-z]{2}-[a-z]+-\d+$/.test(region) ||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,31}$/.test(scope) ||
+    !/^[a-z][a-z0-9-]+-(?:work|app)-$/.test(prefix) || prefix.length > 62 ||
+    tags?.['factory:s'] !== scope || tags['perottino:assessment'] !== scope ||
+    tags['perottino:purpose'] !== 'project-workload') throw new Error('Invalid application role namespace.');
+  const path = '/factory/' + scope + '/work/';
+  return { path, base: 'arn:aws:iam::' + account + ':role' + path + prefix, suffixLength: Math.min(16, 63-prefix.length) };
+}
+
+export function rolePolicies({ account, scope, boundaryArn, policyArn }) {
+  const local = 'arn:aws:iam::' + account + ':policy/';
+  if (typeof boundaryArn !== 'string' || !boundaryArn.startsWith(local) ||
+    !/^[a-zA-Z0-9_+=,.@/-]+$/.test(boundaryArn.slice(local.length)) || boundaryArn === policyArn ||
+    typeof policyArn !== 'string' || !policyArn.startsWith(local + 'factory/' + scope + '/') ||
+    !/^[a-z0-9-]+-application-runtime-[a-f0-9]{16}$/.test(policyArn.split('/').pop()) ||
+    policyArn.slice(local.length).split('/').length !== 3) throw new Error('Invalid application role policies.');
+}
 
 const allow = (Action, Resource, Condition) => ({ Effect: 'Allow', Action, Resource, ...(Condition && {Condition}) });
 const keys = (tags, kind) => Object.fromEntries(Object.entries(tags).map(([k,v])=>['aws:'+kind+'Tag/'+k,v]));
@@ -56,8 +81,8 @@ export function applicationRolePassGrants(roles) {
     { StringEquals:{ 'iam:PassedToService':principal } }));
 }
 
-// Only the authenticated employee API can create a role. IAM has no condition
-// key that restricts the principal in a caller-supplied initial trust policy.
+// IAM checks the path, boundary and attached policy. The creating employee
+// supplies the initial trust policy, whose principal IAM cannot filter here.
 export function projectRoleStatements(options) {
   const { tags, boundaryArn, policyArn } = options;
   const { base, suffixLength } = roleNamespace(options);
@@ -68,7 +93,7 @@ export function projectRoleStatements(options) {
   return [
     allow('iam:CreateRole',roles,{ StringEquals:requested, ArnEquals:boundary }),
     // CreateRole with Tags can require TagRole before the role exists.
-    // The API submits tags only on creation and never updates role tags.
+    // Refuse requests that would change existing ownership.
     allow('iam:TagRole',roles,{ StringEquals:requested, StringEqualsIfExists:existing }),
     allow(['iam:GetRole','iam:ListRolePolicies','iam:ListAttachedRolePolicies'],roles,{ StringEquals:existing }),
     allow(['iam:AttachRolePolicy','iam:DetachRolePolicy'],roles,{
@@ -78,7 +103,7 @@ export function projectRoleStatements(options) {
   ];
 }
 
-// PassRole cannot reliably filter on tags. Only roles from the manager's
+// PassRole cannot reliably filter on tags. Only roles from the project's
 // exclusive path, with the right service discriminator, may reach each service.
 export function projectPassRoleStatements(options, services = Object.keys(roleServices)) {
   const { base, suffixLength } = roleNamespace(options);

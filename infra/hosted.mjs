@@ -1,9 +1,8 @@
 import { bedrockAccess } from './bedrock.mjs';
-import { employeeApiPolicies } from './employee-api-policies.mjs';
 import { projectBalancerPrefix } from '../src/project-balancer-prefix.mjs';
 import { App, CfnOutput, CfnResource, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import { projectDatabasePrefix } from './project-data.mjs';
-import { applicationRoleAccess, applicationRolePassGrants, applicationRoles, projectRoleStatements } from './project-roles.mjs';
+import { applicationRoleAccess, applicationRoles } from './project-roles.mjs';
 import { productEnvironment } from './project-auth.mjs';
 import { projectDnsAccess } from './project-dns.mjs';
 import { projectDeploymentAccess, projectManagedPolicies, applicationRolePolicy } from './project-permissions.mjs';
@@ -191,8 +190,7 @@ export function synthHosted(config, provenance, outdir) {
   } });
   // X-Ray's ingestion API authorizes only Resource '*'. No app role needs trace read or administration.
   const traceWrite = allow('xray:PutTraceSegments', '*');
-  requireField(config.allowEcsPlacement === undefined || typeof config.allowEcsPlacement === 'boolean', 'allowEcsPlacement');
-  const projectOptions = {account, region, scope, allowEcsPlacement: config.allowEcsPlacement, resourceNamePrefix: config.resourceNamePrefix,
+  const projectOptions = {account, region, scope, permissionsBoundaryArn:config.permissionsBoundaryArn, resourceNamePrefix: config.resourceNamePrefix,
     factoryScopedNames: config.factoryScopedNames, projectDns: config.projectDns};
   const projects = projectDeploymentAccess(projectOptions);
   const dns = projectDnsAccess({...projectOptions, ...projects});
@@ -200,8 +198,6 @@ export function synthHosted(config, provenance, outdir) {
     'dedicated projectDns under the company domain in a factory installation');
   const products = productEnvironment(config, region, dns.domain);
   const appPolicy = applicationRolePolicy(projectOptions);
-  const appRoles = projectRoleStatements({...projectOptions, ...projects,
-    policyArn:appPolicy.arn,boundaryArn:config.permissionsBoundaryArn});
   // Creation date, commit and run attribution belong to the employee's deployment, not this platform release.
   const workloadTags = {
     ...Object.fromEntries(['managed-by', 'project-id', 'project-name', 'environment', 'owner', 'provenance-version']
@@ -216,11 +212,10 @@ export function synthHosted(config, provenance, outdir) {
     return { ...spec, arn:value };
   });
   const roleEnv = entries => Object.fromEntries(entries.map(entry => [entry.env,entry.arn]));
-  const applicationEcs = applications.filter(entry => entry.service === 'ecs');
   const runtimeArn = arn(projectRuntime);
   const workerGrants = [traceWrite, ...projects.workerStatements(runtimeArn, applications),
     allow('lambda:InvokeFunction', functionArn('ManagerFn')), ...bedrock.worker];
-  if (config.allowEcsPlacement) {
+  {
     // Count the rendered role ARNs, including the longest CloudFormation name.
     // Any separately installed inline policies also consume this quota.
     const paths = new Map([[runtimeArn, '/factory/' + scope + '/'], ...applications.map(a => [a.arn, a.path])]);
@@ -244,7 +239,7 @@ export function synthHosted(config, provenance, outdir) {
         ...(config.employeeRuntime === 'codex' && { PEROTTINO_EMPLOYEE_RUNTIME: 'codex' }),
         PEROTTINO_WORKSPACE: '/work', PEROTTINO_PROJECTS_REPOSITORY: projectsRepo,
         PEROTTINO_PROJECT_AWS_PREFIX: projects.prefix, PEROTTINO_PROJECT_AWS_SCOPE: scope,
-        ...(config.allowEcsPlacement && { PEROTTINO_PROJECT_ECS_PLACEMENT: 'direct' }),
+        PEROTTINO_PROJECT_ROLE_POLICY_ARN:appPolicy.arn, PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:config.permissionsBoundaryArn,
         ...dns.env, ...products.env,
         PEROTTINO_PROJECT_BUCKET_PREFIX: projects.bucketPrefix,
         PEROTTINO_PROJECT_BALANCER_PREFIX: projectBalancerPrefix({...projectOptions, ...projects}),
@@ -321,9 +316,9 @@ export function synthHosted(config, provenance, outdir) {
     ...(config.bedrockCatalog ? [{...allow(['bedrock:ListFoundationModels','bedrock:ListInferenceProfiles'],'*'),
       Condition:{StringEquals:{'aws:RequestedRegion':region}}}] : []),
   ]);
-  const managerRole = role('ManagerRole',lambda,[...apiAccess,gate(false),...appRoles,
-    ...applicationRolePassGrants(applicationEcs)]);
-  managerRole.addPropertyOverride('ManagedPolicyArns', employeeApiPolicies(projectOptions).map(p => p.arn));
+  // Company communication, storage and hiring stay on the employee API.
+  // Project infrastructure is called from the worker using its task role.
+  const managerRole = role('ManagerRole',lambda,[...apiAccess,gate(false)]);
   const employeeLimit = String(config.employeeLimit ?? maxCompanyEmployees);
   const groupId = sg.getAtt('GroupId').toString();
   const dashboardName = names.label(region + '-operations');
@@ -348,12 +343,7 @@ export function synthHosted(config, provenance, outdir) {
       mail:Boolean(config.mailDomain && config.mailOutbound),login:products.hasLogin,
     }),
   }, 60);
-  const manager = fn('ManagerFn', 'src/factory.manager', managerRole, {
-    ...factoryConfig, PEROTTINO_PROJECT_AWS_PREFIX:projects.prefix, PEROTTINO_PROJECT_AWS_TAGS:JSON.stringify(workloadTags),
-    PEROTTINO_PROJECT_RUNTIME_ROLE_ARN:arn(projectRuntime),
-    ...roleEnv(applicationEcs),
-    PEROTTINO_PROJECT_ROLE_POLICY_ARN:appPolicy.arn, PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:config.permissionsBoundaryArn,
-  }, 60);
+  const manager = fn('ManagerFn', 'src/factory.manager', managerRole, factoryConfig, 60);
   const retry = { MaximumEventAgeInSeconds: 600, MaximumRetryAttempts: 3 };
   const stopped = resource('StoppedWork', 'Events::Rule', { Name: names.label(components.StoppedWork), Description: 'Reconcile an employee when its Fargate task stops.', State: 'ENABLED',
     EventPattern: { source: ['aws.ecs'], 'detail-type': ['ECS Task State Change'], detail: {

@@ -80,3 +80,16 @@ test('refuses role, trust, boundary, inline, runtime or task drift', t => {
   WebFn.Properties.Code.ImageUri = input.config.workerImage;
   assert.throws(() => buildWorkerPolicyUpdate(input), /runtime release/);
 });
+
+test('IAM-only updates refuse to preserve employee API provisioning grants', t => {
+  const input = fixture(t);
+  for (const change of [
+    r => { r.ManagerRole.Properties.ManagedPolicyArns = r.WorkerRole.Properties.ManagedPolicyArns; },
+    r => { r.ManagerRole.Properties.Policies[0].PolicyDocument.Statement.push({Effect:'Allow',Action:'iam:CreateRole',Resource:'*'}); },
+    r => { r.ManagerFn.Properties.Environment.Variables.PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN = 'other'; },
+  ]) {
+    const template = structuredClone(input.template);
+    change(template.Resources);
+    assert.throws(() => buildWorkerPolicyUpdate({ ...input, template }), /full hosted rollout/);
+  }
+});

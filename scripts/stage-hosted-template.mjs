@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseArgs, promisify } from 'node:util';
+import { isDeepStrictEqual, parseArgs, promisify } from 'node:util';
 
 import { infrastructureNames } from '../infra/naming.mjs';
 
@@ -73,8 +73,21 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
   const role=resources.WorkerRole;
   const {ManagedPolicyArns: policyArns = []}=role?.Properties ?? {};
   requireValue(Array.isArray(policyArns),'Invalid employee managed policy references.');
-  const apiPolicyArns=resources.ManagerRole?.Properties.ManagedPolicyArns;
-  requireValue(policyArns.length || apiPolicyArns===undefined,'Missing employee policies for the employee API.');
+  const api=resources.ManagerRole?.Properties;
+  const apiVars=resources.ManagerFn?.Properties.Environment?.Variables ?? {};
+  requireValue(policyArns.length || !api && !worker.Environment.some(e=>e.Name.startsWith('PEROTTINO_PROJECT_ROLE_')),
+    'Missing employee managed policy references.');
+  // Staffing is still a platform operation. Its ECS and PassRole grants must
+  // match the factory's lifecycle grants exactly, with no app role or mapping grants.
+  const lifecycle=resources.FactoryRole?.Properties.Policies?.flatMap(p=>p.PolicyDocument.Statement) ?? [];
+  const apiGrants=api?.Policies?.flatMap(p=>p.PolicyDocument.Statement) ?? [];
+  requireValue(api?.ManagedPolicyArns===undefined &&
+    !Object.keys(apiVars).some(key=>key.startsWith('PEROTTINO_PROJECT_')) &&
+    apiGrants.every(rule=>rule.Effect!=='Allow' || (!rule.NotAction && [rule.Action].flat().every(action=>
+      !/^(?:\*|iam:|ecs:|lambda:)/i.test(action) ||
+      isDeepStrictEqual(rule,{Effect:'Allow',Action:'lambda:InvokeFunction',Resource:{'Fn::GetAtt':['GitFn','Arn']}}) ||
+      lifecycle.some(grant=>isDeepStrictEqual(rule,grant))))),
+    'Employee API must not carry application provisioning grants or settings.');
   if (policyArns.length) {
     const {stageProjectPolicies}=await import('./stage-project-policies.mjs');
     const vars=Object.fromEntries(worker.Environment.map(({Name,Value})=>[Name,Value]));
@@ -116,12 +129,15 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
           v.DomainName===wildcard && v.ValidationMethod==='DNS' && v.ValidationStatus==='SUCCESS'),
         'Application certificate must be issued and DNS validated for the application wildcard only.');
     }
-    const applicationRolePolicyArn=resources.ManagerFn?.Properties.Environment.Variables.PEROTTINO_PROJECT_ROLE_POLICY_ARN;
-    const placement = vars.PEROTTINO_PROJECT_ECS_PLACEMENT;
-    requireValue(placement === undefined || placement === 'direct', 'Invalid employee placement setting.');
-    const allowEcsPlacement = placement === 'direct';
-    await stageProjectPolicies({account,region,scope,source,resourceNamePrefix,factoryScopedNames,projectDns,allowEcsPlacement,
-      applicationRolePolicyArn,apiPolicyArns},role,identity,request);
+    const {PEROTTINO_PROJECT_ROLE_POLICY_ARN:applicationRolePolicyArn,
+      PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:permissionsBoundaryArn}=vars;
+    requireValue(Object.keys(vars).length===worker.Environment.length &&
+      isDeepStrictEqual(resources.WorkerTask.Properties.TaskRoleArn,{'Fn::GetAtt':['WorkerRole','Arn']}) &&
+      typeof permissionsBoundaryArn==='string' && permissionsBoundaryArn===api?.PermissionsBoundary &&
+      permissionsBoundaryArn===resources.ProjectRuntimeRole?.Properties.PermissionsBoundary,
+      'Unexpected employee role or workload permissions boundary.');
+    await stageProjectPolicies({account,region,scope,source,resourceNamePrefix,factoryScopedNames,projectDns,
+      permissionsBoundaryArn,applicationRolePolicyArn},role,identity,request);
   }
   const checksum=createHash('sha256').update(bytes).digest(), sha256=checksum.toString('hex');
   const key='releases/'+source+'/'+sha256+'/Hosted.template.json';
@@ -148,7 +164,7 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
   requireValue(url.href.length<=1024,'Version URL exceeds the CloudFormation limit.');
   return {account,region,scope,source,stack:hostedStack,bootstrapStack,bucket,key,versionId:head.VersionId,sha256,bytes:bytes.length,
     workerImage:worker.Image,lambdaImage:app.Code.ImageUri,templateUrl:url.href,
-    ...(policyArns.length && {workerPolicyArns:policyArns,apiPolicyArns})};
+    ...(policyArns.length && {workerPolicyArns:policyArns})};
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
   try {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { projectEventStatements, projectEventRuntimeStatements, projectMappingBrokerStatements } from '../infra/project-events.mjs';
+import { projectEventStatements, projectEventRuntimeStatements } from '../infra/project-events.mjs';
 
 const account = '111111111111', region = 'us-east-1', scope = '11111111-1111-4111-8111-111111111111-dev';
 const prefix = 'factory-' + scope + '-r-work-';
@@ -92,7 +92,7 @@ test('existing rules can change without tag replacement and each target must be 
   assert.ok(!allowed(worker, 'events:PutTargets', rule, { ...request, 'events:TargetArn': [queue] }));
 });
 
-test('workers can manage existing SQS mappings while other queues and functions stay isolated', () => {
+test('worker mapping operations require a project function and ownership', () => {
   const mapping = arn('lambda','event-source-mapping:example');
   const fn = arn('lambda','function:'+prefix+'consumer');
   const context = { ...owned, 'aws:ResourceTag/perottino:integration':'sqs-lambda', 'lambda:FunctionArn':fn };
@@ -108,13 +108,10 @@ test('workers can manage existing SQS mappings while other queues and functions 
       assert.ok(!check(mapping, { ...context, [key]: 'foreign' }));
     }
   }
-  const tags = { ...request, 'aws:RequestTag/perottino:integration':'sqs-lambda', 'lambda:FunctionArn':fn };
-  assert.ok(!allowed(worker, 'lambda:TagResource', mapping, tags));
-  assert.ok(!allowed(worker, 'lambda:CreateEventSourceMapping', '*', { ...tags, 'aws:RequestedRegion':region }));
 });
 
-test('the existing API creation path checks function, region and ownership separately', () => {
-  const policy=projectMappingBrokerStatements(options);
+test('the worker creates mappings with a project function, regional scope and mandatory tags', () => {
+  const policy=worker;
   const mapping=arn('lambda','event-source-mapping:*'), target=arn('lambda','function:'+prefix+'*');
   const find=action=>policy.find(s=>[s.Action].flat().includes('lambda:'+action));
   const create=find('CreateEventSourceMapping');
@@ -122,17 +119,24 @@ test('the existing API creation path checks function, region and ownership separ
     'aws:RequestTag/perottino:integration':'sqs-lambda'},ArnLike:{'lambda:FunctionArn':target}});
   assert.equal(create.Resource,'*');
   assert.equal(find('TagResource').Resource,mapping);
-  assert.deepEqual(find('TagResource').Condition.StringEqualsIfExists,
-    {...owned,'aws:ResourceTag/perottino:integration':'sqs-lambda'});
-  assert.ok(policy.every(s=>!Object.keys(s.Condition).includes('ArnLike') || !('lambda:EventSourceArn' in s.Condition.ArnLike)));
+  const integration={...owned,'aws:ResourceTag/perottino:integration':'sqs-lambda'};
+  const proposed={...request,'aws:RequestTag/perottino:integration':'sqs-lambda'};
+  const tag=context=>allowed(worker,'lambda:TagResource',arn('lambda','event-source-mapping:example'),context);
+  assert.ok(tag({...proposed,...integration}));
+  assert.ok(!tag(proposed));
+  for (const key of Object.keys(integration)) {
+    assert.ok(!tag({...proposed,...integration,[key]:undefined}));
+    assert.ok(!tag({...proposed,...integration,[key]:'unrelated'}));
+  }
+  assert.ok(policy.every(s=>!Object.keys(s.Condition ?? {}).includes('ArnLike') || !('lambda:EventSourceArn' in s.Condition.ArnLike)));
   for (const action of ['UpdateEventSourceMapping','DeleteEventSourceMapping']) {
     assert.equal(find(action).Resource,mapping);
-    assert.deepEqual(find(action).Condition,{StringEquals:find('TagResource').Condition.StringEqualsIfExists,
+    assert.deepEqual(find(action).Condition,{StringEquals:integration,
       ArnLike:{'lambda:FunctionArn':target}});
   }
-  assert.deepEqual(policy.filter(s=>s.Resource==='*').map(s=>s.Action),
+  assert.deepEqual(policy.filter(s=>s.Resource==='*').flatMap(s=>s.Action).filter(a=>a.startsWith('lambda:')),
     ['lambda:ListEventSourceMappings','lambda:CreateEventSourceMapping']);
-  assert.throws(()=>projectMappingBrokerStatements({...options,prefix:'*'}));
+  assert.throws(()=>projectEventStatements({...options,prefix:'*'}));
 });
 
 test('app runtimes can publish to owned custom buses and emit regional traces only', () => {

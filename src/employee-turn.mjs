@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { checkCompanyDecision, ecsInstructions, employeeToolHelp, projectDeploymentInstructions, reorgInstructions } from './company-decisions.mjs';
+import { checkCompanyDecision, employeeToolHelp, projectDeploymentInstructions, reorgInstructions } from './company-decisions.mjs';
 import { replyAction } from './employee-reply.mjs';
 import { defaultCompanyPrinciples } from './company-principles.mjs';
 
@@ -53,15 +53,6 @@ function scopeFor(ctx) {
   return 'agenda/'+ctx.agent.id;
 }
 
-function ecsHelp(hasCommand) {
-  const direct=process.env.PEROTTINO_PROJECT_ECS_PLACEMENT==='direct';
-  if (!direct && !hasCommand) return {};
-  const placement=direct
-    ? 'Use the AWS CLI, SDK or CloudFormation directly for Fargate services (CreateService and UpdateService). Use RunTask for standalone work. Use project prefixes, an exact task definition revision, and ownership tags at creation. Verify the app cluster, roles, network and targets before placement. Never reference the employee cluster or unrelated resources. Direct revision deregistration remains restricted. See /app/reference/WORKSPACE.md.'
-    : 'Manage your clusters, register revisions and inspect deployments directly through AWS. This shared account restricts direct service placement and revision deregistration. Standalone RunTask is unavailable.';
-  return {ecs:hasCommand ? placement+' The optional employee API checks ownership. '+ecsInstructions : placement};
-}
-
 export async function runEmployeeTurn({session,workspace,ctx,signal,options,now,dispatch,receipts,remaining,checkManager,finish}) {
   const {agent,runtime,kind,agenda,history,conversation,message,timer,turnId,resuming,externalMail,trustedOwner}=ctx;
   if (!workspace?.path || !path.isAbsolute(workspace.path) || path.basename(workspace.path)!==agent.id ||
@@ -87,9 +78,6 @@ export async function runEmployeeTurn({session,workspace,ctx,signal,options,now,
   const tool=async(op,args={})=>{
     if (!open || failed || pending || signal.aborted) return {error:'This turn is closed.'};
     if (op==='help') return {usage:'employee OP [JSON or -]. Fields beginning with ? are optional. Reply sends immediately and leaves the turn open. End with pass, agenda.save or ask.manager.',
-      ...(ctx.allowed.includes('application.role') && {role:'Pass the supplied service role directly when suitable. For a separate application role, application.role supports ensure and delete for lambda, codebuild, ecs and states. See /app/reference/WORKSPACE.md.'}),
-      ...ecsHelp(ctx.allowed.includes('application.ecs')),
-      ...(ctx.allowed.includes('application.mapping') && {mapping:'Inspect, update or remove owned, tagged SQS mappings through AWS. Direct creation is restricted in this shared account. For a guarded SQS to Lambda mapping, supply prefixed queue and functionName. Use operation inspect for current state. Use create with commit, branch and author. For update or delete include mappingId. Supply enabled and batchSize on create and update.'}),
       ...(ctx.allowed.includes('reorg.propose') && {reorg:'Use 1–12 distinct employeeIds. Reason up to 1500 characters. Decisions are approve, decline or return. Include a note up to 1000 characters for decline or return.'}),
       commands:employeeToolHelp(ctx.allowed)};
     if (!ctx.allowed.includes(op)) return {error:'Unavailable operation. Run employee help.'};

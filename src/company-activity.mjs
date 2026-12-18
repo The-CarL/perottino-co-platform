@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { activeEmployeeTurn, eventRows, validGuidance } from './company-events.mjs';
-import { operationFailure } from './telemetry.mjs';
+import { eventRows, validGuidance } from './company-events.mjs';
 import { nativeActionNames, subagentActions } from './native-activity.mjs';
 import { isCommandName, isShellReason } from './command-observation.mjs';
 import { validDenials } from './aws-denials.mjs';
@@ -10,35 +9,6 @@ const hash = /^[a-f0-9]{64}$/;
 const sortKey = /^\d{13}#[a-f0-9]{64}$/;
 const problem=(status,message)=>Object.assign(new Error(message),{status});
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-
-// Only a provider rejection of a real AWS operation belongs in this index.
-// Validation errors, missing configuration and employee policy checks stay separate.
-export async function recordApplicationDenial({records,actor,op,requestId,error}) {
-  const report=error?.awsDenial;
-  if (error?.status!==403 || !validDenials([report],{sdk:true})) return;
-  const services=op==='application.role' ? ['iam'] : op==='application.mapping' ? ['lambda','sqs'] : ['ecs','ec2','elasticloadbalancing'];
-  if (!services.includes(report.action.split(':')[0])) return;
-  const {iamAction,...denial}=report;
-  denial.actionSource=iamAction ? 'iam' : 'api';
-  if (iamAction && iamAction!==report.action) {
-    denial.apiAction=report.action;
-    denial.action=iamAction;
-  }
-  const turnId=activeEmployeeTurn()?.turnId;
-  operationFailure('aws.denied',{agent_id:actor,work_id:turnId,turnId,status:'denied',command:op,
-    awsAction:denial.action,awsResource:denial.resourceId,reason:denial.reasonCode,reasonCode:denial.reasonCode,
-    awsRequestId:denial.awsRequestId,
-    awsActionId:denial.actionId,awsPrincipal:denial.principalId,awsPrincipalType:denial.principalType,
-    awsResourceScope:denial.resourceScope,awsActionSource:denial.actionSource,awsApiAction:denial.apiAction});
-  const rows=eventRows('aws.denied',{actor,employeeId:actor,status:'denied',...denial},
-    [op,denial.awsRequestId ?? requestId,denial.actionId ?? denial.action,denial.resourceId]);
-  // Preserve the original rejection even if activity storage is unavailable.
-  try {
-    if (!await records.transact(rows) && !await records.get(rows[0].pk,rows[0].sk)) throw problem(503,'Activity conflict.');
-  } catch {
-    operationFailure('tool.execute',{command:'activity.record',reason:'service_unavailable',agent_id:actor});
-  }
-}
 
 export async function recordNativeActivity({records,actor,input}) {
   if (actor==='owner') throw problem(403,'Only a bound employee can report native activity.');

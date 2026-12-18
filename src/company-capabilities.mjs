@@ -13,12 +13,6 @@ export const capabilityFields = {
   'agenda.summaries':{employeeIds:'array'},
   'agenda.history':{after:'?string'}, 'agenda.entry':{revision:'integer'}, 'journal.inspect':{turnId:'string',offset:'?integer'},
   'payment.request':{reason:'string',projectId:'?string'}, 'payment.list':{after:'?string'}, 'payment.get':{paymentId:'string'},
-  'application.role':{operation:'string',name:'string',service:'string',commit:'?string',branch:'?string',author:'?string',roleId:'?string'},
-  'application.mapping':{operation:'string',queue:'string',functionName:'string',mappingId:'?string',
-    enabled:'?boolean',batchSize:'?integer',commit:'?string',branch:'?string',author:'?string'},
-  'application.ecs':{operation:'string',cluster:'string',service:'string',taskDefinitionArn:'string',
-    subnets:'array',securityGroups:'array',desiredCount:'integer',targetGroupArn:'?string',containerName:'?string',
-    containerPort:'?integer',commit:'?string',branch:'?string',author:'?string'},
   'capabilities.list':{},
   'cost.usage':{start:'?string',end:'?string',groupBy:'?string',after:'?string'},
   'cost.report':{start:'?string',end:'?string'},
@@ -66,7 +60,7 @@ export function capabilitiesFor(ctx) {
   const ops = [...read,...write,'messages.receipts','project.create','project.handoff','project.review','project.merge.confirm'];
   if (ctx.directory?.some(person=>person.managerId===ctx.agent.id)) ops.push('agenda.summaries');
   if (ctx.nativeWorkspace && ctx.runtime?.settings?.networkAccess === true)
-    ops.push('files.fromWorkspace','files.toWorkspace','application.role','application.ecs','application.mapping');
+    ops.push('files.fromWorkspace','files.toWorkspace');
   if (ctx.canReadAwsCosts === true) ops.push('cost.report','cost.usage');
   // Historical work records can still be resumed by their original callers.
   if (ctx.goal || ctx.task) ops.push('project.attach','task.resume');

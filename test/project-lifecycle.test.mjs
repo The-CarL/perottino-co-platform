@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { projectDeploymentAccess, projectManagedPolicies, applicationRolePolicy } from '../infra/project-permissions.mjs';
-import { projectRoleStatements } from '../infra/project-roles.mjs';
-import { projectEcsBrokerStatements } from '../infra/project-compute.mjs';
-import { projectMappingBrokerStatements } from '../infra/project-events.mjs';
 import { projectBalancerPrefix } from '../infra/project-balancing.mjs';
 import { projectDatabasePrefix } from '../infra/project-data.mjs';
 import { dnsAuthority } from '../infra/project-dns/authority.mjs';
@@ -13,18 +10,17 @@ const account = '111111111111', region = 'us-east-1', scope = '11111111-1111-411
 const domain = 'apps.co.example.org', zoneId = 'ZEXAMPLE', id = '22222222-2222-4222-8222-222222222222';
 const arn = (service, path) => 'arn:aws:' + service + ':' + region + ':' + account + ':' + path;
 const certificateArn = arn('acm', 'certificate/' + id);
-const config = { account, region, scope, factoryScopedNames:true, allowEcsPlacement:true, projectDns:{ domain, zoneId, certificateArn } };
+const boundaryArn = 'arn:aws:iam::' + account + ':policy/boundary';
+const config = { account, region, scope, factoryScopedNames:true, permissionsBoundaryArn:boundaryArn, projectDns:{ domain, zoneId, certificateArn } };
 const access = projectDeploymentAccess(config);
 const prefix = 'factory-' + scope + '-r-work-', name = prefix + 'web';
 const tags = { 'factory:s':scope, 'perottino:assessment':scope, 'perottino:purpose':'project-workload' };
 const runtimeRole = 'arn:aws:iam::' + account + ':role/factory/' + scope + '/project-runtime';
-const boundaryArn = 'arn:aws:iam::' + account + ':policy/boundary';
 const application = applicationRolePolicy(config);
 const options = { ...config, prefix, tags, boundaryArn, policyArn:application.arn };
 const dns = dnsAuthority({ ...options, domain }, zoneId);
 const policies = {
   worker: [...access.workerStatements(runtimeRole), ...projectManagedPolicies(config).flatMap(p => p.document.Statement)],
-  broker: [...projectEcsBrokerStatements(options), ...projectMappingBrokerStatements(options), ...projectRoleStatements(options)],
   lambda: access.runtimeStatements,
   app: application.document.Statement,
   dns: dns.policy.Statement,
@@ -84,19 +80,22 @@ test('the employee discovers native AWS resources using its own regional session
   ]) check(service, actions, '*', {});
 });
 
-test('app IAM roles require the proper trust target and policy attachment before use, then detach before delete', () => {
+test('direct IAM roles require the proper pass target and policy attachment before use, then detach before delete', () => {
   const boundary = { 'iam:PermissionsBoundary':boundaryArn };
   const attachment = { ...boundary, ...owned, 'iam:PolicyARN':application.arn };
   for (const [code, service] of [['b','codebuild'], ['l','lambda'], ['e','ecs-tasks'], ['s','states']]) {
     const target = role(code);
-    check('iam','CreateRole TagRole',target,{ ...create, ...boundary },'broker');
-    check('iam','GetRole ListAttachedRolePolicies ListRolePolicies',target,owned,'broker');
-    check('iam','AttachRolePolicy',target,attachment,'broker');
+    check('iam','CreateRole TagRole',target,{ ...create, ...boundary });
+    check('iam','GetRole ListAttachedRolePolicies ListRolePolicies',target,owned);
+    check('iam','AttachRolePolicy',target,attachment);
     check('iam','PassRole',target,pass(service));
     denied('iam','PassRole',target,pass('ec2'));
-    check('iam','DetachRolePolicy',target,attachment,'broker');
-    check('iam','DeleteRole',target,{ ...owned, ...boundary },'broker');
-    denied('iam','CreateRole TagRole AttachRolePolicy DetachRolePolicy DeleteRole',target,{ ...create, ...attachment });
+    check('iam','DetachRolePolicy',target,attachment);
+    check('iam','DeleteRole',target,{ ...owned, ...boundary });
+    denied('iam','CreateRole',target,create);
+    denied('iam','TagRole',target,{ ...create, ...foreign });
+    denied('iam','AttachRolePolicy DetachRolePolicy',target,{ ...attachment, 'iam:PolicyARN':boundaryArn });
+    denied('iam','UpdateAssumeRolePolicy PutRolePolicy DeleteRolePermissionsBoundary',target,owned);
   }
 });
 
@@ -131,7 +130,7 @@ test('image push, runtime pull, CodeBuild inspection, cancellation, project and 
   denied('ecr','DeleteRepository',repo,owned,'app');
 });
 
-test('Fargate lifecycle includes retirement preflight and AWS global deregistration before ARN-based deletion', () => {
+test('worker deploys and scales an owned service and can delete inactive revisions', () => {
   const cluster = arn('ecs','cluster/' + name), service = arn('ecs','service/' + name + '/' + name);
   const revision = arn('ecs','task-definition/' + name + ':17'), task = arn('ecs','task/' + name + '/' + 'a'.repeat(32));
   const binding = { 'ecs:cluster':cluster, 'ecs:task-definition':revision };
@@ -140,14 +139,11 @@ test('Fargate lifecycle includes retirement preflight and AWS global deregistrat
   check('ecs','TagResource',cluster,{ ...create, 'ecs:CreateAction':'CreateCluster' });
   check('ecs','RegisterTaskDefinition',revision,{ ...create, 'ecs:compute-compatibility':['FARGATE'], 'ecs:privileged':false });
   check('ecs','TagResource',revision,{ ...create, 'ecs:CreateAction':'RegisterTaskDefinition' });
-  check('iam','PassRole',role('e'),pass('ecs-tasks'),'broker');
-  check('ecs','DescribeTaskDefinition','*',{},'broker');
-  check('ec2','DescribeVpcs DescribeSubnets DescribeSecurityGroups','*',{},'broker');
-  check('elasticloadbalancing','DescribeTargetGroups DescribeTags','*',{},'broker');
-  check('ecs','CreateService',service,{ ...create, ...binding },'broker');
-  check('ecs','TagResource',service,{ ...create, 'ecs:CreateAction':'CreateService' },'broker');
+  check('iam','PassRole',role('e'),pass('ecs-tasks'));
+  check('ecs','DescribeTaskDefinition','*',{});
+  pair('ec2','DescribeVpcs DescribeSubnets DescribeSecurityGroups','*',{ 'ec2:Region':region },{ 'ec2:Region':'eu-west-1' });
+  check('elasticloadbalancing','DescribeTargetGroups DescribeTags','*',{});
   check('ecs','DescribeServices',service,{});
-  check('ecs','UpdateService',service,{ ...owned, ...binding },'broker');
   check('ecs','CreateService',service,{ ...create, ...binding });
   check('ecs','TagResource',service,{ ...create, 'ecs:CreateAction':'CreateService' });
   check('ecs','UpdateService',service,{ ...owned, ...binding });
@@ -158,17 +154,16 @@ test('Fargate lifecycle includes retirement preflight and AWS global deregistrat
     'ecs:task-definition':revision.replace(name,'unrelated') });
   check('ecs','DescribeTasks',task);
   check('ecs','DeleteService',service);
-  check('ecs','ListClusters','*',{},'broker');
-  check('ecs','DescribeClusters',cluster,owned,'broker');
-  check('ecs','ListServices','*',{ 'ecs:cluster':cluster },'broker');
+  check('ecs','ListClusters','*',{});
+  check('ecs','DescribeClusters',cluster,owned);
+  check('ecs','ListServices','*',{ 'ecs:cluster':cluster });
   // ListTasks is authorized by cluster context. AWS lists a container-instance
   // resource type. Fargate does not supply an actual instance ID.
   pair('ecs','ListTasks',arn('ecs','container-instance/' + name + '/*'),
-    { 'ecs:cluster':cluster },{ 'ecs:cluster':arn('ecs','cluster/employees') },'broker');
-  check('ecs','DescribeServices',service,owned,'broker');
-  check('ecs','DescribeTasks',task,owned,'broker');
+    { 'ecs:cluster':cluster },{ 'ecs:cluster':arn('ecs','cluster/employees') });
+  check('ecs','DescribeServices',service,owned);
+  check('ecs','DescribeTasks',task,owned);
   denied('ecs','DeregisterTaskDefinition','*',{});
-  check('ecs','DeregisterTaskDefinition','*',{},'broker');
   check('ecs','ListTagsForResource DeleteTaskDefinitions',revision);
   denied('ecs','DeleteTaskDefinitions',revision,foreign);
   check('ecs','DeleteCluster',cluster);
@@ -327,16 +322,18 @@ test('queue consumers disable and remove their mapping and subscription before e
   check('sns','CreateTopic TagResource',topic,create);
   check('sns','Subscribe',topic,{ ...owned, 'sns:Protocol':'sqs', 'sns:Endpoint':queue });
   denied('sns','Subscribe',topic,{ ...owned, 'sns:Protocol':'sqs', 'sns:Endpoint':arn('sqs','unrelated') });
-  check('sqs','ListQueueTags',queue,owned,'broker');
-  check('lambda','ListTags GetFunctionConfiguration',fn,owned,'broker');
-  check('lambda','ListEventSourceMappings','*',{},'broker');
-  check('lambda','CreateEventSourceMapping','*',{ ...make, ...link },'broker');
-  denied('lambda','CreateEventSourceMapping','*',{ ...make, ...link });
-  pair('lambda','TagResource',mapping,make,{ ...make, ...foreign },'broker');
+  check('sqs','ListQueueTags',queue,owned);
+  check('lambda','ListTags GetFunctionConfiguration',fn,owned);
+  check('lambda','ListEventSourceMappings','*',{});
+  check('lambda','CreateEventSourceMapping','*',{ ...make, ...link });
+  denied('lambda','CreateEventSourceMapping','*',{ ...make, 'lambda:FunctionArn':fn.replace(prefix,'unrelated-') });
+  denied('lambda','CreateEventSourceMapping','*',link);
+  pair('lambda','TagResource',mapping,{ ...make, ...active },{ ...make, ...foreign });
+  denied('lambda','TagResource',mapping,make);
   check('sns','Publish',topic,owned,'app');
   check('sqs','ReceiveMessage DeleteMessage GetQueueAttributes',queue,owned,'lambda');
-  check('lambda','ListTags',mapping,active,'broker');
-  check('lambda','UpdateEventSourceMapping DeleteEventSourceMapping',mapping,{ ...active, ...link },'broker');
+  check('lambda','ListTags',mapping,active);
+  check('lambda','UpdateEventSourceMapping DeleteEventSourceMapping',mapping,{ ...active, ...link });
   check('sns','Unsubscribe DeleteTopic',topic);
   check('sqs','DeleteQueue',queue);
 });

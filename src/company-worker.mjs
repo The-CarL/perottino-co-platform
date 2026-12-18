@@ -5,10 +5,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { checkCompanyDecision, companySdkDecision, localCompanyDecision } from './company-decisions.mjs';
 import { capabilitiesFor, useCapability, capabilityFields } from './company-capabilities.mjs';
 import { withSpan, operationEvent, nativeObservation, spanAttributes } from './telemetry.mjs';
-import { isDeepStrictEqual } from 'node:util';
-import { roleDiagnostics } from './role-diagnostics.mjs';
-import { ecsDiagnostics } from './ecs-diagnostics.mjs';
-import { mappingDiagnostics } from './mapping-diagnostics.mjs';
 import { retirementTeam } from './headcount.mjs';
 import { isChiefExecutive } from './executive.mjs';
 import { inferenceSettings, inferenceActivity, settingRanges } from './company-settings.mjs';
@@ -422,7 +418,6 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
       // The legacy protocol and the employee CLI share the same effects.
       // Keep exactly one outstanding write and its original request identity.
       async function perform(index,staged,choiceToStage) {
-        const earlier=entry.steps;
         if (!staged?.result) {
           // Rechecking a pending step is idempotent. The broker verifies the
           // owner revisions even on recovery, after the poll and context reads.
@@ -463,18 +458,6 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
               }
               if (decision.op==='employee.fire' && !decision.input.expectedEmployeeIds)
                 return {error:'The previous dismissal lacked a confirmed team. Check the directory before deciding again.'};
-              // Deterministic field failures are safe to reuse within this turn.
-              // Never infer success or suppress a retry from an uncertain write.
-              if (decision.op==='application.role' || decision.op==='application.ecs' || decision.op==='application.mapping') {
-                const roles=decision.op==='application.role';
-                const diagnostics=roles ? roleDiagnostics : decision.op==='application.mapping' ? mappingDiagnostics : ecsDiagnostics;
-                const prior=earlier.find(step=>step.decision.op===decision.op &&
-                  Object.hasOwn(diagnostics,step.result?.code) &&
-                  (roles ? !['ROLE_DENIED','ROLE_CONFLICT'].includes(step.result.code) : step.result.code.endsWith('_INPUT')) &&
-                  isDeepStrictEqual(step.decision.input,decision.input));
-                if (prior) return {code:prior.result.code,...(!roles && {outcome:'rejected'}),
-                  error:'Same invalid request. Change the field before retrying. '+diagnostics[prior.result.code]};
-              }
               return await applyTool(unit,ctx,toolCommand,browse,signal,requestId,decision);
             }
             catch (error) {
@@ -492,15 +475,6 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
                 return {...outcome,error:outcome.outcome==='unknown'
                   ? 'The browser action may have succeeded. Verify its outcome before any repeat. Read browser.list for open actions.'
                   : 'The browser rejected this action before it took effect.'};
-              }
-              if (decision.op==='application.role' && Object.hasOwn(roleDiagnostics,error.code))
-                return {code:error.code,error:roleDiagnostics[error.code]};
-              const diagnostics=decision.op==='application.ecs' ? ecsDiagnostics :
-                decision.op==='application.mapping' ? mappingDiagnostics : null;
-              if (diagnostics && Object.hasOwn(diagnostics,error.code)) {
-                const outcome=error.code.endsWith('_UNKNOWN') ? 'unknown' : 'rejected';
-                spanAttributes({outcome:outcome==='unknown'?'uncertain':'error'});
-                return {code:error.code,outcome,error:diagnostics[error.code]};
               }
               if (decision.op==='employee.hire' && hiringErrors.has(error.code))
                 return {code:error.code,error:hiringErrors.get(error.code)};

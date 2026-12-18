@@ -60,7 +60,7 @@ The owner’s Activity view reads the company’s DynamoDB table. Each personal 
 
 Filter Activity by `native.subagent` to see Codex helper operations under the parent employee’s turn. The action and status describe the SDK call. A completed spawn confirms the helper started. Only the parent can report the verified work. The callback omits prompts, child thread identifiers, private state and answers.
 
-Use `native.shell` for commands, `native.file` for edit counts and `aws.denied` for AWS diagnostics. The owner can filter `activity.timeline` by `turnId` and `itemId` together to see a command and its AWS observations. Follow the response cursor even when a filtered page has no rows.
+For project provisioning, inspect direct AWS activity under the employee task role. Provisioning no longer produces employee API receipts. A successful command exit alone cannot verify deployment. Check the service state and released revision. Use `native.shell` for commands, `native.file` for edit counts and `aws.denied` for AWS diagnostics. The owner can filter `activity.timeline` by `turnId` and `itemId` together to see a command and its AWS observations. Follow the response cursor even when a filtered page has no rows.
 
 For operations covered by [employee access requirements](EMPLOYEE-AWS-ACCESS.md), search loaded Activity events by `requirementId`, such as `worker.cfn.list`, `worker.ecs.inspect` or `worker.dns.list`. Diagnostics show the target class and observation path. In CloudWatch, filter by the same fields.
 

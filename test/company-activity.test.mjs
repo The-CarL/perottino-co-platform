@@ -5,7 +5,7 @@ import { hostedAdapters } from '../src/company-adapters.mjs';
 import { eventRows, withEmployeeTurn } from '../src/company-events.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { observeNativeTurn } from '../src/native-activity.mjs';
-import { awsDenialDetails, awsDenials, iamDenial, validDenials } from '../src/aws-denials.mjs';
+import { awsDenials, validDenials } from '../src/aws-denials.mjs';
 import { commandName } from '../src/command-observation.mjs';
 import { runCompanyPulse } from '../src/company-worker.mjs';
 import { watchTurn } from '../src/resident-cadence.mjs';
@@ -248,27 +248,6 @@ test('safe command names retain common operations and never return arguments, fi
   ]) assert.equal(commandName(raw),label);
 });
 
-test('broker SDK request IDs and principal fingerprints survive service-side IAM errors',async t=>{
-  const providerId='7387cbd7-0514-4e66-98b4-fb7c467cabcd';
-  const arn='arn:aws:iam::111111111111:role/private-role';
-  const denial=iamDenial(new (class GetRoleCommand {})(),arn,{
-    $metadata:{requestId:providerId},
-    message:'User: '+arn+' is not authorized to perform: iam:GetRole on resource: '+arn+' because of an explicit deny in a service control policy.',
-  });
-  const {query,command}=fixture(t,{projectRoles:async()=>{
-    throw Object.assign(Error('private'),{status:403,awsDenial:denial});
-  }});
-  await assert.rejects(withEmployeeTurn('chief',turnId,()=>command('application.role',{
-    operation:'delete',name:'test',service:'lambda',roleId:'private-role-id',requestId:'private-broker-key'
-  })),{status:403});
-  const {events}=await query({turnId,kind:'aws.denied'});
-  assert.equal(events.length,1);
-  assert.equal(events[0].principalType,'role');
-  assert.equal(events[0].reasonCode,'service_control_policy');
-  assert.equal(events[0].awsRequestId,providerId);
-  assert.doesNotMatch(JSON.stringify(events),/private|111111111111/);
-});
-
 test('AWS output parsing ignores unrelated forbidden responses and never reflects unfamiliar tokens',()=>{
   assert.deepEqual(awsDenials('curl https://example.test','HTTP 403 Forbidden\nAccessDenied'),[]);
   assert.deepEqual(awsDenials('npm test','AccessDeniedException: no permission'),[]);
@@ -332,16 +311,25 @@ test('AWS command and denial records derive access requirements independently wi
   assert.doesNotMatch(JSON.stringify(events),/private-|--region/);
 });
 
-test('an ECS API invocation can fail on a separate IAM permission without leaking role names',async t=>{
-  const metadata=awsDenialDetails(new Error('User is not authorized to perform: iam:PassRole on resource: arn:aws:iam::111111111111:role/private-role'));
-  const {query,command}=fixture(t,{projectEcs:async()=>{
-    throw Object.assign(Error('private'),{status:403,awsDenial:{action:'ecs:UpdateService',...metadata}});
-  }});
-  await assert.rejects(withEmployeeTurn('chief',turnId,()=>command('application.ecs',{
-    operation:'update',cluster:'private-cluster',service:'private-service',
-    taskDefinitionArn:'private-task:1',subnets:['subnet-abcdef12'],securityGroups:['sg-abcdef12'],
-    desiredCount:0,requestId:'private-id',
-  })),{status:403});
+test('the employee API rejects retired infrastructure operations even with old role configuration',async t=>{
+  const adapters=hostedAdapters({PEROTTINO_PROJECT_ROLE_POLICY_ARN:'previous-release'});
+  for (const key of ['projectRoles','projectEcs','projectMapping']) assert.equal(adapters[key],undefined);
+  const calls=[];
+  const {execute,command}=fixture(t,{projectRoles:()=>calls.push('role'),
+    projectEcs:()=>calls.push('service'),projectMapping:()=>calls.push('source')});
+  for (const op of ['application.role','application.ecs','application.mapping']) {
+    await assert.rejects(command(op,{requestId:'employee'}),{status:404});
+    await assert.rejects(execute('owner',op,{requestId:'owner'}),{status:404});
+  }
+  assert.deepEqual(calls,[]);
+});
+
+test('historical employee API permission failures remain visible after direct AWS cutover',async t=>{
+  const {records,query}=fixture(t);
+  await withEmployeeTurn('chief',turnId,()=>records.transact(eventRows('aws.denied',{
+    actor:'chief',employeeId:'chief',status:'denied',action:'iam:PassRole',apiAction:'ecs:UpdateService',
+    actionSource:'iam',reasonCode:'access_denied',awsRequestId:'aws-0123456789abcdef',
+  },'prior-denial')));
   const {events}=await query({turnId,kind:'aws.denied'});
   assert.equal(events.length,1);
   assert.equal(events[0].apiAction,'ecs:UpdateService');
@@ -350,108 +338,7 @@ test('an ECS API invocation can fail on a separate IAM permission without leakin
   assert.equal(events[0].targetClass,'service');
   assert.equal(events[0].actionSource,'iam');
   assert.equal(events[0].action,'iam:PassRole');
-  assert.doesNotMatch(JSON.stringify(events),/private|111111111111/);
-});
-
-test('only active, network-enabled employees can request roles and provider denials link to their turn',async t=>{
-  const calls=[];
-  const roleArn='arn:aws:iam::111111111111:role/private-role';
-  const denial=iamDenial(new (class ListAttachedRolePoliciesCommand {})(),roleArn);
-  const {query,execute,command,employee}=fixture(t,{projectRoles:async input=>{
-    calls.push(input);
-    if (input.operation==='delete')
-      throw Object.assign(new Error('Synthetic IAM rejection'),{status:403,awsDenial:denial});
-    return {roleArn,state:'ready'};
-  }});
-  const params={operation:'ensure',name:'test',service:'lambda',commit:'a'.repeat(40),
-    author:'private-author',branch:'private-branch',requestId:'private-id'};
-  const request=input=>command('application.role',input);
-  await assert.rejects(execute('owner','application.role',params),{status:403});
-  for (const extra of [{agentId:'ceo'},{policy:'different'},{requestId:''}])
-    await assert.rejects(request({...params,...extra}),{status:400});
-  employee.desiredState='paused';
-  await assert.rejects(request(params),{status:403});
-  employee.desiredState='active';
-  await execute('owner','settings.update',{requestId:'offline',settings:{networkAccess:false}});
-  await assert.rejects(request(params),{status:403});
-  assert.equal(calls.length,0);
-  assert.deepEqual((await query({kind:'aws.denied'})).events,[]);
-  await execute('owner','settings.update',{requestId:'online',settings:{networkAccess:true}});
-  assert.deepEqual(await request(params),{roleArn,state:'ready'});
-  assert.deepEqual(calls,[{...params,agentId:'chief'}]);
-  const remove={operation:'delete',name:'test',service:'lambda',roleId:'private-role-id',requestId:'private-delete'};
-  for (let n=0;n<2;n++) await assert.rejects(withEmployeeTurn(employee.id,turnId,()=>request(remove)),{status:403});
-  const {events}=await query({kind:'aws.denied'});
-  assert.equal(events.length,1);
-  assert.equal(events[0].action,'iam:ListAttachedRolePolicies');
-  assert.equal(events[0].actor,employee.id);
-  assert.equal(events[0].turnId,turnId);
-  assert.equal(events[0].resourceId,denial.resourceId);
-  assert.doesNotMatch(JSON.stringify(events),/arn:aws|111111111111|private|Synthetic/);
-  await assert.rejects(fixture(t).command('application.role',params),{status:503});
-});
-
-test('ECS service changes check the caller and network policy and attribute only verified AWS denials',async t=>{
-  assert.equal(hostedAdapters({}).projectEcs,undefined);
-  assert.equal(typeof hostedAdapters({PEROTTINO_PROJECT_ROLE_POLICY_ARN:'fixture'}).projectEcs,'function');
-  const calls=[];
-  let action='ecs:UpdateService';
-  const {query,execute,command,employee}=fixture(t,{projectEcs:async input=>{
-    calls.push(input);
-    throw Object.assign(new Error('private-provider-error'),{status:403,code:'ECS_DENIED',
-      awsDenial:{action,reasonCode:'access_denied',resourceId:'aws-'+'2'.repeat(16)}});
-  }});
-  const params={operation:'update',cluster:'private-cluster',service:'private-service',
-    taskDefinitionArn:'private-task:1',subnets:['subnet-abcdef12'],securityGroups:['sg-abcdef12'],
-    desiredCount:0,requestId:'private-id'};
-  const request=extra=>command('application.ecs',{...params,...extra});
-  await assert.rejects(fixture(t).command('application.ecs',params),{status:503});
-  await assert.rejects(execute('owner','application.ecs',params),{status:403});
-  for (const extra of [{agentId:'ceo'},{roleId:'untrusted'},{requestId:''},{networkConfiguration:{}}])
-    await assert.rejects(request(extra),{status:400});
-  employee.desiredState='paused';
-  await assert.rejects(request(),{status:403});
-  employee.desiredState='active';
-  await execute('owner','settings.update',{requestId:'offline',settings:{networkAccess:false}});
-  await assert.rejects(request(),{status:403});
-  assert.equal(calls.length,0);
-  await execute('owner','settings.update',{requestId:'online',settings:{networkAccess:true}});
-  const actions=['ecs:UpdateService','ecs:DescribeTaskDefinition','ec2:DescribeVpcs','elasticloadbalancing:DescribeTags'];
-  for (action of [...actions,actions[0],'iam:CreateRole','ecs:PrivateAction'])
-    await assert.rejects(withEmployeeTurn(employee.id,turnId,request),{status:403});
-  assert.deepEqual(calls[0],{...params,agentId:employee.id});
-  const {events}=await query({kind:'aws.denied',turnId});
-  assert.deepEqual(events.map(e=>e.action).sort(),actions.sort());
-  assert.ok(events.every(e=>e.actor===employee.id && e.status==='denied'));
-  assert.doesNotMatch(JSON.stringify(events),/private|subnet-|sg-/);
-});
-
-test('only active employees with network access can manage SQS triggers and denial evidence stays private',async t=>{
-  assert.equal(hostedAdapters({}).projectMapping,undefined);
-  assert.equal(typeof hostedAdapters({PEROTTINO_PROJECT_ROLE_POLICY_ARN:'fixture'}).projectMapping,'function');
-  const calls=[];
-  const {query,execute,command,employee}=fixture(t,{projectMapping:async input=>{
-    calls.push(input);
-    throw Object.assign(new Error('private-provider-error'),{status:403,code:'MAPPING_DENIED',
-      awsDenial:{action:'lambda:CreateEventSourceMapping',reasonCode:'access_denied',resourceId:'aws-'+'2'.repeat(16)}});
-  }});
-  const params={operation:'create',queue:'private-queue',functionName:'private-function',requestId:'private-id'};
-  const op='application.mapping', request=()=>command(op,params);
-  await assert.rejects(fixture(t).command(op,params),{status:503});
-  await assert.rejects(execute('owner',op,params),{status:403});
-  await assert.rejects(command(op,{...params,agentId:'other'}),{status:400});
-  employee.desiredState='paused';
-  await assert.rejects(request(),{status:403});
-  employee.desiredState='active';
-  await execute('owner','settings.update',{requestId:'offline',settings:{networkAccess:false}});
-  await assert.rejects(request(),{status:403});
-  assert.equal(calls.length,0);
-  await execute('owner','settings.update',{requestId:'online',settings:{networkAccess:true}});
-  await assert.rejects(withEmployeeTurn(employee.id,turnId,request),{status:403,code:'MAPPING_DENIED'});
-  assert.deepEqual(calls,[{...params,agentId:employee.id}]);
-  const {events}=await query({kind:'aws.denied',turnId});
-  assert.deepEqual(events.map(e=>e.action),['lambda:CreateEventSourceMapping']);
-  assert.doesNotMatch(JSON.stringify(events),/private/);
+  assert.equal(events[0].awsRequestId,'aws-0123456789abcdef');
 });
 
 test('SDK subagent operations reach the parent turn timeline once without child identities, work or output',async t=>{

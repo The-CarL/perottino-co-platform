@@ -81,7 +81,7 @@
     "arn:${Partition}:events:${Region}:${Account}:rule/${EventBusName}/${RuleName}": "DeleteRule DescribeRule DisableRule ListTargetsByRule PutRule PutTargets RemoveTargets TagResource"
   },
   "iam": {
-    "arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}": "AttachRolePolicy CreateRole CreateServiceLinkedRole DeleteRole DetachRolePolicy GetRole ListAttachedRolePolicies ListRolePolicies PassRole TagRole"
+    "arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}": "AttachRolePolicy CreateRole CreateServiceLinkedRole DeleteRole DeleteRolePermissionsBoundary DetachRolePolicy GetRole ListAttachedRolePolicies ListRolePolicies PassRole PutRolePolicy TagRole UpdateAssumeRolePolicy"
   },
   "kinesis": {
     "*": "UpdateShardCount",

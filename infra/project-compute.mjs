@@ -1,5 +1,3 @@
-import { projectPassRoleStatements } from './project-roles.mjs';
-
 function computeScope({ account, region, prefix, tags, scope }) {
   if (!/^\d{12}$/.test(account) || !/^[a-z]{2}-[a-z]+-\d+$/.test(region) ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,31}$/.test(scope) ||
@@ -21,32 +19,6 @@ function computeScope({ account, region, prefix, tags, scope }) {
   return { resource, cluster, service, definition, allow, request: keys('Request'), owned: keys('Resource') };
 }
 
-// Existing placement fallback for the shared account. It is not evidence of
-// a direct employee service deployment.
-export function projectEcsBrokerStatements(options) {
-  const { cluster, service, definition, allow, request, owned, resource } = computeScope(options);
-  // The long service ARN fixes both the cluster and the service namespace.
-  const bindings = { 'ecs:task-definition': definition };
-  return [
-    ...projectPassRoleStatements(options, ['ecs']),
-    allow('ecs', 'CreateService', service, { StringEquals: request, ArnLike: bindings }),
-    allow('ecs', 'TagResource', service, { StringEquals: { 'ecs:CreateAction': 'CreateService' } }),
-    allow('ecs', 'UpdateService', service, { StringEquals: owned, ArnLike: bindings }),
-    allow('ecs', 'DescribeClusters DescribeServices ListTagsForResource', [cluster, service, definition]),
-    allow('ecs', 'ListServices ListTasks', '*', { ArnLike: { 'ecs:cluster': cluster } }),
-    allow('ecs', 'DescribeTasks', resource('ecs', 'task/') + '/*'),
-    // DeregisterTaskDefinition has no resource type or resource tag condition.
-    // Only the employee API can submit an exact, verified, unused app revision.
-    // The deployed boundary must independently allow this regional operation.
-    allow('ecs', 'DeregisterTaskDefinition', '*', { StringEquals: { 'aws:RequestedRegion': options.region } }),
-    // These metadata calls lack resource-level authorization. The broker
-    // checks the exact requested IDs and returns no task or network details.
-    { Effect: 'Allow', Action: ['ecs:DescribeTaskDefinition', 'ecs:ListClusters', 'ec2:DescribeVpcs', 'ec2:DescribeSubnets',
-      'ec2:DescribeSecurityGroups', 'elasticloadbalancing:DescribeTargetGroups', 'elasticloadbalancing:DescribeTags'],
-      Resource: '*', Condition: { StringEquals: { 'aws:RequestedRegion': options.region } } },
-  ];
-}
-
 // The same restrictions apply to a build override as to a project's defaults.
 // NO_SOURCE projects use an inline buildspec. The project role can fetch the
 // input archive from private app storage without linking a source credential.
@@ -55,7 +27,6 @@ export function projectComputeStatements(options) {
   const { resource, cluster, service, definition, allow, request, owned } = computeScope(options);
   const deployment = kind => resource('ecs', kind + '/') + '/' + prefix + '*/*';
   const task = resource('ecs', 'task/') + '/*';
-  const placement = options.allowEcsPlacement === true;
   // ECS has no launch-type condition. Only Fargate-compatible revisions can
   // be registered here. The installation reserves this namespace and excludes
   // custom capacity providers and container instances from these clusters.
@@ -134,33 +105,29 @@ export function projectComputeStatements(options) {
     allow('ecs', 'TagResource', service, { StringEquals: { ...request, 'ecs:CreateAction': 'CreateService' } }),
     allow('ecs', 'TagResource', task, { StringEquals: { ...request, 'ecs:CreateAction': 'RunTask' } }),
 
-    // The opt-in accepts indirect placement risk. Service authorization does
+    // Service authorization does
     // not expose security groups or target groups, and RunTask cannot check
     // subnets. The long service ARN itself binds both cluster and service.
-    ...(placement ? [
-      allow('ecs', 'CreateService', service, {
-        ArnLike: binding, StringEquals: request, StringEqualsIfExists: { ...owned, ...features }, Null: absent,
-      }),
-      // A scale-only update can omit the revision. Any supplied revision must
-      // be in the workload namespace. Read and lifecycle actions are separate.
-      allow('ecs', 'UpdateService', service, {
-        StringEquals: owned, StringLikeIfExists: { ...binding, ...features }, Null: absent,
-      }),
-      allow('ecs', 'RunTask', revision, {
-        ArnLike: { 'ecs:cluster': cluster }, StringEquals: { ...request, ...owned },
-        StringEqualsIfExists: launch, Null: { 'ecs:capacity-provider': 'true' },
-      }),
-      allow('ecs', 'Describe* List* ContinueServiceDeployment StopServiceDeployment DeleteService', service,
-        { StringEquals: owned }),
-    ] : []),
-    // Keep services outside the wildcard when placement is enabled. Otherwise
-    // an existing tag could bypass the update checks on the revision.
-    allow('ecs', '*', [cluster, ...(placement ? [] : [service]), task, deployment('service-deployment'), deployment('service-revision')], {
+    allow('ecs', 'CreateService', service, {
+      ArnLike: binding, StringEquals: request, StringEqualsIfExists: { ...owned, ...features }, Null: absent,
+    }),
+    // A scale-only update can omit the revision. Any supplied revision must
+    // be in the workload namespace. Read and lifecycle actions are separate.
+    allow('ecs', 'UpdateService', service, {
+      StringEquals: owned, StringLikeIfExists: { ...binding, ...features }, Null: absent,
+    }),
+    allow('ecs', 'RunTask', revision, {
+      ArnLike: { 'ecs:cluster': cluster }, StringEquals: { ...request, ...owned },
+      StringEqualsIfExists: launch, Null: { 'ecs:capacity-provider': 'true' },
+    }),
+    allow('ecs', 'Describe* List* ContinueServiceDeployment StopServiceDeployment DeleteService', service,
+      { StringEquals: owned }),
+    // Keep services outside the wildcard so existing tags cannot bypass the revision checks.
+    allow('ecs', '*', [cluster, task, deployment('service-deployment'), deployment('service-revision')], {
       StringEquals: owned, Null: { 'ecs:capacity-provider': 'true', 'ecs:fargate-ephemeral-storage-kms-key': 'true' },
     }),
     { Effect: 'Deny', Resource: '*', Action: [
-      ...(placement ? [] : ['ecs:RunTask']), 'ecs:StartTask', 'ecs:ExecuteCommand',
-      ...(placement ? [] : ['ecs:CreateService', 'ecs:UpdateService']),
+      'ecs:StartTask', 'ecs:ExecuteCommand',
       'ecs:CreateExpressGatewayService', 'ecs:UpdateExpressGatewayService', 'ecs:DeleteExpressGatewayService',
       'ecs:CreateTaskSet', 'ecs:UpdateTaskSet', 'ecs:UpdateServicePrimaryTaskSet',
       'ecs:PutClusterCapacityProviders', 'ecs:UpdateCluster', 'ecs:*ContainerInstance',

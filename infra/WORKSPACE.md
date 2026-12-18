@@ -48,9 +48,11 @@ Pass a supplied role ARN directly to the matching AWS service when it meets the 
 | `PEROTTINO_PROJECT_CODEBUILD_ROLE_ARN` | CodeBuild `serviceRole` | Build artifacts, logs and project images |
 | `PEROTTINO_PROJECT_STATES_ROLE_ARN` | Step Functions `roleArn` | Workflow data and Lambda invocation |
 
-Direct IAM role creation is restricted because a new trust policy can delegate access outside the project. For a separate scoped role, a network-enabled workspace offers `employee application.role`. Supply `operation=ensure`, a stable lowercase application `name` (up to 40 letters, digits and hyphens, beginning with a letter), `service` (`lambda`, `codebuild`, `ecs` or `states`), and the projects Git `commit` (full SHA), `branch` and `author`. Use the returned `roleArn` for the matching AWS service. Save its `roleId` for retirement. Retry propagation delays with the same name and service. A role grants no new provisioning authority.
+For a separate application role, use IAM directly through AWS CLI, SDK or IaC. Set the role path to `/factory/$PEROTTINO_PROJECT_AWS_SCOPE/work/` and begin its name with `PEROTTINO_PROJECT_AWS_PREFIX`. Append one service code (`e` for ECS tasks, `l` for Lambda, `b` for CodeBuild, `s` for Step Functions) and a unique suffix of exactly `min(16, 63 - prefix length)` characters. Record the name and AWS role ID with the project. Verify the path, owner and ID before modifying or retiring a role.
 
-When a separate application role needs an owned secret, EFS filesystem or Express database, set the resource tag `perottino:application` to that exact application name at creation. Use the database user `app` for the runtime and grant it only the necessary SQL privileges. Keep secret values out of commands, build logs and handoffs. For a role you created with `application.role`, remove consumers before using `operation=delete` with the original name, service and role ID.
+Set `PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN` as the permissions boundary on creation, include the project ownership and release tags, and attach only `PEROTTINO_PROJECT_ROLE_POLICY_ARN`. Trust only the intended AWS service principal. Restrict the source account and ARN where supported. Never trust an employee, user, external account or arbitrary principal. A permissions boundary cannot validate the trust policy. Check each association before passing the role.
+
+When a separate application role needs an owned secret, EFS filesystem or Express database, set `perottino:application` to the same application name on the role and resource at creation. Use the database user `app` for the runtime and grant it only the necessary SQL privileges. Keep secret values out of commands, build logs and handoffs. Remove all consumers and detach the policy before deleting an owned role.
 
 ## Workflows and monitoring
 
@@ -62,16 +64,14 @@ Use `PEROTTINO_PROJECT_AWS_PREFIX` for new state machines, streams, vector bucke
 
 ### Connect an SQS queue to Lambda
 
-Use AWS directly for the tagged queue, Lambda function and logs. Use a standard or FIFO queue in this account and region, with SQS-managed encryption and a visibility timeout at least six times the function timeout plus the batching window. Use the supplied project runtime role or a Lambda role returned by `application.role`. Wait for the function to become active. Make the consumer idempotent and configure a project dead-letter queue for repeated failures.
+Use AWS directly for the tagged queue, Lambda function and logs. Use a standard or FIFO queue in this account and region, with SQS-managed encryption and a visibility timeout at least six times the function timeout plus the batching window. Use the supplied project runtime role or your verified Lambda execution role. Wait for the function to become active. Make the consumer idempotent and configure a project dead-letter queue for repeated failures.
 
-Use Lambda's `ListEventSourceMappings` for discovery. For an existing, verified project mapping tagged `perottino:integration=sqs-lambda`, use the AWS SDK or CLI to inspect, update or delete it. Specify the same project function in `FunctionName` when updating. Keep the original queue.
+Use the Lambda API from the worker. Verify the queue ARN, function ARN, ownership tags and execution role before any write. The function role needs permission to read and delete messages from that queue. IAM cannot check the source queue on mapping creation.
 
-Direct mapping creation is restricted because IAM cannot check both endpoints. The `employee application.mapping` command checks ownership of the function and queue before creating the mapping. It also supports follow-up operations. Pass a JSON object. Every operation takes the full prefixed queue name in `queue` and the unqualified, prefixed function name in `functionName`. Keep these inputs and the returned `mappingId` with the deployment record.
-
-1. Use `operation=inspect` to check for an existing mapping. Verify any existing mapping against the deployment record.
-2. For `operation=create`, supply the projects Git `commit` (full SHA), `branch`, `author`, boolean `enabled` and integer `batchSize`. Use 1–10 for FIFO or 1–10,000 for standard queues. Standard batches over 10 use a one-second window.
-3. Use `operation=update` with the current `mappingId`, `enabled` and `batchSize` to tune, enable or pause the consumer. After any submission or uncertain response, inspect the pair again before another write. Verify the enabled state and an actual synthetic message reaching the application.
-4. For authorized retirement, disable the mapping, confirm in-flight work has drained, then use `operation=delete` with its `mappingId`. Verify `absent` before removing the endpoints. Deleting a mapping leaves the queue and function intact.
+1. Use `aws lambda list-event-source-mappings --function-name "$function" --event-source-arn "$queueArn"` and compare any existing UUID with the deployment record. Verify the mapping tags and both endpoints. Never adopt an untagged mapping.
+2. For a new connection, use `CreateEventSourceMapping` with the exact function and queue, project tags and `perottino:integration=sqs-lambda`. Keep the returned UUID. Some installations may deny mapping creation or tagging. If that happens, reconcile the actual state and report the denied action. Do not retry without ownership tags.
+3. Inspect the mapping with `GetEventSourceMapping`. For an owned mapping, use `UpdateEventSourceMapping` with the original function to change the batch size or enabled state. Verify a synthetic message reaches the application. Check current state before retrying an uncertain request.
+4. For authorized retirement, disable the mapping, drain in-flight work, use `DeleteEventSourceMapping` on its exact UUID and verify removal before retiring the endpoints.
 
 ## Protect the account and users
 
@@ -85,18 +85,13 @@ For an EC2 host, use native tagged creation calls for a new VPC, subnet, interne
 
 Use the existing ECS and load balancer service-linked roles. Their IAM descriptions can be restricted. Escalate only if provisioning reports a missing role and no permitted alternative works. Budget for running tasks, public IPv4 addresses, load balancer hours, traffic and logs, including idle time. Manage project clusters, register revisions, inspect deployments and remove owned services directly with AWS commands or project IaC.
 
-Check `PEROTTINO_PROJECT_ECS_PLACEMENT` or run `employee help`. This setting describes the installed permissions. Changing it in your shell grants no access.
-
-- **`direct`** — Create and update ordinary Fargate services with the AWS CLI, SDK or CloudFormation under your task role. You can also use `aws ecs run-task` for standalone work. The employee API is optional.
-- **Unset** — Direct service creation and updates are restricted. Standalone `RunTask` is unavailable. The [employee API](RESIDENT-TOOLS.md#deploy-a-fargate-service) offers a checked service placement option when listed in `employee help`.
-
-For direct placement, check these inputs before every launch or change.
+Use the AWS CLI, SDK or CloudFormation from your task to deploy services. For standalone work use `aws ecs run-task`. See the [Fargate example](RESIDENT-TOOLS.md#deploy-a-fargate-service). Check these inputs before every launch or change.
 
 1. Use `PEROTTINO_PROJECT_AWS_PREFIX` for your new cluster, service and task family. Verify their account, region, names and ownership against your project records. Never use the default cluster, employee cluster or another project's cluster. Check the exact revision ARN and image digest. Use the supplied [application roles](#application-roles) for ECS execution and task access or verified project roles for those purposes. Keep employee and platform roles out of tasks.
 2. Apply `PEROTTINO_PROJECT_AWS_TAGS` and provenance on creation. Supply tags explicitly on the cluster, task definition, service and each standalone task. ECS tagging is restricted to creation. Use `--propagate-tags SERVICE` for service tasks. When updating a service, confirm its original tags and supply the full revision ARN for a new deployment. Scaling alone can omit the revision.
 3. Use `--launch-type FARGATE` and `awsvpc`. Verify every referenced VPC, subnet, security group, target group and registry belongs to this application. IAM cannot verify all attachments. Never attach unrelated resources. Omit custom capacity providers, ECS Exec, managed EBS volumes, service discovery namespaces, Service Connect and VPC Lattice.
 
-Direct `DeregisterTaskDefinition` is restricted in both configurations. To keep CloudFormation updates and rollback independent of that action, you can register the revision directly and supply its ARN as a stack parameter. For an unused revision, check active tasks, services and rollback needs before requesting checked deregistration through `employee application.ecs` when available. Verify `INACTIVE` before using `DeleteTaskDefinitions` on your own tagged revision.
+AWS authorizes `DeregisterTaskDefinition` across all revisions. A shared account may deny the call. You can register revisions directly and supply their ARNs as stack parameters to keep stack updates and rollback independent of deregistration. Before retiring a revision verify its ownership, active tasks, services and rollback needs. Verify `INACTIVE` before using `DeleteTaskDefinitions` on an owned revision. Report any retained revision separately from running tasks.
 
 ### Package an image without Docker
 

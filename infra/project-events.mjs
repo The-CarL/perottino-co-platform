@@ -20,12 +20,20 @@ function eventScope({ account, region, scope, prefix, tags }) {
 export function projectEventStatements(options) {
   const { bus, rule, request, owned, targets } = eventScope(options);
   const mapping = 'arn:aws:lambda:' + options.region + ':' + options.account + ':event-source-mapping:*';
+  const create = { ...request, 'aws:RequestTag/perottino:integration': 'sqs-lambda' };
   const integration = { ...owned, 'aws:ResourceTag/perottino:integration': 'sqs-lambda' };
   return [
     { Effect: 'Allow', Action: ['events:ListEventBuses','events:ListRules','lambda:ListEventSourceMappings'],
       Resource: '*', Condition: { StringEquals: { 'aws:RequestedRegion': options.region } } },
-    // Existing SQS mappings have an immutable source ARN. Require a reserved
-    // target and ownership proven at creation. No UUID adoption via tagging.
+    // Lambda checks the destination function on create. The employee must
+    // verify the source queue. A fresh mapping receives an AWS-generated UUID.
+    { Effect:'Allow', Action:'lambda:CreateEventSourceMapping', Resource:'*',
+      Condition:{ StringEquals:{ ...create, 'aws:RequestedRegion':options.region },
+        ArnLike:{ 'lambda:FunctionArn':targets[2] } } },
+    // Lambda generates the UUID. A request tag alone cannot prove that this
+    // is a new mapping. Require existing ownership even for the tagging check.
+    { Effect:'Allow', Action:'lambda:TagResource', Resource:mapping,
+      Condition:{ StringEquals:{ ...create, ...integration } } },
     { Effect: 'Allow', Action: 'lambda:ListTags', Resource: mapping, Condition: { StringEquals: integration } },
     { Effect: 'Allow', Action: ['lambda:GetEventSourceMapping','lambda:UpdateEventSourceMapping','lambda:DeleteEventSourceMapping'],
       Resource: mapping, Condition: { StringEquals: integration, ArnLike: { 'lambda:FunctionArn': targets[2] } } },
@@ -40,32 +48,6 @@ export function projectEventStatements(options) {
     // ForAllValues matches an absent key. Only PutTargets requires a list.
     { Effect: 'Deny', Action: 'events:PutTargets', Resource: '*',
       Condition: { Null: { 'events:TargetArn': 'true' } } },
-  ];
-}
-
-// Lambda supports FunctionArn on mapping creation but no EventSourceArn
-// condition. Only the employee API may connect the two verified endpoints.
-// Keep UUID-based tagging off the worker. The API only sends Tags on create.
-export function projectMappingBrokerStatements(options) {
-  const { request, owned, targets: [queue, , fn] } = eventScope(options);
-  const mapping = 'arn:aws:lambda:' + options.region + ':' + options.account + ':event-source-mapping:*';
-  const toFunction = { 'lambda:FunctionArn': fn };
-  const create = { ...request, 'aws:RequestTag/perottino:integration': 'sqs-lambda' };
-  const existing = { ...owned, 'aws:ResourceTag/perottino:integration': 'sqs-lambda' };
-  const regional = { 'aws:RequestedRegion': options.region };
-  return [
-    { Effect: 'Allow', Action: ['sqs:ListQueueTags', 'lambda:ListTags', 'lambda:GetFunctionConfiguration'],
-      Resource: [queue, fn], Condition: { StringEquals: owned } },
-    // The API always specifies a single exact queue and function when reconciling.
-    { Effect: 'Allow', Action: 'lambda:ListEventSourceMappings', Resource: '*',
-      Condition: { StringEquals: regional } },
-    { Effect: 'Allow', Action: 'lambda:CreateEventSourceMapping', Resource: '*',
-      Condition: { StringEquals: { ...regional, ...create }, ArnLike: toFunction } },
-    { Effect: 'Allow', Action: 'lambda:TagResource', Resource: mapping,
-      Condition: { StringEquals: create, StringEqualsIfExists: existing } },
-    { Effect: 'Allow', Action: 'lambda:ListTags', Resource: mapping, Condition: { StringEquals: existing } },
-    { Effect: 'Allow', Action: ['lambda:UpdateEventSourceMapping', 'lambda:DeleteEventSourceMapping'],
-      Resource: mapping, Condition: { StringEquals: existing, ArnLike: toFunction } },
   ];
 }
 

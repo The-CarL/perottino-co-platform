@@ -21,6 +21,8 @@ function configure(t, values) {
 
 const deploymentInputs = {
   PEROTTINO_PROJECT_RUNTIME_ROLE_ARN:'fixture-lambda',
+  PEROTTINO_PROJECT_ROLE_POLICY_ARN:'fixture-role-policy',
+  PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:'fixture-role-boundary',
   PEROTTINO_PROJECT_ECS_EXECUTION_ROLE_ARN:'fixture-ecs-execution',
   PEROTTINO_PROJECT_ECS_TASK_ROLE_ARN:'fixture-ecs-task',
   PEROTTINO_PROJECT_CODEBUILD_ROLE_ARN:'fixture-build',
@@ -40,7 +42,7 @@ test('an employee has the same checkout on timer, peer chat, and company mail pu
   const dir = await mkdtemp(path.join(tmpdir(),'co-shell-config-'));
   t.after(() => rm(dir,{recursive:true,force:true}));
   configure(t, {
-    ...deploymentInputs, PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:'fixture-private',
+    ...deploymentInputs,
     PEROTTINO_WORKSPACE:dir, AGENT_ID:'ada', GH_TOKEN:'fixture-writer',
     PEROTTINO_WORKSPACE_SOCKET:'/tmp/fixture.sock', PEROTTINO_PROJECT_DOMAIN:'apps.example.test',
     PEROTTINO_PROJECT_PRODUCTS:'[{"id":"support","origin":"https://help.apps.example.test"}]',
@@ -65,7 +67,6 @@ test('an employee has the same checkout on timer, peer chat, and company mail pu
           assert.equal(options.env[key],expected ? value : undefined,key);
           if (expected) assert.ok(options.config.shell_environment_policy.include_only.includes(key),key);
         }
-        assert.equal(options.env.PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN, undefined);
         assert.equal(options.env.PEROTTINO_EMPLOYEE_CAPABILITY, undefined);
         assert.equal(options.env.AWS_ACCESS_KEY_ID, undefined);
         assert.equal(options.env.AWS_SECRET_ACCESS_KEY, undefined);
@@ -151,7 +152,7 @@ test('employee mail tools carry pinned references without exposing file content 
     ctx:context(),execute:async()=>({thread:{id:'thread'},messages:[{id:'letter',text:'See attachment.',attachments:[{...attachment,size:4,contentBase64:'bGFrZQ=='}]}]}),
   });
   assert.deepEqual(result.messages[0].attachments,[{...attachment,size:4}]);
-  for (const op of ['files.fromWorkspace','files.toWorkspace','application.role','application.ecs','application.mapping']) {
+  for (const op of ['files.fromWorkspace','files.toWorkspace']) {
     assert.ok(capabilitiesFor(context()).includes(op));
     assert.ok(!capabilitiesFor({...context(),nativeWorkspace:false}).includes(op));
     assert.ok(!capabilitiesFor({...context(),runtime:{settings:{networkAccess:false}}}).includes(op));
@@ -230,13 +231,13 @@ test('an employee builds and tests locally before a push, then resumes its check
   t.after(() => runtime.close());
   await runtime.setEnabled(true);
   const cli = 'node ' + JSON.stringify(new URL('../scripts/workspace.mjs',import.meta.url).pathname);
-  configure(t, {...deploymentInputs, PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:'fixture-private',
+  configure(t, {...deploymentInputs,
     PEROTTINO_WORKSPACE:dir, PEROTTINO_WORKSPACE_SOCKET:runtime.socket, AGENT_ID:'ada', GH_TOKEN:'synthetic-writer-token'});
   const checkInputs = Object.entries(deploymentInputs).map(([key,value]) => `test "$${key}" = '${value}'`).join(' && ');
   const remote = path.join(dir,'origin.git');
   execFileSync('git',['init','--bare','-q',remote]);
   let steps = [
-    checkInputs + ' && test -z "$PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN" && test -n "$GH_TOKEN" && git init -q && git switch -qc task-42 && printf "module.exports = false;\\n" > app.cjs && printf "require(\x27node:assert\x27).equal(require(\x27./app.cjs\x27), true);\\n" > test.cjs && node test.cjs',
+    checkInputs + ' && test -n "$GH_TOKEN" && git init -q && git switch -qc task-42 && printf "module.exports = false;\\n" > app.cjs && printf "require(\x27node:assert\x27).equal(require(\x27./app.cjs\x27), true);\\n" > test.cjs && node test.cjs',
     'printf "module.exports = true;\\n" > app.cjs && node test.cjs && git add app.cjs test.cjs && git commit -qm tested && git status --porcelain',
   ];
   steps[1] += ' && ' + cli + ' start fixture sleep 300';

@@ -170,7 +170,7 @@ test('existing installations preserve storage, cluster, IAM bindings and their s
 test('direct placement fits the worker inline quota after rendering full role ARNs', t => {
   const provenance = fixture('example-provenance.json');
   provenance.tags['factory:environment'] = 'dev';
-  const c = { ...sample(), factoryScopedNames:true, allowEcsPlacement:true };
+  const c = { ...sample(), factoryScopedNames:true };
   const r = render(t, { ...c, bedrockCatalog:true }, provenance).template.Resources;
   const rendered = JSON.stringify(props(r,'WorkerRole').Policies[0].PolicyDocument, (_, value) => {
     if (!value?.['Fn::GetAtt']) return value;
@@ -207,7 +207,7 @@ test('application uses exact preinstalled roles through native AWS calls with se
     const key = 'PEROTTINO_PROJECT_' + label + '_ROLE_ARN';
     assert.deepEqual(worker[key],ref);
     assert.deepEqual(Outputs[id + 'Arn'].Value,ref);
-    assert.deepEqual(manager[key],['ecs-tasks','lambda'].includes(service) ? ref : undefined);
+    assert.equal(manager[key],undefined);
     assert.equal(role.PermissionsBoundary,c.permissionsBoundaryArn);
     assert.equal(role.Path,'/factory/' + worker.PEROTTINO_SCOPE + (service === 'lambda' ? '/' : '/work/'));
     assert.deepEqual(role.AssumeRolePolicyDocument.Statement,[{
@@ -218,7 +218,7 @@ test('application uses exact preinstalled roles through native AWS calls with se
     for (const actor of ['WorkerRole','ManagerRole','OwnerRole','FactoryRole']) {
       const matches = grants(r,actor).filter(s => s.Action === 'iam:PassRole' &&
         [s.Resource].flat().some(a => a['Fn::GetAtt']?.[0] === id));
-      const permitted = actor === 'WorkerRole' || (actor === 'ManagerRole' && service === 'ecs-tasks');
+      const permitted = actor === 'WorkerRole';
       assert.deepEqual(matches.map(s => s.Condition),permitted ? [{StringEquals:{'iam:PassedToService':principal}}] : []);
     }
     assert.ok(!actions(r,id).some(a => /^(iam|sts|secretsmanager|cloudformation):/.test(a)));
@@ -243,7 +243,10 @@ test('optional worker-specific boundary does not replace platform or app boundar
   const r = render(t,{...c,workerPermissionsBoundaryArn:scoped}).template.Resources;
   for (const [id, role] of Object.entries(r).filter(([,item]) => item.Type === 'AWS::IAM::Role'))
     assert.equal(role.Properties.PermissionsBoundary,id === 'WorkerRole' ? scoped : c.permissionsBoundaryArn);
-  assert.equal(props(r,'ManagerFn').Environment.Variables.PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN,c.permissionsBoundaryArn);
+  const worker=Object.fromEntries(props(r,'WorkerTask').ContainerDefinitions[0].Environment.map(({Name,Value})=>[Name,Value]));
+  assert.equal(worker.PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN,c.permissionsBoundaryArn);
+  assert.match(worker.PEROTTINO_PROJECT_ROLE_POLICY_ARN,/application-runtime-[a-f0-9]{16}$/);
+  assert.equal(Object.keys(props(r,'ManagerFn').Environment.Variables).some(k=>k.startsWith('PEROTTINO_PROJECT_')),false);
   for (const wrong of [null, '', '*', [scoped], scoped + '*', scoped + '/other', c.permissionsBoundaryArn,
     scoped.replace(c.account,'222222222222'), scoped.replace('-example/', '-other/'), scoped.replace('factory-boundaries/', 'factory/')])
     assert.throws(() => render(t,{...c,workerPermissionsBoundaryArn:wrong}),/workerPermissionsBoundaryArn/);
@@ -421,11 +424,15 @@ test('the owner, employees and trusted control code have disjoint entry points a
     const invoke = grants(r, id).filter(g => g.Action === 'lambda:InvokeFunction');
     assert.equal(invoke.length, 1);
     assert.equal(invoke[0].Resource, 'arn:aws:lambda:us-east-1:111111111111:function:' + props(r, target).FunctionName);
-    assert.ok(!actions(r, id).some(a => a.startsWith('ecs:')));
+    if (id === 'WebRole') assert.ok(!actions(r, id).some(a => a.startsWith('ecs:')));
     if (id === 'WebRole') assert.ok(!actions(r, id).some(a => a === 'iam:PassRole' || a.startsWith('dynamodb:')));
     if (id === 'WorkerRole') {
       const pass = grants(r, id).find(s => [s.Action].flat().includes('iam:PassRole'));
-      assert.deepEqual(pass.Resource, att('ProjectRuntimeRole', 'Arn'));
+      assert.ok([pass.Resource].flat().some(a=>a['Fn::GetAtt']?.[0] === 'ProjectRuntimeRole'));
+      const launches = grants(r,id).filter(s=>s.Action==='ecs:RunTask');
+      assert.equal(launches.length,1);
+      assert.ok(launches[0].Resource.includes(':task-definition/'));
+      assert.ok(launches[0].Condition.ArnLike['ecs:cluster'].includes(':cluster/'));
       assert.equal(pass.Condition.StringEquals['iam:PassedToService'], 'lambda.amazonaws.com');
       assert.ok(!JSON.stringify(grants(r,id)).includes('"State"'));
     }
@@ -574,13 +581,18 @@ test('separate API and lifecycle roles keep project grants off the owner and rec
   for (const [fn,role] of [['FactoryFn','FactoryRole'],['OwnerFn','OwnerRole'],['ManagerFn','ManagerRole']]) {
     assert.deepEqual(props(r,fn).Role,att(role,'Arn'));
     assert.ok(actions(r,role).includes('ecs:RunTask'));
-    assert.equal(actions(r,role).includes('iam:CreateRole'),role==='ManagerRole');
+    assert.ok(!actions(r,role).some(a=>['iam:CreateRole','iam:TagRole','iam:AttachRolePolicy','iam:DeleteRole',
+      'ecs:CreateService','ecs:UpdateService','ecs:DeregisterTaskDefinition','lambda:CreateEventSourceMapping',
+      'lambda:UpdateEventSourceMapping','lambda:DeleteEventSourceMapping'].includes(a)));
+    for (const item of grants(r,role).filter(s=>s.Action==='iam:PassRole')) {
+      assert.ok([item.Resource].flat().every(arn=>['WorkerRole','ExecutionRole'].includes(arn['Fn::GetAtt']?.[0])));
+    }
     assert.equal(actions(r,role).includes('secretsmanager:CreateSecret'),role==='OwnerRole');
     assert.ok(!actions(r,role).includes('secretsmanager:GetSecretValue'));
     const gate=grants(r,role).find(s=>s.Condition?.['ForAllValues:StringLike']?.['dynamodb:LeadingKeys']?.includes('COMPANY#GATE'));
     assert.equal(gate.Action.includes('dynamodb:PutItem'),role!=='ManagerRole');
     assert.ok(JSON.stringify(props(r,role).Policies).length<10240);
   }
-  assert.equal(props(r,'ManagerRole').ManagedPolicyArns.length,2);
+  assert.equal(props(r,'ManagerRole').ManagedPolicyArns,undefined);
   assert.ok(!props(r,'FactoryRole').ManagedPolicyArns && !props(r,'OwnerRole').ManagedPolicyArns);
 });

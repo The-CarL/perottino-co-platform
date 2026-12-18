@@ -5,7 +5,7 @@ COPY package.json package-lock.json ./
 RUN --mount=type=secret,id=build_ca \
     if [ -f /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi; \
     npm ci --omit=dev --include=optional --ignore-scripts --no-audit --no-fund \
-    && rm -rf node_modules/@aws-sdk/client-ec2 node_modules/@aws-sdk/client-elastic-load-balancing-v2 node_modules/@aws-sdk/client-iam node_modules/@aws-sdk/client-secrets-manager node_modules/@aws-sdk/client-ecs node_modules/@aws-sdk/client-s3 node_modules/@aws-sdk/client-sesv2
+    && rm -rf node_modules/@aws-sdk/client-secrets-manager node_modules/@aws-sdk/client-ecs node_modules/@aws-sdk/client-s3 node_modules/@aws-sdk/client-sesv2
 
 FROM node:24.19.0-bookworm-slim@sha256:a9f5f7c91a432850b2a8a7797adf5eadb6c733ceed61167806cee7ea7fbc29df
 ENV NODE_ENV=production
@@ -42,9 +42,8 @@ RUN ln -s /app/scripts/employee-inbox.mjs /usr/local/bin/employee-inbox \
 COPY src/product-outputs.mjs ./src/
 COPY src/bedrock-models.mjs src/bedrock-converse.mjs ./src/
 COPY src/company-settings.mjs src/inference-settings.mjs src/resident-cadence.mjs src/workspace-checkpoint.mjs ./src/
-COPY src/workspace-runtime.mjs src/workspace-browser.mjs src/company-principles.mjs src/role-diagnostics.mjs src/ecs-diagnostics.mjs src/project-git-review.mjs ./src/
+COPY src/workspace-runtime.mjs src/workspace-browser.mjs src/company-principles.mjs src/project-git-review.mjs ./src/
 COPY src/command-observation.mjs ./src/
-COPY src/mapping-diagnostics.mjs ./src/
 COPY src/employee-turn.mjs src/employee-reply.mjs src/conversations.mjs src/reorg-direction.mjs src/inbox-health.mjs ./src/
 COPY --from=dependencies /build/node_modules ./node_modules
 COPY src/browser-outcome.mjs src/telemetry.mjs src/company-worker.mjs src/company-capabilities.mjs src/mail-workspace.mjs src/file-limits.mjs src/payment-request-input.mjs src/project-source.mjs src/company-decisions.mjs src/company-governance.mjs src/company-agenda.mjs src/request-id.mjs src/company-work.mjs src/company-run.mjs src/company-notifications.mjs src/company-events.mjs src/foundation-records.mjs src/resident.mjs src/employee-store.mjs src/employee-identity.mjs src/headcount.mjs src/cloud-store.mjs src/agent.mjs src/aws-denials.mjs src/native-activity.mjs src/turn-meter.mjs src/codex-traces.mjs src/model-usage.mjs src/agentcore-browser.mjs src/browser.mjs src/renderer.mjs src/private-socket.mjs src/executive.mjs ./src/

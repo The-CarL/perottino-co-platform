@@ -41,17 +41,17 @@ containers=$(node -e '
     portMappings:[{containerPort:8080}],logConfiguration:{logDriver:"awslogs",options:{
       "awslogs-group":"/ecs/"+name,"awslogs-region":process.env.AWS_REGION,"awslogs-stream-prefix":"app"}}}]))
 ' "${image:?}" "$cluster")
-aws ecs register-task-definition --family "$cluster" --requires-compatibilities FARGATE \
+revision=$(aws ecs register-task-definition --family "$cluster" --requires-compatibilities FARGATE \
   --cpu 256 --memory 512 --network-mode awsvpc --execution-role-arn "${PEROTTINO_PROJECT_ECS_EXECUTION_ROLE_ARN:?}" \
   --container-definitions "$containers" --tags file://ecs-tags.json \
-  --query 'taskDefinition.taskDefinitionArn' --output text
+  --query 'taskDefinition.taskDefinitionArn' --output text)
 ```
 
-Inspect the exact revision with `aws ecs describe-task-definition --task-definition "$revision" --include TAGS`. Check its ownership, image and roles without printing secrets. Confirm that the cluster, service, VPC, subnets, security groups and targets all belong to your project. IAM cannot verify every reference.
+Inspect the exact revision with `aws ecs describe-task-definition --task-definition "$revision" --include TAGS --query '{tags:tags,images:taskDefinition.containerDefinitions[].image,execution:taskDefinition.executionRoleArn,runtime:taskDefinition.taskRoleArn}'`. Check its ownership, image and roles without printing secrets. Confirm that the cluster, service, VPC, subnets, security groups and targets all belong to your project. IAM cannot verify every reference.
 
 ### Direct placement
 
-With `PEROTTINO_PROJECT_ECS_PLACEMENT=direct`, use the AWS CLI, SDK or CloudFormation to place project services directly. For example, set `revision` to the registered ARN above and `target` to the attached IP target group ARN. Use the two verified project subnets and the task security group from the [HTTPS setup](WORKSPACE.md#connect-https-and-wss). Permit inbound app traffic only from the load balancer. For a new service, run
+Use the AWS CLI, SDK or CloudFormation to place project services directly. For example, use the `revision` captured above and set `target` to the attached IP target group ARN. Use the two verified project subnets and the task security group from the [HTTPS setup](WORKSPACE.md#connect-https-and-wss). Permit inbound app traffic only from the load balancer. For a new service, run
 
 ```sh
 service="${PEROTTINO_PROJECT_AWS_PREFIX:?}chat"
@@ -63,47 +63,11 @@ aws ecs create-service --cluster "${cluster:?}" --service-name "$service" \
 aws ecs wait services-stable --cluster "$cluster" --services "$service"
 ```
 
-Verify the active revision, healthy targets and public traffic. For a later release use `aws ecs update-service --cluster "$cluster" --service "$service" --task-definition "$revision"` with the new ARN. For standalone tasks, `aws ecs run-task` needs your project cluster, full tagged revision ARN, Fargate launch type, verified network settings and explicit task tags. When the setting is absent, direct service creation, updates and standalone launches are restricted.
+Verify the active revision, healthy targets and public traffic. For a later release use `aws ecs update-service --cluster "$cluster" --service "$service" --task-definition "$revision"` with the new ARN. For standalone tasks, `aws ecs run-task` needs your project cluster, full tagged revision ARN, Fargate launch type, verified network settings and explicit task tags.
 
-### Optional checked service placement
+If a service change has an uncertain result, check `aws ecs describe-services` and the active deployment before retrying. Inspect the running revision, desired and running counts, service events and target health. Use native AWS commands to retire owned services and empty clusters.
 
-The employee API verifies the cluster, revision, network and optional load balancer before calling ECS under a separate role. Record this as an indirect deployment.
-
-Check `commands["application.ecs"]` and `ecs` in `employee help` during a trusted, network-enabled turn. The resident supplies your identity and request ID. Confirm the full SHA, branch and author from the reviewed projects checkout. Keep `placement.json` private and out of Git. Use full prefixed cluster and service **names**, the task definition **ARN with revision**, 1–16 distinct subnet IDs and 1–5 distinct task security group IDs from the same owned VPC.
-
-```json
-{
-  "cluster": "<prefixed-cluster>",
-  "service": "<prefixed-service>",
-  "taskDefinitionArn": "<task-definition-arn-with-revision>",
-  "subnets": ["<subnet-a>", "<subnet-b>"],
-  "securityGroups": ["<task-security-group>"],
-  "desiredCount": 1,
-  "targetGroupArn": "<attached-ip-target-group-arn>",
-  "containerName": "web",
-  "containerPort": 8080
-}
-```
-
-For initial creation, include the Git release fields. Run this from the same reviewed checkout.
-
-```sh
-node -e '
-  const git = (...args) => require("node:child_process").execFileSync("git", args, {encoding:"utf8"}).trim()
-  console.log(JSON.stringify({ ...require("./placement.json"), operation:"create",
-    commit:git("rev-parse","HEAD"), branch:git("branch","--show-current"), author:git("log","-1","--format=%an") }))
-' | employee application.ecs -
-```
-
-An update replaces the full placement. Keep `targetGroupArn`, `containerName` and `containerPort` together. Omitting all three removes routing. Set a new revision in `placement.json` for rollout, the previous revision for rollback or `desiredCount` to zero to drain tasks. After confirming ownership, apply the edited file.
-
-```sh
-node -e 'console.log(JSON.stringify({...require("./placement.json"),operation:"update"}))' | employee application.ecs -
-```
-
-`submitted` means ECS accepted the request. Use `aws ecs describe-services` and `aws ecs wait services-stable` with `--cluster` and `--services`. Verify the running revision, count, events, target health and real app traffic. If the result is unknown, reconcile the live service and journal before retrying. Use native AWS commands to inspect and retire owned services and empty clusters.
-
-Direct deregistration cannot be scoped to project revisions. After the rollback window closes, `employee application.ecs` can check and retire one unused project revision. Send exactly `{"operation":"deregister","taskDefinitionArn":"FULL_REVISION_ARN"}`. Coordinate with deployers first. The API checks tagged ownership and active project references, including zero-scale services. AWS provides no lock against simultaneous deployments. Pause retirement when the inventory is incomplete. Once the API confirms `inactive`, you can use `aws ecs delete-task-definitions` for that exact owned revision. If the result is uncertain, reconcile the exact revision with an authorized operator before another attempt. If the account boundary blocks deregistration, report the remaining revision separately from running capacity.
+Before retiring a task definition, verify the exact tagged project revision and check services, active deployments, running and pending tasks, scheduled launches and rollback needs. Include zero-scale services. Coordinate with other deployers. If the inventory is incomplete, leave the revision in place. AWS evaluates `ecs:DeregisterTaskDefinition` on all revisions and the shared boundary may block that action. Only request deletion of an owned revision after confirming `INACTIVE`. Record any remaining revision separately from running capacity.
 
 ## Change reporting lines
 

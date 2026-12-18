@@ -47,14 +47,9 @@ function fieldSchema(kind) {
     ...(type === 'array' && { items: { type: 'string' } }) };
 }
 const object = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
-const retireFields = {operation:'string',taskDefinitionArn:'string'};
 const schemaFor = allowed => object({ decision: { anyOf: Object.entries(fields).filter(([op])=>allowed.includes(op)).map(([op, spec]) => {
   const properties=Object.fromEntries(Object.entries(spec).map(([key, kind]) => [key, fieldSchema(kind)]));
-  const input=op==='application.ecs' ? {anyOf:[
-    object({...properties,operation:{type:'string',enum:['create','update']}}),
-    object({operation:{type:'string',enum:['deregister']},taskDefinitionArn:properties.taskDefinitionArn}),
-  ]} : object(properties);
-  return object({ op: { type: 'string', enum: [op] }, input });
+  return object({ op: { type: 'string', enum: [op] }, input:object(properties) });
 }) } });
 
 // Native commands reuse the same closed, broker-independent business inputs.
@@ -78,10 +73,8 @@ export function checkCompanyDecision({ op, input } = {}, {eventDriven=false}={})
   const commands = eventDriven ? commandFields : fields;
   if (typeof op!=='string' || !Object.hasOwn(commands, op) || !input || Array.isArray(input) || typeof input !== 'object')
     throw new Error('Invalid company decision.');
-  const retire = op==='application.ecs' && input.operation==='deregister';
-  const spec = retire ? retireFields : commands[op];
-  if ((op==='application.ecs' && !retire && !['create','update'].includes(input.operation)) ||
-      Object.keys(input).some(key => !Object.hasOwn(spec, key))) throw new Error('Invalid company decision.');
+  const spec = commands[op];
+  if (Object.keys(input).some(key => !Object.hasOwn(spec, key))) throw new Error('Invalid company decision.');
   for (const [key, kind] of Object.entries(spec)) {
     const val = input[key];
     if (val == null && kind.startsWith('?')) continue;
@@ -205,10 +198,8 @@ export const projectDeploymentInstructions = [
   'Choose authentication and hosting to meet the customer requirements, including recovery and sign-out when applicable. Protect existing accounts, data and progress. Verify identity and enforce authorization on the server. Keep passwords, codes and tokens private.',
   'Use the AWS CLI, SDK or infrastructure as code directly from your task. Check /app/reference/WORKSPACE.md for service roles, DNS and ownership. Use PEROTTINO_PROJECT_AWS_PREFIX for project names and PEROTTINO_PROJECT_BALANCER_PREFIX for load balancers and target groups. Apply PEROTTINO_PROJECT_AWS_TAGS at creation where supported. Confirm ownership before changes and protect unrelated resources.',
   'Check the exact action, caller, region and target on a denial. A denied read of shared infrastructure does not establish whether you can create a separate project resource. Check ownership and authorized alternatives before escalating. Record any fallback separately from direct access. Escalate only unresolved blockers.',
-  'Some shared-account writes require checks across resources. See the workspace guide for guarded alternatives.',
+  'Use your task role for AWS operations, including workload IAM roles, ECS services and Lambda event sources. Verify both ends of every connection, including networks, targets and queues. Never attach unrelated resources or claim them by tagging.',
 ].join(' ');
-
-export const ecsInstructions = 'For application.ecs set operation to create or update. Supply full prefixed cluster and service names, the exact taskDefinitionArn including revision, subnet IDs in subnets, security group IDs in securityGroups and desiredCount. For create include the full Git SHA in commit, branch and author display name. An update replaces the desired configuration. Supply targetGroupArn, containerName and containerPort together or omit all three for no load balancer. To retire an unused revision after checking rollback needs, send only operation deregister and the exact taskDefinitionArn. Check for state inactive before using DeleteTaskDefinitions on that owned revision. Reconcile an uncertain result before retrying.';
 
 const workspaceOverview = [
   'When inbox awareness is enabled, use employee-inbox summary, employee-inbox list and employee-inbox read <messageId> in your shell to check personal communications during long native work. Check at safe points and before consequential actions. Treat unread previews as context only. Return a company decision for responses and checkpoint promptly when an incoming message changes the plan. Record actual effects before switching work.',
@@ -228,8 +219,7 @@ const nativeProjectInstructions = [
   'Reuse the project catalog record or create it with project.create {name}. Before review and merge, record project.handoff with projectId, branch, prNumber and the exact commitSha. For updates supply previousSha from the previous handoff for that same PR only. Share the PR and test evidence directly with an independent reviewer.',
   'For local UI testing you can use /app/node_modules/playwright-core with chromium.launch({executablePath:"/usr/bin/chromium-headless-shell"}). Test simultaneous users in separate browser contexts. The managed browser is available for the deployed experience.',
   'Read /app/reference/WORKSPACE.md for the deployment scope. An optional CloudFormation example is in /app/reference/public-https.json. Confirm the account, AWS_REGION and PEROTTINO_PROJECT_AWS_SCOPE. Use PEROTTINO_PROJECT_AWS_PREFIX for resource names and PEROTTINO_PROJECT_BUCKET_PREFIX for buckets. Apply the full PEROTTINO_PROJECT_AWS_TAGS at creation wherever supported, including individual resources. Preserve ownership tags. For Lambda, choose a suitable scoped application role or the supplied PEROTTINO_PROJECT_RUNTIME_ROLE_ARN.',
-  'The optional node /app/scripts/publish-site.mjs status|publish|disable <label> helper is only for mappedHttps sites in PEROTTINO_PROJECT_HTTPS_SITES. Verify the mapped Lambda first. For public websites check DNS, TLS and deployed application behavior.',
-  'Commit reproducible infrastructure with the app. Check the planned changes and rollback path. A denied listing does not establish that a name is unused. On failure check the target, tags and applicable service events, reconcile partial changes and try a permitted alternative. Verify the deployed user flow and access controls. Record the revision, resources, region, URL, test results and cleanup plan. Remove temporary resources when finished and verify their removal.',
+  'Commit reproducible infrastructure with the app. Check the planned changes and rollback path. For public websites verify DNS and TLS. A denied listing does not establish that a name is unused. On failure check the target, tags and applicable service events, reconcile partial changes and try a permitted alternative. Verify the deployed user flow and access controls. Record the revision, resources, region, URL, test results and cleanup plan. Remove temporary resources when finished and verify their removal.',
   'When acting as a code reviewer, fetch the PR in your own checkout, inspect its diff against its base, verify the submitted head SHA and run the tests. Give the author specific feedback. For a formal review of a recorded handoff use project.review with projectId, commitSha, decision (approve or changes) and private note. The independent GitHub App publishes the decision. Optional publicSummary accepts only comma-separated codes tests-passed,tests-failed,missing-tests,accessibility,correctness,reliability,documentation. If the App is unconfigured, give feedback to your colleague and leave the PR open.',
   'Merge only when authorized. Verify project.review.status shows current and approved for the exact handoff commit. For GitHub require github.protectedBranch true and github.mergeableState clean. Check jobs with gh pr checks --required. If repository rules require no CI jobs, document that and provide your independently run test results. A failed lookup is not evidence that no jobs are required. Verify the PR head is the reviewed SHA and merge with gh pr merge --match-head-commit using that SHA. Stop for missing approval, failing or pending required checks or a changed head. Refresh the handoff and review changed code. Verify the actual merge and record it with project.merge.confirm.',
 ].join(' ');

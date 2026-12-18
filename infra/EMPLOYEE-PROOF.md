@@ -64,7 +64,7 @@ The [worker proof](../scripts/prove-native.mjs) binds STS account, assumed-role 
 | `worker.cfn.lifecycle` | Publishes a temporary public HTTPS Lambda URL, verifies stored and logged receipts, updates, triggers failed publication and verifies rollback, removes resources and verifies absence. |
 | `worker.lambda.mapping` | Connects the fixture queue to this function, enables delivery, matches a fresh event token and SQS message ID in the receipt table, and removes the mapping. |
 
-An authorization failure, lost response, skipped prerequisite, incomplete cleanup or missing receipt cannot satisfy a direct requirement. The current shared-account placement, retirement and mapping permissions may prevent the corresponding direct writes. A successful platform API operation cannot replace these results. Coverage here does not extend to a public ECS load balancer, standalone task placement, managed authentication or other services outside the table.
+An authorization failure, lost response, skipped prerequisite, incomplete cleanup or missing receipt cannot satisfy a direct requirement. Verify placement, retirement and mapping permissions through the worker. Keep any unavailable operation visible in the result. Coverage here does not extend to a public ECS load balancer, standalone task placement, managed authentication or other services outside the table.
 
 ## Independent checks and teardown
 

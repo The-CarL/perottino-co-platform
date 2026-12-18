@@ -123,11 +123,14 @@ test('release stages only the exact employee policies with provenance and reuses
   const role=JSON.parse(o.content).Resources.WorkerRole.Properties;
   const receipt=await stageHostedTemplate(o,s.request);
   assert.ok(s.policies.size>0);
-  const appArn=JSON.parse(o.content).Resources.ManagerFn.Properties.Environment.Variables.PEROTTINO_PROJECT_ROLE_POLICY_ARN;
-  const broker=JSON.parse(o.content).Resources.ManagerRole.Properties.ManagedPolicyArns;
-  assert.deepEqual(receipt.apiPolicyArns,broker);
-  assert.ok(broker.every(arn=>!role.ManagedPolicyArns.includes(arn)));
-  assert.deepEqual([...s.policies.keys()],[...role.ManagedPolicyArns,appArn,...broker]);
+  const {WorkerTask,ManagerRole,ManagerFn}=JSON.parse(o.content).Resources;
+  const vars=Object.fromEntries(WorkerTask.Properties.ContainerDefinitions[0].Environment.map(v=>[v.Name,v.Value]));
+  const appArn=vars.PEROTTINO_PROJECT_ROLE_POLICY_ARN;
+  assert.equal(vars.PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN,ManagerRole.Properties.PermissionsBoundary);
+  assert.equal(ManagerFn.Properties.Environment.Variables.PEROTTINO_PROJECT_ROLE_POLICY_ARN,undefined);
+  assert.equal(ManagerRole.Properties.ManagedPolicyArns,undefined);
+  assert.ok(!Object.hasOwn(receipt,'apiPolicyArns'));
+  assert.deepEqual([...s.policies.keys()],[...role.ManagedPolicyArns,appArn]);
   assert.ok(!role.ManagedPolicyArns.includes(appArn));
   assert.deepEqual(receipt.workerPolicyArns,role.ManagedPolicyArns);
   assert.ok(s.calls.indexOf('get-policy-version')<s.calls.indexOf('put-object'));
@@ -167,6 +170,7 @@ test('release validates the template policy set and role provenance before IAM c
   const o=await assembly(t),s=provider(o);
   for(const [mutate,message] of [
     [role=>role.ManagedPolicyArns={Ref:'InjectedPolicy'},/policy references/],
+    [role=>delete role.ManagedPolicyArns,/policy references/],
     [role=>role.ManagedPolicyArns.push('arn:aws:iam::aws:policy/AdministratorAccess'),/policy references/],
     [role=>role.Path='/other/',/policy references/],
     [role=>role.Tags.find(t=>t.Key==='factory:last-source-commit').Value='f'.repeat(40),/policy provenance/],
@@ -178,6 +182,20 @@ test('release validates the template policy set and role provenance before IAM c
     await assert.rejects(stageHostedTemplate(o,s.request),message);
   }
   assert.ok(!s.calls.includes('get-policy') && !s.calls.includes('put-object'));
+});
+
+test('staging rejects any missing or altered permanent ownership deny before IAM writes',async t=>{
+  const o=await assembly(t),s=provider(o);
+  for(const key of ['factory:s','perottino:assessment','perottino:purpose']) {
+    const template=JSON.parse(o.content);
+    const statements=template.Resources.WorkerRole.Properties.Policies.flatMap(p=>p.PolicyDocument.Statement);
+    const guard=statements.find(r=>r.Effect==='Deny' && r.Condition?.StringNotEquals?.['aws:RequestTag/'+key]);
+    assert.ok(guard,key);
+    guard.Condition.StringNotEquals['aws:RequestTag/'+key]='another-workload';
+    await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
+    await assert.rejects(stageHostedTemplate(o,s.request),/inline employee ownership guards/);
+  }
+  assert.ok(!s.calls.includes('get-policy') && !s.calls.includes('create-policy') && !s.calls.includes('put-object'));
 });
 
 test('release stops on an unapproved caller or an IAM read error and reconciles a concurrent create',async t=>{
@@ -202,7 +220,7 @@ test('release stops on an unapproved caller or an IAM read error and reconciles 
   };
   const receipt=await stageHostedTemplate(o,race);
   assert.equal(delayed,false);
-  assert.equal(s.calls.filter(op=>op==='create-policy').length,receipt.workerPolicyArns.length+1+receipt.apiPolicyArns.length);
+  assert.equal(s.calls.filter(op=>op==='create-policy').length,receipt.workerPolicyArns.length+1);
 });
 
 test('older assemblies without managed employee policies do not provision IAM resources',async t=>{
@@ -210,6 +228,8 @@ test('older assemblies without managed employee policies do not provision IAM re
   const template=JSON.parse(o.content);
   delete template.Resources.WorkerRole.Properties.ManagedPolicyArns;
   delete template.Resources.ManagerRole;
+  const worker=template.Resources.WorkerTask.Properties.ContainerDefinitions[0];
+  worker.Environment=worker.Environment.filter(e=>!e.Name.startsWith('PEROTTINO_PROJECT_ROLE_'));
   o.content=JSON.stringify(template);
   await writeFile(join(o.assembly,'Hosted.template.json'),o.content);
   const receipt=await stageHostedTemplate(o,s.request);
@@ -266,13 +286,25 @@ test('staging reconstructs a mapped HTTPS grant and rejects a different publishe
   assert.ok(!mock.calls.includes('create-policy') && !mock.calls.includes('put-object'));
 });
 
-test('release rejects drift in employee API policy bindings before publishing',async t=>{
-  const o=await assembly(t),s=provider(o);
-  const template=JSON.parse(o.content);
-  template.Resources.ManagerRole.Properties.ManagedPolicyArns=template.Resources.WorkerRole.Properties.ManagedPolicyArns;
-  await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
-  await assert.rejects(stageHostedTemplate(o,s.request),/Employee API policy references/);
-  assert.ok(!s.calls.includes('create-policy') && !s.calls.includes('put-object'));
+test('release rejects obsolete employee API authority and incorrect worker bindings before publishing',async t=>{
+  const o=await assembly(t);
+  const env=r=>r.WorkerTask.Properties.ContainerDefinitions[0].Environment;
+  const grant=(r,Action)=>r.ManagerRole.Properties.Policies[0].PolicyDocument.Statement.push({Effect:'Allow',Action,Resource:'*'});
+  for(const change of [
+    r=>{r.ManagerRole.Properties.ManagedPolicyArns=r.WorkerRole.Properties.ManagedPolicyArns;},
+    r=>{r.ManagerFn.Properties.Environment.Variables.PEROTTINO_PROJECT_ROLE_POLICY_ARN='other';},
+    r=>grant(r,'iam:CreateRole'),r=>grant(r,'ecs:CreateService'),r=>grant(r,'lambda:CreateEventSourceMapping'),
+    r=>grant(r,'iam:PassRole'),r=>grant(r,'lambda:InvokeFunction'),r=>grant(r,'*'),
+    r=>{env(r).find(v=>v.Name==='PEROTTINO_PROJECT_ROLE_POLICY_ARN').Value+='-other';},
+    r=>{env(r).find(v=>v.Name==='PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN').Value+='-other';},
+    r=>{r.WorkerTask.Properties.TaskRoleArn={'Fn::GetAtt':['ManagerRole','Arn']};},
+  ]){
+    const template=JSON.parse(o.content), s=provider(o);
+    change(template.Resources);
+    await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
+    await assert.rejects(stageHostedTemplate(o,s.request),/Employee API|employee role|runtime policy/);
+    assert.ok(!s.calls.includes('create-policy') && !s.calls.includes('put-object'));
+  }
 });
 
 test('staging checks the bootstrap image policy naming mode before touching release resources',async t=>{
@@ -317,12 +349,12 @@ test('staging proves native DNS vacancy before IAM writes and verifies the previ
   assert.deepEqual(await stageHostedTemplate(o,request),receipt);
 });
 
-test('direct placement is carried into the deployed task and the exact staged policy set', async t => {
-  const o=await assembly(t,{allowEcsPlacement:true,factoryScopedNames:true});
+test('the standard employee policy set stages without an ECS placement switch', async t => {
+  const o=await assembly(t,{factoryScopedNames:true});
   const s=provider(o);
   const {Resources}=JSON.parse(o.content);
   assert.deepEqual(Resources.WorkerTask.Properties.ContainerDefinitions[0].Environment
-    .filter(({Name})=>Name==='PEROTTINO_PROJECT_ECS_PLACEMENT'),[{Name:'PEROTTINO_PROJECT_ECS_PLACEMENT',Value:'direct'}]);
+    .filter(({Name})=>Name==='PEROTTINO_PROJECT_ECS_PLACEMENT'),[]);
   const receipt=await stageHostedTemplate(o,s.request);
   assert.deepEqual(receipt.workerPolicyArns,Resources.WorkerRole.Properties.ManagedPolicyArns);
 });

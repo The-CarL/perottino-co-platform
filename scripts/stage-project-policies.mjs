@@ -1,9 +1,8 @@
 import { assertWorkerAccess } from './employee-access-gate.mjs';
-import { employeeApiPolicies } from '../infra/employee-api-policies.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { resourceTags } from '../infra/foundation.mjs';
-import { projectManagedPolicies, applicationRolePolicy } from '../infra/project-permissions.mjs';
+import { projectManagedPolicies, applicationRolePolicy, projectDeploymentAccess, workerTagGuards } from '../infra/project-permissions.mjs';
 
 function check(value, message) {
   if (!value) throw new Error(message);
@@ -40,14 +39,16 @@ export async function stageProjectPolicies(target, worker, identity, request) {
     isDeepStrictEqual(worker.Properties.ManagedPolicyArns, policies.map(p => p.arn)) &&
     policies.every(p => p.path === path && p.arn === 'arn:aws:iam::' + account + ':policy' + path + p.name),
     'Employee policy references differ from the selected release.');
+  // The managed documents check for tag presence. The permanent inline role
+  // policy must still reject each incorrect ownership value during rotations.
+  const inline = worker.Properties.Policies?.flatMap(p=>p.PolicyDocument.Statement) ?? [];
+  const guards = workerTagGuards(projectDeploymentAccess(target).tags);
+  check(guards.length === 3 && guards.every(guard=>inline.some(rule=>isDeepStrictEqual(rule,guard))),
+    'Missing or altered inline employee ownership guards.');
   assertWorkerAccess(target,policies.flatMap(p=>p.document.Statement));
   const app = applicationRolePolicy(target);
   check(target.applicationRolePolicyArn === app.arn, 'Unexpected application runtime policy.');
   policies.push(app);
-  const apiPolicies=employeeApiPolicies(target);
-  check(isDeepStrictEqual(target.apiPolicyArns,apiPolicies.map(p=>p.arn)),
-    'Employee API policy references differ from the selected release.');
-  policies.push(...apiPolicies);
   const tags = releaseTags(worker.Properties.Tags, target);
   const ownership = ['factory:s', 'factory:managed-by', 'factory:project-id', 'factory:environment',
     'factory:source-repo', 'factory:provenance-version', 'perottino:assessment', 'perottino:purpose'];

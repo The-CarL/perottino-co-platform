@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { allows } from '../scripts/employee-policy-eval.mjs';
 import { projectComputeStatements } from '../infra/project-compute.mjs';
 import { projectDeploymentAccess, projectManagedPolicies, applicationRolePolicy, managedPolicy,
   packWorkloadStatements } from '../infra/project-permissions.mjs';
@@ -32,14 +33,17 @@ test('native resource namespaces distinguish company workloads, accounts, region
   assert.throws(() => access.workerStatements('arn:aws:iam::222222222222:role/other'));
 });
 
-test('CloudFormation uses caller credentials, and only project resources or the fixed Lambda role can be targeted', () => {
+test('CloudFormation uses caller credentials and service roles remain bound to the selected recipient', () => {
   const stack = arnFor('cloudformation', 'stack/' + access.prefix + '*/*');
   const fn = arnFor('lambda', 'function:' + access.prefix + '*');
   const table = arnFor('dynamodb', 'table/' + access.prefix + '*');
-  const permitted = new Set([stack, fn, table, role]);
-  for (const s of inline) {
-    assert.equal(s.Effect, 'Allow');
-    for (const a of [s.Action].flat()) assert.ok(!a.includes('*'), a);
+  const definitions = arnFor('ecs','task-definition/' + access.prefix + '*:*');
+  const paths = new Map([['l','lambda'],['e','ecs-tasks'],['b','codebuild'],['s','states']].map(([id,service])=>
+    ['arn:aws:iam::'+target.account+':role/factory/'+target.scope+'/work/'+access.prefix+id+'???????',service+'.amazonaws.com']));
+  paths.set(role,'lambda.amazonaws.com');
+  const permitted = new Set([stack, fn, table, definitions, ...paths.keys()]);
+  for (const s of inline.filter(s=>s.Effect==='Allow')) {
+    for (const a of [s.Action].flat()) if (a.includes('*')) assert.ok(['lambda:Get*','lambda:List*','dynamodb:Describe*'].includes(a));
     for (const r of [s.Resource].flat()) assert.ok(permitted.has(r), r);
   }
   for (const a of ['CreateStack','UpdateStack','CreateChangeSet','DeleteStack']) {
@@ -48,7 +52,7 @@ test('CloudFormation uses caller credentials, and only project resources or the 
     assert.equal(s.Condition.Null['cloudformation:RoleArn'], 'true');
   }
   const pass = occurrences(inline, 'iam:PassRole');
-  assert.deepEqual(pass.map(s => [s.Resource, s.Condition]), [[role, { StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' } }]]);
+  assert.deepEqual(new Map(pass.flatMap(s=>[s.Resource].flat().map(r=>[r,s.Condition.StringEquals['iam:PassedToService']]))),paths);
   assert.ok(worker.every(s => [s.Action].flat().every(a => !/^sts:|^iam:(?!(?:PassRole|GetRole)$)/.test(a))));
   for (const a of ['cloudformation:ListStacks','lambda:ListFunctions','s3:ListAllMyBuckets']) {
     assert.ok(occurrences(worker, a).some(s=>s.Resource==='*' && s.Condition.StringEquals['aws:RequestedRegion']===target.region), a);
@@ -76,17 +80,29 @@ test('employees can publish and roll back project versions and transact on app d
 
 test('ownership tags accompany resource creation, and protected tag keys cannot be dropped', () => {
   const request = Object.fromEntries(Object.entries(access.tags).map(([k,v]) => ['aws:RequestTag/' + k,v]));
+  const targets = {
+    cloudformation:'stack/'+access.prefix+'web/123', lambda:'function:'+access.prefix+'web',
+    dynamodb:'table/'+access.prefix+'web', logs:'log-group:/aws/lambda/'+access.prefix+'web',
+    sqs:access.prefix+'web', ecr:'repository/'+access.prefix+'web', sns:access.prefix+'web',
+  };
   for (const action of ['cloudformation:CreateStack','cloudformation:UpdateStack','cloudformation:CreateChangeSet',
     'lambda:CreateFunction','dynamodb:CreateTable','logs:CreateLogGroup','sqs:CreateQueue','ecr:CreateRepository','sns:CreateTopic']) {
-    const [s] = occurrences(worker, action);
-    assert.deepEqual(s.Condition.StringEquals, request);
+    const service = action.split(':')[0];
+    const arn = arnFor(service,targets[service]);
+    assert.ok(allows(worker,action,arn,request),action);
+    for (const key of Object.keys(request)) {
+      assert.ok(!allows(worker,action,arn,{ ...request,[key]:undefined }),action+' missing '+key);
+      assert.ok(!allows(worker,action,arn,{ ...request,[key]:'unrelated' }),action+' incorrect '+key);
+    }
   }
   for (const service of ['cloudformation','lambda','dynamodb','logs','sns','ecr']) {
-    const [tag] = occurrences(worker, service + ':TagResource');
-    const [untag] = occurrences(worker, service + ':UntagResource');
-    assert.deepEqual(tag.Condition.StringEqualsIfExists, { ...request, ...Object.fromEntries(Object.entries(access.tags).map(([k,v])=>['aws:ResourceTag/'+k,v])) });
-    assert.deepEqual(untag.Condition['ForAllValues:StringNotEqualsIgnoreCase']['aws:TagKeys'], Object.keys(access.tags));
-    assert.equal(untag.Condition.Null['aws:TagKeys'], 'false');
+    const arn=arnFor(service,targets[service]);
+    assert.ok(allows(worker, service+':TagResource', arn, request));
+    for (const key of Object.keys(access.tags)) {
+      assert.ok(!allows(worker,service+':TagResource',arn,{ ...request,['aws:RequestTag/'+key]:'unrelated' }));
+      assert.ok(!allows(worker,service+':TagResource',arn,{ ...request,['aws:ResourceTag/'+key]:'unrelated' }));
+      assert.ok(!allows(worker,service+':UntagResource',arn,{ 'aws:TagKeys':[key.toUpperCase()] }));
+    }
   }
 });
 
@@ -129,33 +145,42 @@ test('release packing uses spare document capacity and preserves statement condi
   assert.throws(()=>managedPolicy(target,'empty',[]),/Invalid IAM policy size/);
 });
 
-test('placement repacking changes only the effective compute grants, including each pass-role destination', () => {
-  const installed = ['ecs-tasks', 'ecs-tasks', 'codebuild', 'states'].map((service, i) => ({
-    principal: service + '.amazonaws.com', arn: role + '-' + i,
+test('the worker provisions only owned, bounded roles and passes each role to its designated service', () => {
+  const boundary='arn:aws:iam::'+target.account+':policy/boundary';
+  const config={ ...target, permissionsBoundaryArn:boundary };
+  const installed = ['ecs-tasks','ecs-tasks','codebuild','states'].map((service,i)=>({
+    principal:service+'.amazonaws.com', arn: role+'-'+i,
   }));
-  // A multi-action statement applies to every resource. Expand both axes to
-  // catch cross-products, condition loss and omitted or widened denies.
-  const expand = rows => rows.flatMap(s => [s.Action].flat().flatMap(action =>
-    [s.Resource].flat().map(resource => JSON.stringify([s.Effect, action, resource, s.Condition]))));
-  const project = config => {
-    const access = projectDeploymentAccess(config);
-    return {
-      inline: access.workerStatements(role, installed),
-      managed: projectManagedPolicies(config).flatMap(p => p.document.Statement),
-      compute: projectComputeStatements({ ...config, ...access }),
-    };
-  };
-  assert.throws(() => project({ ...target, allowEcsPlacement: 'false' }), /allowEcsPlacement/);
-  for (const config of [target, { ...target, projectDns: { domain:'apps.co.example.org', zoneId:'ZEXAMPLE',
-    nativeRecords:{ createOnly:['game'] } } }]) {
-    const base = project(config), active = project({ ...config, allowEcsPlacement:true });
-    assert.deepEqual(base, project({ ...config, allowEcsPlacement:false }));
-    const expected = new Set(expand([...base.inline, ...base.managed]));
-    for (const entry of expand(base.compute)) expected.delete(entry);
-    for (const entry of expand(active.compute)) expected.add(entry);
-    assert.deepEqual(new Set(expand([...active.inline, ...active.managed])), expected);
-    assert.equal(occurrences([...active.inline, ...active.managed], 'ecs:RunTask').length, 1);
+  const rules=[...projectDeploymentAccess(config).workerStatements(role,installed),
+    ...projectManagedPolicies(config).flatMap(p=>p.document.Statement)];
+  const path='arn:aws:iam::'+target.account+':role/factory/'+target.scope+'/work/'+access.prefix;
+  const request=Object.fromEntries(Object.entries(access.tags).map(([k,v])=>['aws:RequestTag/'+k,v]));
+  const owned=Object.fromEntries(Object.entries(access.tags).map(([k,v])=>['aws:ResourceTag/'+k,v]));
+  const app=path+'e123abcd';
+  const create={ ...request,'iam:PermissionsBoundary':boundary };
+  const attach={ ...owned,'iam:PermissionsBoundary':boundary,'iam:PolicyARN':applicationRolePolicy(config).arn };
+  for(const [op,context] of [['CreateRole',create],['TagRole',request],['AttachRolePolicy',attach],['DetachRolePolicy',attach],['DeleteRole',attach]]) {
+    const accepts=(arn,c)=>allows(rules,'iam:'+op,arn,c);
+    assert.ok(accepts(app,context),op);
+    assert.ok(!accepts(role,context),op);
+    assert.ok(!accepts(app.replace('/work/','/other/'),context),op);
+    if(op!=='TagRole')assert.ok(!accepts(app,{...context,'iam:PermissionsBoundary':boundary+'-foreign'}),op);
+    if(op.endsWith('Policy'))assert.ok(!accepts(app,{...context,'iam:PolicyARN':boundary}),op);
+    for(const key of Object.keys(op==='CreateRole'||op==='TagRole'?request:owned)) {
+      assert.ok(!accepts(app,{...context,[key]:undefined}),op);
+      assert.ok(!accepts(app,{...context,[key]:'other'}),op);
+    }
   }
+  for(const service of ['lambda','ecs-tasks','codebuild','states']) {
+    const pass={ 'iam:PassedToService':service+'.amazonaws.com' };
+    assert.equal(allows(rules,'iam:PassRole',app,pass),service==='ecs-tasks');
+    for(const {arn,principal} of installed) assert.equal(allows(rules,'iam:PassRole',arn,pass),pass['iam:PassedToService']===principal);
+  }
+  assert.equal(occurrences(rules,'ecs:RunTask').length,1);
+  assert.equal(occurrences(rules,'ecs:CreateService').length,1);
+  assert.equal(occurrences(rules,'lambda:CreateEventSourceMapping').length,1);
+  assert.ok(!allows(worker,'iam:CreateRole',app,create));
+  assert.throws(()=>projectManagedPolicies({...config,permissionsBoundaryArn:'*'}),/Invalid application role policies/);
 });
 
 test('longer region and installation names compact only equivalent grants without widening authority',()=>{
@@ -165,8 +190,8 @@ test('longer region and installation names compact only equivalent grants withou
     sites:[{host:'game',functionName:access.prefix+'game'}]}};
   const native={...full,projectDns:{...full.projectDns,zoneId:'ZEXAMPLE0123456789543',
     nativeRecords:{createOnly:['game']}}};
-  for (const original of [staging,full,native]) for (const allowEcsPlacement of [false,true]) {
-    const config = { ...original, allowEcsPlacement };
+  for (const original of [staging,full,native]) for (const permissionsBoundaryArn of [undefined,'arn:aws:iam::111111111111:policy/boundary']) {
+    const config = { ...original, permissionsBoundaryArn };
     const runtime=applicationRolePolicy(config).document;
     assert.ok(JSON.stringify(runtime).length<=6144);
     const policies=projectManagedPolicies(config);
@@ -180,9 +205,23 @@ test('longer region and installation names compact only equivalent grants withou
 });
 
 test('packed log grants preserve each action, resource and ownership check', () => {
-  const unpack = statements => statements.flatMap(({ Effect, Action, Resource, Condition }) =>
-    [Action].flat().filter(a => a.startsWith('logs:')).flatMap(a =>
-      [Resource].flat().map(r => JSON.stringify([Effect, a, r, Condition])))).sort();
+  // Request tag values are enforced across the entire role. Compare remaining
+  // conditions, then explicitly check each key for absence and wrong values.
+  const unpack = statements => statements.flatMap(({ Effect, Action, Resource, Condition }) => {
+    const fields=Object.entries(Condition??{}).flatMap(([op,checks])=>Object.entries(checks)
+      .filter(([key])=>!key.startsWith('aws:RequestTag/')).map(([key,v])=>[op,key,v])).sort();
+    return [Action].flat().filter(a=>a.startsWith('logs:')).flatMap(a=>
+      [Resource].flat().map(r=>JSON.stringify([Effect,a,r,fields])));
+  }).sort();
+  const request=Object.fromEntries(Object.entries(access.tags).map(([k,v])=>['aws:RequestTag/'+k,v]));
+  for(const group of ['/aws/codebuild/','/aws/lambda/','/ecs/']) {
+    const arn=arnFor('logs','log-group:'+group+access.prefix+'test');
+    assert.ok(allows(worker,'logs:CreateLogGroup',arn,request));
+    for(const key of Object.keys(request)) {
+      assert.ok(!allows(worker,'logs:CreateLogGroup',arn,{...request,[key]:undefined}));
+      assert.ok(!allows(worker,'logs:CreateLogGroup',arn,{...request,[key]:'foreign'}));
+    }
+  }
   const compute = projectComputeStatements({ ...target, ...access });
   assert.deepEqual(unpack(managed.flatMap(p => p.document.Statement)),
     unpack([...access.storage, ...access.services, ...access.publicApi, ...access.inspection, ...compute]));
@@ -251,6 +290,11 @@ test('employee policies are immutable, regional and fit both IAM quotas', () => 
           if ([s.Resource].flat().includes('*')) {
             // Wildcard target permissions are only for regional discovery and recognized creation/dependency checks.
             if (/^[a-z0-9-]+:(?:Describe|List)\w+$/.test(action) && s.Condition?.StringEquals?.['aws:RequestedRegion']===config.region) continue;
+            if(action==='lambda:CreateEventSourceMapping') {
+              assert.equal(s.Condition.StringEquals['aws:RequestedRegion'],config.region);
+              assert.equal(s.Condition.ArnLike['lambda:FunctionArn'],'arn:aws:lambda:'+config.region+':'+config.account+':function:'+projectDeploymentAccess(config).prefix+'*');
+              continue;
+            }
             assert.match(action,/^(?:logs:DescribeLogGroups|cloudwatch:PutMetricData|ecs:List(?:Services|Tasks)|elasticloadbalancing:Describe\w+|ec2:Describe\w+|ecr:GetAuthorizationToken|cognito-idp:(?:CreateUserPool|DescribeUserPoolDomain)|secretsmanager:ListSecrets|elasticfilesystem:CreateFileSystem|cloudformation:ValidateTemplate)$/);
           }
         }
@@ -263,8 +307,8 @@ test('employee policies are immutable, regional and fit both IAM quotas', () => 
 test('app log lifecycle, tagging and reserved capacity are independent of platform logs and Lambda', () => {
   const group = arnFor('logs','log-group:/aws/lambda/'+access.prefix+'*');
   for (const action of ['CreateLogGroup','DeleteLogGroup','ListTagsForResource','TagResource','FilterLogEvents','PutRetentionPolicy','DeleteRetentionPolicy']) {
-    assert.deepEqual(occurrences(worker,'logs:'+action).flatMap(s=>s.Resource),[group,
-      ...['/aws/codebuild/','/ecs/'].map(path=>arnFor('logs','log-group:'+path+access.prefix+'*'))]);
+    assert.deepEqual(occurrences(worker,'logs:'+action).flatMap(s=>s.Resource).sort(),[group,
+      ...['/aws/codebuild/','/ecs/'].map(path=>arnFor('logs','log-group:'+path+access.prefix+'*'))].sort());
   }
   for(const action of ['PutFunctionConcurrency','DeleteFunctionConcurrency','GetFunctionConcurrency']) {
     const [s]=applicable('lambda:'+action,arnFor('lambda','function:'+access.prefix+'game')).filter(s=>typeof s.Resource==='string');
@@ -275,7 +319,7 @@ test('app log lifecycle, tagging and reserved capacity are independent of platfo
     assert.equal(occurrences(worker,'cloudformation:'+action)[0].Condition.Null['cloudformation:RoleArn'],'true');
   }
   assert.equal(applicable('s3:PutBucketTagging','arn:aws:s3:::'+access.bucketPrefix+'test').length,0);
-  assert.equal(occurrences(worker,'s3:CreateBucket')[0].Condition.StringEquals['aws:RequestTag/factory:s'],target.scope);
+  assert.equal(occurrences(worker,'s3:CreateBucket')[0].Condition.Null['aws:RequestTag/factory:s'],'false');
 });
 
 test('DNS, the platform, prior app namespace and unrelated infrastructure are outside employee grants', () => {
@@ -299,9 +343,9 @@ test('DNS, the platform, prior app namespace and unrelated infrastructure are ou
   assert.equal(rest.Resource,'arn:aws:apigateway:us-east-1::/restapis/*');
   assert.equal(rest.Condition.StringEquals['aws:ResourceTag/factory:s'],target.scope);
   assert.equal(rest.Condition.StringEquals['aws:ResourceTag/perottino:purpose'],'project-workload');
-  const [subscribe,endpoint]=applicable('sns:Subscribe',arnFor('sns',access.prefix+'test'),'Deny').filter(s=>s.Action==='sns:Subscribe');
-  assert.equal(subscribe.Condition.StringNotEquals['sns:Protocol'],'sqs');
-  assert.equal(endpoint.Condition.StringNotLike['sns:Endpoint'],arnFor('sqs',access.prefix+'*'));
+  const subscriptions=applicable('sns:Subscribe',arnFor('sns',access.prefix+'test'),'Deny').filter(s=>s.Action==='sns:Subscribe');
+  assert.equal(subscriptions.find(s=>s.Condition.StringNotEquals).Condition.StringNotEquals['sns:Protocol'],'sqs');
+  assert.equal(subscriptions.find(s=>s.Condition.StringNotLike).Condition.StringNotLike['sns:Endpoint'],arnFor('sqs',access.prefix+'*'));
 });
 
 test('workflow roles, state machines and executions stay inside the project namespace', () => {
@@ -310,7 +354,7 @@ test('workflow roles, state machines and executions stay inside the project name
   const [create] = occurrences(worker, 'states:CreateStateMachine');
   assert.equal(create.Resource, machine);
   for (const [k,v] of Object.entries(access.tags)) {
-    assert.equal(create.Condition.StringEquals['aws:RequestTag/'+k],v);
+    assert.equal(create.Condition.Null['aws:RequestTag/'+k],'false');
     assert.equal(create.Condition.StringEqualsIfExists['aws:ResourceTag/'+k],v);
   }
   for (const action of ['states:StartExecution','states:StartSyncExecution','states:UpdateStateMachine*']) {

@@ -22,7 +22,8 @@ test('capability discovery respects the active turn and returns no credential or
   const ctx={kind:'message',agent:{id:'employee'},nativeWorkspace:true,runtime:{settings:{networkAccess:true}}};
   const result=await useCapability('capabilities.list',{},{ctx});
   assert.equal(typeof result.customerSignUp,'boolean');
-  assert.ok(result.actions.includes('application.role'));
+  assert.ok(result.actions.includes('files.fromWorkspace'));
+  assert.ok(!result.actions.some(op=>op.startsWith('application.')));
   assert.equal(result.actions.includes('cost.usage'),false);
   assert.equal(capabilitiesFor({...ctx,canReadAwsCosts:true}).includes('cost.usage'),true);
   for (const canHire of [true,false])

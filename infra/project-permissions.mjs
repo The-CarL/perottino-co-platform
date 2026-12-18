@@ -1,6 +1,6 @@
 import { projectBalancingStatements } from './project-balancing.mjs';
 import { projectServiceStatements, projectServiceRuntimeStatements } from './project-services.mjs';
-import { applicationRolePassGrants, projectPassRoleStatements, projectBoundaryStatements } from './project-roles.mjs';
+import { applicationRolePassGrants, projectPassRoleStatements, projectRoleStatements, projectBoundaryStatements } from './project-roles.mjs';
 import { projectDataStatements } from './project-data.mjs';
 import { projectComputeStatements } from './project-compute.mjs';
 import { projectDnsAccess } from './project-dns.mjs';
@@ -17,11 +17,19 @@ const keyed = (type, tags) => Object.fromEntries(Object.entries(tags).map(([k, v
 const digest = value => createHash('sha256').update(value).digest('hex').slice(0, 16);
 const inlinePlacement = s => s.Effect === 'Allow' && s.Action === 'ecs:RunTask';
 
+// Reject each incorrect ownership tag independently. The permanent role policy
+// keeps these in force while the managed workload policies rotate.
+export function workerTagGuards(tags) {
+  return Object.entries(keyed('RequestTag', tags)).map(([key,value]) => ({
+    Effect:'Deny', Action:'*', Resource:'*',
+    Condition:{ Null:{ [key]:'false' }, StringNotEquals:{ [key]:value } },
+  }));
+}
+
 // Only platform IaC assigns namespaces. Resources with caller-chosen names must
 // match a reserved ARN even when tags are missing during a provider's rollback.
 // Never use a tag alone as a grant across arbitrary AWS services.
-export function projectDeploymentAccess({ account, region, scope, resourceNamePrefix, factoryScopedNames, projectDns, allowEcsPlacement = false }) {
-  if (typeof allowEcsPlacement !== 'boolean') throw new Error('Expected a boolean allowEcsPlacement setting.');
+export function projectDeploymentAccess({ account, region, scope, resourceNamePrefix, factoryScopedNames, projectDns }) {
   if (!/^\d{12}$/.test(account) || !/^[a-z]{2}-[a-z]+-\d+$/.test(region)) {
     throw new Error('Project deployment requires an AWS account and commercial region.');
   }
@@ -77,7 +85,6 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow(['lambda:Get*','lambda:List*'], fn),
     allow(['dynamodb:Describe*','dynamodb:ListTagsOfResource','dynamodb:GetResourcePolicy'], table),
   ];
-  // Preserve the original split for installations without direct placement.
   // Regional discovery always stays in the independently staged grants.
   const inspection = [
     // Resource-free actions need their own grant. Workload ARN wildcards
@@ -91,7 +98,6 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow(namespaced('cloudformation', 'DescribeStacks DescribeStackEvents DescribeStackResource DescribeStackResources ' +
       'ListStackResources GetStackPolicy GetTemplate GetTemplateSummary DescribeChangeSet ExecuteChangeSet ' +
       'DeleteChangeSet ListChangeSets'), stack),
-    ...(allowEcsPlacement ? [] : workloadReads),
   ];
 
   function workerStatements(runtimeRoleArn, applications = []) {
@@ -118,14 +124,13 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
       allow(namespaced('dynamodb', 'DeleteTable UpdateTable UpdateTimeToLive UpdateContinuousBackups'), table, owned),
       ...ddbData,
       tag(['cloudformation:TagResource', 'lambda:TagResource', 'dynamodb:TagResource'], [stack, fn, table]),
-      allow(['cloudformation:UntagResource', 'lambda:UntagResource', 'dynamodb:UntagResource'], [stack, fn, table], mutable),
+      ...workerTagGuards(tags),
       ...applicationRolePassGrants(applications),
     ];
-    if (!allowEcsPlacement) return statements;
     // Keep CloudFormation references inline. The workload reads can share the
     // same ARN as existing unconditioned access. Only equal PassedToService
     // conditions can combine the fixed and workload-specific role ARNs.
-    const context = { account, region, scope, prefix, tags, allowEcsPlacement };
+    const context = { account, region, scope, prefix, tags };
     return combineIdentical(combineIdentical([
       ...statements, ...workloadReads, ...projectPassRoleStatements(context),
       ...projectComputeStatements(context).filter(inlinePlacement),
@@ -217,9 +222,7 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
       'sqs:AddPermission','sns:AddPermission','logs:PutResourcePolicy','logs:DeleteResourcePolicy'], '*'),
     deny('sns:Subscribe', topic, {StringNotEquals:{'sns:Protocol':'sqs'}}),
     deny('sns:Subscribe', topic, {StringNotLike:{'sns:Endpoint':queue}}),
-    // Each reserved key is independently immutable. For a partial update only
-    // check the keys actually supplied. Prevent removing a key in any casing.
-    ...Object.entries(request).map(([k,v])=>deny('*','*',{Null:{[k]:'false'},StringNotEquals:{[k]:v}})),
+    allow(['cloudformation:UntagResource', 'lambda:UntagResource', 'dynamodb:UntagResource'], [stack, fn, table], mutable),
     deny(['lambda:UntagResource','dynamodb:UntagResource','ecr:UntagResource','logs:UntagResource','logs:UntagLogGroup',
       'sqs:UntagQueue','sns:UntagResource','states:UntagResource','s3:UntagResource','elasticloadbalancing:RemoveTags'],
       '*',{'ForAnyValue:StringEqualsIgnoreCase':{'aws:TagKeys':Object.keys(tags)}}),
@@ -260,7 +263,7 @@ export function managedPolicy(options, purpose, Statement) {
 }
 
 // The role policy is staged and verified with the worker policies, but is never
-// attached to the worker. The authenticated manager attaches it only to app roles.
+// attached to the worker. The worker may attach it only to scoped app roles.
 export function applicationRolePolicy(options) {
   const context = {...options, ...projectDeploymentAccess(options)};
   return managedPolicy(options, 'application-runtime', [...projectBoundaryStatements(context), ...projectServiceRuntimeStatements(context),
@@ -302,6 +305,31 @@ export function packWorkloadStatements(groups, extra) {
   return Object.fromEntries([...bins].map(([key,bin])=>[key,bin.statements]));
 }
 
+// The worker's permanent inline denies reject a wrong value for each ownership
+// tag independently. StringEquals therefore needs only a presence check, while
+// StringEqualsIfExists needs no duplicate check. Preserve unrelated conditions,
+// stored ownership and all explicit denies. Never mutate shared condition maps.
+function compactRequestTags(tags) {
+  const request = keyed('RequestTag', tags);
+  return statement => {
+    if (statement.Effect !== 'Allow' || !statement.Condition) return statement;
+    const Condition = structuredClone(statement.Condition);
+    for (const op of ['StringEquals', 'StringEqualsIfExists']) {
+      const terms = Condition[op];
+      if (!terms) continue;
+      for (const [key,value] of Object.entries(request)) {
+        if (terms[key] !== value || Condition.Null?.[key] !== undefined) continue;
+        delete terms[key];
+        if (op === 'StringEquals') (Condition.Null ??= {})[key] = 'false';
+      }
+      if (!Object.keys(terms).length) delete Condition[op];
+    }
+    const result = { ...statement, Condition };
+    if (!Object.keys(Condition).length) delete result.Condition;
+    return result;
+  };
+}
+
 export function projectManagedPolicies(options) {
   const { storage, services, publicApi, inspection, tags, prefix } = projectDeploymentAccess(options);
   const context = {...options, tags, prefix};
@@ -315,15 +343,17 @@ export function projectManagedPolicies(options) {
   const extra = [
     ...inspection,
     projectNetworkDiscovery(context), ...compute.filter(s => !logGrant(s)), ...projectDataStatements(context),
-    ...projectEventStatements(context), ...(options.allowEcsPlacement ? [] : projectPassRoleStatements(context)),
-    ...projectEdgeStatements({...context,domain:dns.domain}), ...dns.statements,
+    ...projectEventStatements(context),
+    ...(options.permissionsBoundaryArn === undefined ? [] : projectRoleStatements({ ...context,
+      boundaryArn:options.permissionsBoundaryArn, policyArn:applicationRolePolicy(options).arn })),
+    ...projectEdgeStatements({...context,domain:dns.domain}),
   ];
   const families = { storage:storageAndLogs, services, api:publicApi, network,
     balancing:projectBalancingStatements(context), integration:projectServiceStatements(context) };
   // Direct placement uses the full ten-document allowance. Combine identical
   // conditions across service groups before filling the largest grants first.
-  const groups = options.allowEcsPlacement
-    ? packWorkloadStatements({}, [...Object.values(families).flat(), ...extra.filter(s => !inlinePlacement(s))])
-    : packWorkloadStatements(families, extra);
+  const statements = [...Object.values(families).flat(), ...extra.filter(s => !inlinePlacement(s))];
+  // Keep the dedicated DNS grant independently verifiable against its reviewed document.
+  const groups = packWorkloadStatements({}, [...statements.map(compactRequestTags(tags)), ...dns.statements]);
   return Object.entries(groups).map(([purpose,statements])=>managedPolicy(options,'employee-'+purpose,statements));
 }

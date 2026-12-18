@@ -1,6 +1,5 @@
 import {currentPulse, pulseStatus} from './employee-pulse.mjs';
-import { activityTimeline, recordApplicationDenial, recordNativeActivity } from './company-activity.mjs';
-import { capabilityFields } from './company-capabilities.mjs';
+import { activityTimeline, recordNativeActivity } from './company-activity.mjs';
 import { companyCommunications, readCompanyMessage } from './company-communications.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createConversations } from './conversations.mjs';
@@ -176,22 +175,6 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
     if (op === 'telemetry.links') {
       requireOwner(actor);
       return {links:adapters.observability ?? null};
-    }
-    if (op==='application.role' || op==='application.ecs' || op==='application.mapping') {
-      requireAgent(actor);
-      const requestId=uniqueRequest(input.requestId);
-      if (Object.keys(input).some(k=>k!=='requestId' && !Object.hasOwn(capabilityFields[op],k)))
-        throw problem(400,'Invalid application request.');
-      if (!(await settings.effective(actor,{})).settings.networkAccess)
-        throw problem(403,'Network access is disabled for this employee.');
-      const run=op==='application.role' ? adapters.projectRoles : op==='application.mapping' ? adapters.projectMapping : adapters.projectEcs;
-      if (!run) throw problem(503,'Application operation is not configured.');
-      try {
-        return await run({...input,agentId:actor});
-      } catch(error) {
-        await recordApplicationDenial({records,actor,op,requestId,error});
-        throw error;
-      }
     }
     if (op.startsWith('reorg.')) return executeReorg({actor,op,input,records,store,getRun,reorgContext});
     if (op.startsWith('cost.')) return costs.execute(actor,op,input);

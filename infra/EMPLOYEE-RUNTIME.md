@@ -111,7 +111,7 @@ This example belongs in engineering tests. The employee instructions should rema
 | Work | Where it happens |
 | --- | --- |
 | Edit, build, run, commit, push and open a PR | The employee’s own checkout, shell, Git and GitHub CLI. Use the existing projects access. Independent approval still needs the [reviewer App](PROJECTS.md#enroll-the-github-reviewer). |
-| Create and operate a public application | Standard AWS tools under existing project permissions. Check the live URL and deployed revision. Preserve unrelated infrastructure and DNS. |
+| Create and operate a public application | The employee's Fargate task calls AWS through the CLI, SDK or infrastructure as code. Verify the caller, referenced resources, live URL and deployed revision. Preserve unrelated infrastructure and DNS. |
 | Contact people and share work | The local commands use the [company broker](../src/company-service.mjs) for directory, chat, individual mailboxes, SES delivery, S3 files, memory, browser, hiring and employee notes. |
 | Finish handling a delivery | Send progress with `reply` and continue. The parent chooses `pass`, `agenda.save` or `ask.manager` to end the turn. The resident commits that choice after the SDK completes successfully. |
 

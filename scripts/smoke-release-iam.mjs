@@ -175,6 +175,7 @@ async function binding(options, call) {
     roles[key] = { arn: role.Arn, id: role.RoleId, boundary, tags };
     snapshots[key]=await policySnapshot(call,version,role,key,issues);
   }
+  check(!snapshots.ManagerRole.attached?.length,'Employee API has obsolete managed policy attachments.');
   check(new Set(Object.values(roles).map(r => r.id)).size === Object.keys(roles).length, 'Unexpected role overlap.');
   const rows=inventory.StackResourceSummaries.filter(r=>r.LogicalResourceId==='WorkerTask');
   const arn=rows[0]?.PhysicalResourceId;
@@ -196,6 +197,10 @@ async function binding(options, call) {
   for (const [name,[,service]] of Object.entries(applications)) {
     check(env['PEROTTINO_PROJECT_'+service+'_ROLE_ARN']===roles[name]?.arn, 'Application role binding mismatch.');
   }
+  const appPolicy=env.PEROTTINO_PROJECT_ROLE_POLICY_ARN;
+  check(env.PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN===roles.ManagerRole.boundary &&
+    new RegExp('^arn:aws:iam::'+account+':policy/factory/'+scope+'/[a-z0-9-]+-application-runtime-[a-f0-9]{16}$').test(appPolicy),
+    'Worker application role policy or boundary mismatch.');
   const installedZone=env.PEROTTINO_PROJECT_ZONE_ID;
   if (zoneId && installedZone) check(zoneId===installedZone,'Unexpected worker application zone.');
   else issues.push(unverified('WorkerRole','application zone discovery','MissingZone','route53:ListResourceRecordSets','worker'));
@@ -216,12 +221,12 @@ async function binding(options, call) {
         'route53:ChangeResourceRecordSets','worker'));
   }
   const worker={taskArnHash:hash(arn),imageDigest:image,zoneIdHash:zoneId && installedZone?hash(zoneId):null};
-  return { id, prefix, platform, roles, worker, dns, snapshots, issues, updated: current.LastUpdatedTime ?? current.CreationTime };
+  return { id, prefix, platform, roles, worker, appPolicy, dns, snapshots, issues, updated: current.LastUpdatedTime ?? current.CreationTime };
 }
 
 // Keep the expectations independent of the policy generator. A defect in a
 // synthesized grant must not change what this check expects from the release.
-function scenarios({ account, region, scope, zoneId, subnetIds }, { prefix, platform, roles, dns, worker:revision }) {
+function scenarios({ account, region, scope, zoneId, subnetIds }, { prefix, platform, roles, appPolicy, dns, worker:revision }) {
   const arn = (service, path) => 'arn:aws:' + service + ':' + region + ':' + account + ':' + path;
   const name = prefix + 'test', foreign = 'unrelated-smoke';
   const fn = arn('lambda', 'function:' + name), other = arn('lambda', 'function:' + foreign);
@@ -340,6 +345,14 @@ function scenarios({ account, region, scope, zoneId, subnetIds }, { prefix, plat
   worker('queue event delivery', 'dynamodb:GetItem', table, owned);
   worker('cluster', 'ecs:CreateCluster', arn('ecs', 'cluster/' + name), create);
   worker('cluster tags','ecs:TagResource',task['ecs:cluster'],{...create,'ecs:CreateAction':'CreateCluster'});
+  const boundary={'iam:PermissionsBoundary':roles.ManagerRole.boundary};
+  const attach={...owned,...boundary,'iam:PolicyARN':appPolicy};
+  worker('application role creation','iam:CreateRole',appRole,{...create,...boundary});
+  worker('application role tags','iam:TagRole',appRole,create);
+  worker('application role attachment','iam:AttachRolePolicy iam:DetachRolePolicy',appRole,attach);
+  worker('application role retirement','iam:DeleteRole',appRole,{...owned,...boundary});
+  worker('platform role creation','iam:CreateRole',roles.WorkerRole.arn,{...create,...boundary},'deny');
+  worker('foreign application policy','iam:AttachRolePolicy',appRole,{...attach,'iam:PolicyARN':roles.ManagerRole.boundary},'deny');
   worker('task execution role','iam:PassRole',appRole,pass);
   worker('registration', 'ecs:RegisterTaskDefinition', def, { ...create, 'ecs:compute-compatibility': ['FARGATE'], 'ecs:privileged': false });
   worker('registration tags', 'ecs:TagResource', def, { 'ecs:CreateAction': 'RegisterTaskDefinition' });
@@ -368,39 +381,31 @@ function scenarios({ account, region, scope, zoneId, subnetIds }, { prefix, plat
   worker('cluster retirement','ecs:DeleteCluster',task['ecs:cluster'],owned);
   // A revision ARN is invalid simulator evidence for deregistration. AWS
   // evaluates the action on *, including in the shared permissions boundary.
-  for (const caller of [worker,runtime]) caller('direct revision retirement','ecs:DeregisterTaskDefinition','*',{},'deny');
-  api('revision retirement','ecs:DeregisterTaskDefinition','*');
-  api('revision cluster inventory','ecs:ListClusters','*');
-  api('revision service inventory','ecs:ListServices','*',{'ecs:cluster':task['ecs:cluster']});
-  api('revision task inventory','ecs:ListTasks',arn('ecs','container-instance/'+name+'/'+'1'.repeat(32)),{'ecs:cluster':task['ecs:cluster']});
-  api('revision task references','ecs:DescribeTasks',arn('ecs','task/'+name+'/'+'1'.repeat(32)),{'ecs:cluster':task['ecs:cluster']});
-  api('revision service references','ecs:DescribeServices',service,{'ecs:cluster':task['ecs:cluster']});
-  api('revision cluster inspection','ecs:DescribeClusters',task['ecs:cluster']);
+  for (const caller of [worker,api,runtime]) caller('direct revision retirement','ecs:DeregisterTaskDefinition','*',{},'deny');
   const mapContext = { ...request(integration), ...destination };
   // Source queue ownership needs a separate live check, because this IAM
   // condition only identifies the function.
   worker('direct mapping discovery', 'lambda:ListEventSourceMappings', '*');
   worker('direct mapping', 'lambda:CreateEventSourceMapping', '*', mapContext);
   worker('direct mapping tags', 'lambda:TagResource', mapping, request(integration));
+  worker('owned mapping tags', 'lambda:TagResource', mapping, { ...request(integration), ...keys('Resource',integration) });
   worker('direct mapping ownership', 'lambda:ListTags', mapping, keys('Resource',integration));
   worker('direct mapping inspection', 'lambda:GetEventSourceMapping', mapping, { ...keys('Resource',integration), ...destination });
   worker('direct mapping update', 'lambda:UpdateEventSourceMapping', mapping, { ...keys('Resource',integration), ...destination });
   worker('direct mapping retirement', 'lambda:DeleteEventSourceMapping', mapping, { ...keys('Resource',integration), ...destination });
   worker('foreign mapping target','lambda:CreateEventSourceMapping','*',{...mapContext,'lambda:FunctionArn':other},'deny');
-  api('function inspection', 'lambda:GetFunctionConfiguration lambda:ListTags', fn, owned);
-  api('queue inspection', 'sqs:ListQueueTags', queue, owned);
-  api('mapping discovery', 'lambda:ListEventSourceMappings', '*');
-  api('queue mapping', 'lambda:CreateEventSourceMapping', '*', mapContext);
-  api('mapping tags', 'lambda:TagResource', mapping, request(integration));
-  api('mapping update', 'lambda:UpdateEventSourceMapping', mapping, { ...keys('Resource', integration), ...destination });
-  api('foreign mapping target', 'lambda:CreateEventSourceMapping', '*', { ...mapContext, 'lambda:FunctionArn': other }, 'deny');
-  api('task inspection', 'ecs:DescribeTaskDefinition', '*');
-  api('fargate pass', 'iam:PassRole', appRole, pass);
-  api('service', 'ecs:CreateService', service, { ...create, ...task });
-  api('service tags','ecs:TagResource',service,{...create,'ecs:CreateAction':'CreateService'});
-  api('service update', 'ecs:UpdateService', service, { ...owned, ...task });
-  api('foreign cluster', 'ecs:CreateService', arn('ecs', 'service/' + foreign + '/' + name), { ...create, ...task,
-    'ecs:cluster': arn('ecs', 'cluster/' + foreign) }, 'deny');
+  worker('claim unrelated untagged mapping', 'lambda:TagResource',
+    arn('lambda','event-source-mapping:22222222-2222-4222-8222-222222222222'),request(integration),'deny');
+  // Employee API checks are negative only. The API may start employees but it
+  // cannot act as a second project infrastructure principal.
+  api('application role creation','iam:CreateRole',appRole,{...create,...boundary},'deny');
+  api('application role attachment','iam:AttachRolePolicy',appRole,attach,'deny');
+  api('application role passing','iam:PassRole',appRole,pass,'deny');
+  api('service creation','ecs:CreateService',service,{...create,...placement},'deny');
+  api('service update','ecs:UpdateService',service,{...owned,...placement},'deny');
+  api('workload task launch','ecs:RunTask',def,{...owned,...create,'ecs:cluster':task['ecs:cluster']},'deny');
+  api('queue mapping','lambda:CreateEventSourceMapping','*',mapContext,'deny');
+  api('queue mapping tags','lambda:TagResource',mapping,request(integration),'deny');
   runtime('application logs', 'logs:CreateLogStream logs:PutLogEvents', log + ':log-stream:test');
   runtime('index', 'dynamodb:Query', table + '/index/status', owned);
   runtime('queue consumption', 'sqs:ReceiveMessage sqs:DeleteMessage sqs:GetQueueAttributes', queue, owned);
@@ -478,7 +483,7 @@ export async function smoke(options, aws = cli) {
       .filter(([k,v]) => v && !k.toLowerCase().startsWith('aws:'))
       .map(([k,v]) => ['aws:PrincipalTag/' + k,v]));
     // Route 53 and IAM use global endpoints in the commercial partition.
-    const globalEndpoint=test.actions.every(a=>a.startsWith('route53:') || a==='iam:GetRole');
+    const globalEndpoint=test.actions.every(a=>a.startsWith('route53:') || (a.startsWith('iam:') && a!=='iam:PassRole'));
     const context = { ...principal, 'aws:RequestedRegion': globalEndpoint ? 'us-east-1':region, 'aws:PrincipalArn': role.arn,
       'aws:PrincipalAccount': account, 'aws:PrincipalType': 'AssumedRole', 'aws:PrincipalIsAWSService': false,
       'aws:userid': role.id + ':permission-check',

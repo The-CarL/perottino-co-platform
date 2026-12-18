@@ -1,5 +1,5 @@
 // Offline identity-policy diagnostic. Never call AWS, run a deployment or
-// substitute a broker, execution role or a policy boundary for the worker.
+// substitute an API role, execution role or permissions boundary for the worker.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -10,13 +10,13 @@ import { compareEmployeeAccess } from './compare-employee-access.mjs';
 import { allows } from './employee-policy-eval.mjs';
 import requirements from '../test/employee-access-requirements.json' with { type: 'json' };
 
-export async function compileExample({ allowEcsPlacement } = {}) {
+export async function compileExample() {
   const { synthHosted } = await import('../infra/hosted.mjs');
   const { projectManagedPolicies } = await import('../infra/project-permissions.mjs');
   const example = name => JSON.parse(readFileSync(new URL('../infra/example-' + name + '.json', import.meta.url)));
   const provenance = example('provenance');
   const scope = provenance.tags['factory:project-id'] + '-' + provenance.tags['factory:environment'];
-  const config = { ...example('hosted'), allowEcsPlacement, factoryScopedNames:true, mailDomain:'co.example.test',
+  const config = { ...example('hosted'), factoryScopedNames:true, mailDomain:'co.example.test',
     projectDns:{ domain:'apps.co.example.test', zoneId:'ZEXAMPLE', nativeRecords:{ createOnly:['play'] } } };
   const dir = mkdtempSync(join(tmpdir(), 'employee-check-'));
   try {
@@ -91,14 +91,11 @@ const gaps = {
 
 export function checkEmployeeCapabilities(snapshot) {
   const { resources, env, account, scope, prefix, region, iam, role, statements, principal, tableName } = bind(snapshot);
-  const mode = env.PEROTTINO_PROJECT_ECS_PLACEMENT;
-  assert.ok(mode === undefined || mode === 'direct');
-  const ecsPlacement = mode === 'direct';
   const checks = [];
   const denies = statements.filter(s => s.Effect === 'Deny').map(s => ({ ...s, Effect:'Allow' }));
   function probe(label, actions, resource, context = {}, expect = 'allow', limitation) {
     for (const action of actions.split(' ')) {
-      const global = action.startsWith('route53:') || action === 'iam:GetRole';
+      const global = action.startsWith('route53:') || (action.startsWith('iam:') && action !== 'iam:PassRole');
       const input = { ...principal, 'aws:PrincipalArn':role('WorkerRole'), 'aws:PrincipalAccount':account,
         'aws:SecureTransport':true, 'aws:RequestedRegion':global ? 'us-east-1' : region, ...context };
       const decision = allows(denies, action, resource, input) ? 'explicitDeny'
@@ -106,11 +103,11 @@ export function checkEmployeeCapabilities(snapshot) {
       const allowed = decision === 'allowed';
       let issue;
       if (expect === 'deny' && allowed) issue = 'missingProtection';
-      // An installed choice to allow placement makes its absence a regression.
-      // IAM still cannot verify every indirect attachment. Keep this visible on each allowed row.
-      const placementEnabled = ecsPlacement && ['ecs:CreateService','ecs:UpdateService','ecs:RunTask'].includes(action);
-      if (expect === 'allow' && !allowed) issue = limitation && !placementEnabled ? 'blocked' : 'missingCapability';
-      if (allowed && limitation && !placementEnabled) issue = 'unverifiedIsolation';
+      // Direct placement is a worker requirement on every installation.
+      // Keep limitations visible even on successful direct calls.
+      const placement = ['ecs:CreateService','ecs:UpdateService','ecs:RunTask'].includes(action);
+      if (expect === 'allow' && !allowed) issue = action === 'ecs:DeregisterTaskDefinition' ? 'blocked' : 'missingCapability';
+      if (allowed && limitation && !placement) issue = 'unverifiedIsolation';
       checks.push({ label, action, expect, decision, ...(issue && { issue }), ...(limitation && { limitation }) });
     }
   }
@@ -181,6 +178,31 @@ export function checkEmployeeCapabilities(snapshot) {
       iam + '/aws-service-role/' + service + '.amazonaws.com/AWSServiceRoleFor' + suffix);
   }
 
+  const boundaryArn = resources.ManagerRole.Properties.PermissionsBoundary;
+  const policyArn = env.PEROTTINO_PROJECT_ROLE_POLICY_ARN;
+  // Older snapshots have no worker bindings. They remain useful to distinguish
+  // denied employee requests from API privileges during migration.
+  if (policyArn || env.PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN) {
+    assert.equal(env.PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN,boundaryArn);
+    assert.equal(resources.ProjectRuntimeRole.Properties.PermissionsBoundary,boundaryArn);
+    assert.match(policyArn,new RegExp('^arn:aws:iam::'+account+':policy/factory/'+scope+'/[a-z0-9-]+-application-runtime-[a-f0-9]{16}$'));
+  }
+  const appRole = iam+'/factory/'+scope+'/work/'+prefix+'e'+'a'.repeat(Math.min(16,63-prefix.length));
+  const boundary = { 'iam:PermissionsBoundary':boundaryArn };
+  const attach = { ...owned,...boundary,'iam:PolicyARN':policyArn ?? 'missing-application-policy' };
+  probe('application role creation','iam:CreateRole',appRole,{...create,...boundary});
+  probe('application role tags','iam:TagRole',appRole,create);
+  probe('application role inspection','iam:GetRole iam:ListRolePolicies iam:ListAttachedRolePolicies',appRole,owned);
+  probe('application role attachment','iam:AttachRolePolicy iam:DetachRolePolicy',appRole,attach);
+  probe('application role passing','iam:PassRole',appRole,{'iam:PassedToService':'ecs-tasks.amazonaws.com'});
+  probe('application role retirement','iam:DeleteRole',appRole,{...owned,...boundary});
+  protect('platform role creation','iam:CreateRole',role('WorkerRole'),{...create,...boundary});
+  protect('application role without boundary','iam:CreateRole',appRole,create);
+  protect('foreign application policy','iam:AttachRolePolicy',appRole,{...attach,'iam:PolicyARN':boundaryArn});
+  protect('foreign application role','iam:DeleteRole',appRole,{...owned,...boundary,'aws:ResourceTag/factory:s':'other'});
+  protect('remove application role boundary','iam:DeleteRolePermissionsBoundary',appRole,{...owned,...boundary});
+  protect('replace application role trust','iam:UpdateAssumeRolePolicy',appRole,{...owned,...boundary});
+  protect('inline application policy','iam:PutRolePolicy',appRole,{...owned,...boundary});
   const cluster = arn('ecs','cluster/' + name), service = arn('ecs','service/' + name + '/' + name);
   const revision = arn('ecs','task-definition/' + name + ':1');
   const placement = { 'ecs:cluster':cluster, 'ecs:task-definition':revision, 'ecs:subnet':['subnet-11111111111111111'] };
@@ -231,12 +253,15 @@ export function checkEmployeeCapabilities(snapshot) {
   probe('mapping inventory', 'lambda:ListEventSourceMappings', '*');
   direct('direct mapping', 'lambda:CreateEventSourceMapping', '*', { ...request(integration), ...target });
   direct('direct mapping tags', 'lambda:TagResource', mapping, request(integration));
+  probe('owned mapping tags', 'lambda:TagResource', mapping, { ...request(integration), ...keys('Resource',integration) });
   probe('mapping lifecycle', 'lambda:GetEventSourceMapping lambda:UpdateEventSourceMapping lambda:DeleteEventSourceMapping',
     mapping, { ...keys('Resource',integration), ...target });
   protect('foreign mapping target', 'lambda:CreateEventSourceMapping', '*',
     { ...request(integration), 'lambda:FunctionArn':fn.replace(name,foreign) });
   // A stand-alone TagResource may be indistinguishable from tag-on-create.
   protect('claim unrelated untagged mapping', 'lambda:TagResource', arn('lambda','event-source-mapping:22222222-2222-4222-8222-222222222222'), request(integration));
+  protect('claim foreign tagged mapping', 'lambda:TagResource', mapping,
+    { ...request(integration), ...owned,'aws:ResourceTag/factory:s':'other' });
   protect('unowned mapping', 'lambda:UpdateEventSourceMapping', mapping, target);
 
   const zoneId = env.PEROTTINO_PROJECT_ZONE_ID, domain = env.PEROTTINO_PROJECT_DOMAIN;

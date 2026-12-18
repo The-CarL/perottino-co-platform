@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { allows as evaluate } from './project-lifecycle-iam.mjs';
-import { projectComputeStatements, projectEcsBrokerStatements } from '../infra/project-compute.mjs';
+import { projectComputeStatements } from '../infra/project-compute.mjs';
 
 const account = '111111111111', region = 'us-east-1', scope = '11111111-1111-4111-8111-111111111111-dev';
 const prefix = 'factory-' + scope + '-r-work-';
@@ -23,7 +23,6 @@ test('compute grants are exact regional project resources, never platform cluste
   for (const bad of [{ account: '*' }, { region: '*' }, { scope: '*' }, { prefix: '*' },
     { prefix: 'factory-' + scope + '-r-' }, { tags: { ...tags, 'factory:s': 'unrelated' } }, { tags: { ...tags, extra: 'key' } }, { tags: {} }]) {
     assert.throws(() => projectComputeStatements({ ...options, ...bad }));
-    assert.throws(() => projectEcsBrokerStatements({ ...options, ...bad }));
   }
   for (const { Effect, Action, Resource, Condition } of statements) {
     if (Effect === 'Deny') {
@@ -31,7 +30,7 @@ test('compute grants are exact regional project resources, never platform cluste
       continue;
     }
     assert.equal(Effect, 'Allow');
-    for (const a of [Action].flat()) assert.match(a, /^(?:(?:codebuild|ecs|logs):[A-Za-z]+|ecs:\*)$/);
+    for (const a of [Action].flat()) assert.match(a, /^(?:(?:codebuild|ecs|logs):[A-Za-z]+|ecs:(?:Describe|List)?\*)$/);
     if (Resource === '*') {
       if (Condition.ArnLike) assert.deepEqual(Action, ['ecs:ListTasks', 'ecs:ListServices']);
       else {
@@ -183,20 +182,8 @@ test('direct service and standalone task placement exclude foreign clusters and 
   assert.ok(!allowed('ecs:RunTask', definition, { ...local, 'ecs:cluster': foreign(cluster) }));
 });
 
-test('native placement is opt-in and applies only to the direct employee', () => {
-  const binding = { 'ecs:cluster': cluster, 'ecs:task-definition': definition };
-  for (const value of [undefined, false, 'true', 1]) {
-    const policy = projectComputeStatements({ ...options, allowEcsPlacement:value });
-    assert.deepEqual(policy, statements);
-    assert.ok(!allowed('ecs:CreateService', service, { ...request, ...binding }, policy));
-    assert.ok(!allowed('ecs:UpdateService', service, { ...owned, ...binding }, policy));
-    assert.ok(!allowed('ecs:RunTask', definition, { ...owned, ...request, 'ecs:cluster':cluster }, policy));
-  }
-  assert.deepEqual(projectEcsBrokerStatements({ ...options, allowEcsPlacement:true }), projectEcsBrokerStatements(options));
-});
-
 test('direct service deployment requires the owned cluster and service, and only accepts a project revision', () => {
-  const policy = projectComputeStatements({ ...options, allowEcsPlacement:true });
+  const policy = statements;
   const binding = { 'ecs:cluster':cluster, 'ecs:task-definition':definition };
   const grant = (action, resource, context) => allowed('ecs:' + action, resource, context, policy);
   for (const [op, required] of [['CreateService',request], ['UpdateService',owned]]) {
@@ -230,7 +217,7 @@ test('direct service deployment requires the owned cluster and service, and only
 });
 
 test('standalone launches require a tagged workload revision, workload cluster and tagged task', () => {
-  const policy = projectComputeStatements({ ...options, allowEcsPlacement:true });
+  const policy = statements;
   const launch = { ...request, ...owned, 'ecs:cluster':cluster };
   const run = (revision, context) => allowed('ecs:RunTask', revision, context, policy);
   assert.ok(run(definition, launch));
@@ -285,54 +272,10 @@ test('employees register only tagged, unprivileged Fargate revisions and can ope
   }
 });
 
-test('direct revision registration and deletion are separate from regional retirement using the existing API', () => {
-  const broker = projectEcsBrokerStatements(options);
-  const local = { 'aws:RequestedRegion': region };
-  assert.ok(allowed('ecs:RegisterTaskDefinition',definition,{...request,'ecs:compute-compatibility':['FARGATE']}));
-  assert.ok(!allowed('ecs:DeregisterTaskDefinition','*',local));
-  for (const action of ['ecs:ListClusters','ecs:DescribeTaskDefinition','ecs:DeregisterTaskDefinition']) {
-    assert.ok(allowed(action,'*',local,broker));
-    assert.ok(!allowed(action,'*',{},broker));
-    assert.ok(!allowed(action,'*',{'aws:RequestedRegion':'us-west-2'},broker));
-  }
-  for (const action of ['ecs:ListServices','ecs:ListTasks']) {
-    assert.ok(allowed(action,'*',{'ecs:cluster':cluster},broker));
-    assert.ok(!allowed(action,'*',{'ecs:cluster':cluster.replace(prefix,'employee-')},broker));
-  }
-  assert.ok(allowed('ecs:DescribeTasks',task,{},broker));
-  assert.ok(!allowed('ecs:DescribeTasks',task.replace(prefix,'personal-'),{},broker));
+test('owned inactive revision deletion never authorizes regional deregistration', () => {
   assert.ok(allowed('ecs:DeleteTaskDefinitions',definition,owned));
-  assert.ok(!allowed('ecs:DeleteTaskDefinitions',definition,request));
-  assert.ok(!allowed('ecs:DeleteTaskDefinitions',definition,owned,broker));
-});
-
-test('broker placement grants require the application cluster, service, task revision and ownership tags', () => {
-  const broker = projectEcsBrokerStatements(options);
-  for (const [action, tags] of [['ecs:CreateService', request], ['ecs:UpdateService', owned]]) {
-    const context = { ...tags, 'ecs:task-definition': definition };
-    assert.ok(allowed(action, service, context, broker));
-    assert.ok(!allowed(action, service.replace(prefix, 'platform-'), context, broker));
-    assert.ok(!allowed(action, service.replace(prefix + 'socket', 'other'), context, broker));
-    assert.ok(!allowed(action, service, { ...tags, 'ecs:task-definition': definition.replace(prefix, 'worker-') }, broker));
-    for (const key of Object.keys(context)) assert.ok(!allowed(action, service, { ...context, [key]: undefined }, broker));
-  }
-  assert.ok(allowed('ecs:TagResource', service, { 'ecs:CreateAction': 'CreateService' }, broker));
-  assert.ok(!allowed('ecs:TagResource', service, request, broker));
-  assert.ok(!allowed('ecs:DescribeClusters', cluster.replace(prefix, 'platform-'), {}, broker));
-  assert.ok(allowed('ecs:DescribeServices', service, {}, broker));
-  for (const s of broker.filter(s => s.Resource === '*')) {
-    if (s.Condition.ArnLike) {
-      assert.deepEqual(s.Action,['ecs:ListServices','ecs:ListTasks']);
-      assert.equal(s.Condition.ArnLike['ecs:cluster'],arn('ecs','cluster/'+prefix+'*'));
-      continue;
-    }
-    assert.ok([s.Action].flat().every(a => /^(ecs|ec2|elasticloadbalancing):Describe/.test(a) ||
-      ['ecs:ListClusters','ecs:DeregisterTaskDefinition'].includes(a)));
-    assert.equal(s.Condition.StringEquals['aws:RequestedRegion'], region);
-  }
-  assert.deepEqual(broker.filter(s => s.Action === 'iam:PassRole'), [{ Effect: 'Allow', Action: 'iam:PassRole',
-    Resource: 'arn:aws:iam::' + account + ':role/factory/' + scope + '/work/' + prefix + 'e???????',
-    Condition: { StringEquals: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' } } }]);
+  assert.ok(!allowed('ecs:DeleteTaskDefinitions',definition.replace(prefix,'platform-'),owned));
+  assert.ok(!allowed('ecs:DeregisterTaskDefinition','*',{'aws:RequestedRegion':region}));
 });
 
 test('workload logs require the reserved group name and protected ownership tags', () => {

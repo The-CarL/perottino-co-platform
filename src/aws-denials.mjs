@@ -86,7 +86,7 @@ function reason(line) {
   return 'access_denied';
 }
 
-function denialContext(line,requestId) {
+function denialContext(line) {
   const data={reasonCode:reason(line)};
   const principal=/\b(arn:aws(?:-cn|-us-gov)?:(?:iam|sts)::\d{12}:(assumed-role|role|root|user|federated-user)\b[\/A-Za-z0-9+=,._@-]{0,1024})\s+is not authorized\b/i.exec(line);
   if (principal) {
@@ -98,7 +98,7 @@ function denialContext(line,requestId) {
   const target=/\bon resources?:?\s*['"]?(\*|arn:aws(?:-cn|-us-gov)?:[A-Za-z0-9:_.@+*\/=-]{1,2048})/i.exec(line)?.[1];
   if (target==='*') data.resourceScope='*';
   else if (target) data.resourceId=fingerprint(target);
-  const id=requestId ?? /\b(?:request[ -]?id|x-amzn-requestid)["']?\s*[:=]\s*["']?([a-z0-9+/_=-]{8,256})\b/i.exec(line)?.[1];
+  const id=/\b(?:request[ -]?id|x-amzn-requestid)["']?\s*[:=]\s*["']?([a-z0-9+/_=-]{8,256})\b/i.exec(line)?.[1];
   if (typeof id==='string' && id.length && id.length<=256)
     data.awsRequestId=requestUuid.test(id.toLowerCase()) ? id.toLowerCase() : fingerprint(id);
   return data;
@@ -106,35 +106,15 @@ function denialContext(line,requestId) {
 
 const explicitAction = line=>/\b(?:perform(?: action)?|allows? (?:the )?)(?::?\s*)['"]?([a-z0-9-]{2,40}):([a-z][a-z0-9]{0,80})\b/i.exec(line);
 
-// Use the provider's request ID when present. A broker request ID is different.
-export function awsDenialDetails(error) {
-  const message=typeof error?.message==='string' ? error.message.slice(0,8192) : '';
-  const data=denialContext(message,error?.$metadata?.requestId);
-  // Keep the SDK operation for the adapter's service check, even when a
-  // dependent permission (for example iam:PassRole) caused the failure.
-  const iam=explicitAction(message);
-  if (iam) {
-    const {action,actionId}=awsActionDetails(iam[1].toLowerCase(),iam[2]);
-    data.iamAction=action;
-    if (actionId) data.actionId=actionId;
-  }
-  return data;
-}
-
-export function iamDenial(command,roleArn,error) {
-  return {...awsActionDetails('iam',(command?.constructor?.name ?? '').replace(/Command$/,'')),
-    resourceId:fingerprint(roleArn),...awsDenialDetails(error)};
-}
 const maxDenials = 16; // Four additional DynamoDB records per observation, plus guards and receipt.
 const denialChecks={
   action:isAwsAction,reasonCode:isAwsReason,resourceId:isResourceRef,resourceScope:value=>value==='*',
   principalType:isPrincipalType,principalId:isResourceRef,awsRequestId:isAwsRequestId,actionId:isResourceRef,actionSource:isAwsActionSource,
 };
-export function validDenials(items,{sdk=false}={}) {
+export function validDenials(items) {
   return Array.isArray(items) && items.length>0 && items.length<=maxDenials && items.every(item=>
     item && isAwsAction(item.action) && isAwsReason(item.reasonCode) &&
-    Object.entries(item).every(([k,v])=>sdk && k==='iamAction' ? isAwsAction(v) :
-      Object.hasOwn(denialChecks,k) && denialChecks[k](v)));
+    Object.entries(item).every(([k,v])=>Object.hasOwn(denialChecks,k) && denialChecks[k](v)));
 }
 
 // CLI names sometimes differ from IAM actions. This describes what the command

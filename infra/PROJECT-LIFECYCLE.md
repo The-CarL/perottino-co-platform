@@ -1,18 +1,18 @@
 # Employee application permission checks
 
-The [lifecycle tests](../test/project-lifecycle.test.mjs) exercise representative AWS operations from provisioning through teardown. They run entirely offline with synthetic identifiers. The worker tests use the combined project inline grant and packed managed policies. The employee API, shared Lambda runtime, generated application role and DNS service role are each evaluated separately. Every allowed step has a negative control, using an unrelated namespace, different ownership, an invalid dependency or a different region.
+The [lifecycle tests](../test/project-lifecycle.test.mjs) exercise representative AWS operations from provisioning through teardown. They run entirely offline with synthetic identifiers. The worker tests use the combined project inline grant and packed managed policies. The shared Lambda runtime, generated application role and DNS service role are evaluated separately from the worker. Every allowed step has a negative control, using an unrelated namespace, different ownership, an invalid dependency or a different region.
 
 ```sh
-node --test test/project-{lifecycle,permissions,compute,ecs,data,events,services}.test.mjs
+node --test test/project-{lifecycle,permissions,compute,data,events,services}.test.mjs
 ```
 
-The [employee access gate](EMPLOYEE-AWS-ACCESS.md) requires direct employee evidence. A lifecycle test covering the employee API or deployment role cannot satisfy the corresponding native requirement.
+The [employee access checks](EMPLOYEE-AWS-ACCESS.md) require direct employee evidence. The deployment role can verify a result separately.
 
 ## What the tests cover
 
 | Path | Operations and dependencies covered |
 | --- | --- |
-| Fargate | Scoped role, repository upload and runtime pull, log groups, task registration, placement checks, service change, drain checks, deregistration, deletion and cluster cleanup |
+| Fargate | Scoped role, repository upload and runtime pull, log groups, task registration, direct placement, scaling, standalone tasks, retirement controls, deletion and cluster cleanup |
 | Network | VPC, subnets, internet gateway, route associations, security groups, instance launch inputs, load balancers, listeners, target registration, detachment and cleanup |
 | Public endpoints | Lambda version and URL controls, REST API paths, stack rollback, child-zone stack and record scope, inspection of shared certificates and invalidation of approved distributions |
 | Data | DynamoDB backup deletion, S3 upload cancellation and version removal, app secrets, EFS access points, Aurora Express writer and cluster operations without a final snapshot |
@@ -20,7 +20,7 @@ The [employee access gate](EMPLOYEE-AWS-ACCESS.md) requires direct employee evid
 | Messaging | Queue and function ownership, subscription and mapping removal, custom event bus and rule targets, Step Functions execution stop |
 | Other application services | CodeBuild, Kinesis shards, S3 Vectors, metrics, alarms, dashboards and schema changes on an already tagged AppSync API |
 
-The [IAM fixture](../test/project-lifecycle-reference.json) records the AWS action and resource combinations exercised by these scenarios. It includes 310 distinct IAM actions across 28 service prefixes. The [test helper](../test/project-lifecycle-iam.mjs) rejects unfamiliar pairs. For example, the ECS service authorizes `DeregisterTaskDefinition` on `*` and `DeleteTaskDefinitions` on a revision ARN. A successful simulation of deletion alone misses a prerequisite. The employee API must validate the revision and check current references before submitting deregistration. The employee task has no direct global grant.
+The [IAM fixture](../test/project-lifecycle-reference.json) records the AWS action and resource pairs exercised by these scenarios. The [test helper](../test/project-lifecycle-iam.mjs) rejects unfamiliar pairs. For example, ECS evaluates `DeregisterTaskDefinition` on `*` and `DeleteTaskDefinitions` on a revision ARN. Verify both actions separately.
 
 EventBridge `ListRules` and Kinesis `UpdateShardCount` have no resource type. The worker policy provides regional rule discovery. The stream resize operation would require write authority across streams and remains excluded. The suite checks `DescribeRule`, `ListTargetsByRule`, `SplitShard` and `MergeShards` on scoped targets.
 
@@ -51,6 +51,6 @@ Before claiming a hosted result, verify the deployed documents and [run the IAM 
 
 ## Effective authorization after deployment
 
-Use the [release smoke command](DELIVERY.md#policy-capacity-and-rollout) on the exact hosted revision. Simulate task registration, employee and API role passing, cluster and service tagging, service placement, inventory, retirement and deletion as separate actions. Treat missing or conflicting boundary detail for an expected allow as incomplete. Record unrelated-resource controls with missing context separately from a verified deny. Retain the response counts and exception categories privately.
+Use the [release smoke command](DELIVERY.md#policy-capacity-and-rollout) on the exact hosted revision. Simulate task registration, employee role passing, cluster and service tagging, service placement, inventory, retirement and deletion as separate actions. Treat missing or conflicting boundary detail for an expected allow as incomplete. Record unrelated-resource controls with missing context separately from a verified deny. Retain the response counts and exception categories privately.
 
-For an ECS retirement, the employee API verifies an exact tagged revision with a project execution role. It checks project references within a bounded inventory of 32 calls and 10 seconds. It refuses a revision without a verifiable execution role or when the inventory cannot finish. Retain those revisions for operator reconciliation. Keep service-linked role lookup failures separate from confirmed service creation failures. Check the DNS role separately from the employee’s direct discovery rights.
+Before retiring an ECS revision, verify the exact tagged revision, task roles, owned service references, deployments, scheduled launches and active tasks. Include zero-scale services. If the inventory is incomplete or deregistration is denied, retain the revision for reconciliation. Keep service-linked role lookup failures separate from confirmed service creation failures. Check the DNS role separately from the employee’s direct discovery rights.

@@ -275,7 +275,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
   assert.match(peer.guidance,/fetch the PR/);
   assert.match(peer.guidance,/RESIDENT-TOOLS\.md.*workspace\.mjs help/);
   assert.match(peer.guidance,/cost\.usage.*groupBy employee, model, reasoningEffort, inferenceActivity, activity, trigger or project.*nextAfter/);
-  assert.match(peer.guidance,/publish-site\.mjs status\|publish\|disable <label>/);
+  assert.doesNotMatch(peer.guidance,/publish-site|application\.(role|mapping|ecs)/);
   assert.match(peer.guidance,/scoped application role or the supplied PEROTTINO_PROJECT_RUNTIME_ROLE_ARN/);
   assert.match(peer.guidance,/previousSha.*same PR only/);
   assert.match(peer.guidance,/private note.*publicSummary.*tests-passed,tests-failed/);
@@ -284,32 +284,23 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
   assert.match(peer.guidance,/project\.review\.status.*current and approved.*gh pr checks --required.*--match-head-commit.*project\.merge\.confirm/);
 });
 
-test('resident diagnoses bad role data, avoids repeating the rejection and allows a correction',async t=>{
-  const {report,execute,pulse}=company(t);
-  const input={operation:'ensure',name:'app',service:'lambda',commit:'a'.repeat(40),branch:'topic',author:'example@example.test'};
-  const attempts=[],seen=[];
+test('native and structured decisions reject retired application operations',async t=>{
+  const {report,pulse}=company(t);
+  const seen=[];
   const result=await pulse(report,{nativeWorkspace:true,mode:'bedrock',
-    execute:(op,args)=>{
-      if(op==='application.role'){
-        attempts.push(args.author);
-        if(args.author===input.author) throw Object.assign(new Error('private text'),{status:400,code:'ROLE_AUTHOR'});
-        return {roleId:'verified'};
-      }
-      return execute(report.id,op,args);
-    },
     decide:async ctx=>{
-      seen.push(ctx.steps.at(-1)?.result);
       if(!ctx.steps.length)return {op:'capabilities.list',input:{}};
-      if(ctx.steps.length<=3)return {op:'application.role',input:{...input,author:ctx.steps.length===3?'Example User':input.author}};
+      seen.push(...ctx.steps.at(-1).result.actions);
       return {op:'pass',input:{}};
     }});
   assert.equal(result,'worked');
-  assert.ok(seen[1].actions.includes('application.role'));
-  assert.ok(seen[1].actions.includes('application.ecs'));
-  assert.equal(seen[2].code,'ROLE_AUTHOR');
-  assert.match(seen[2].error,/display name/);
-  assert.match(seen[3].error,/Same invalid request/);
-  assert.doesNotMatch(JSON.stringify(seen),/private text/);
-  assert.deepEqual(attempts,[input.author,'Example User']);
-  assert.equal(seen[4].roleId,'verified');
+  assert.ok(seen.includes('files.fromWorkspace'));
+  assert.ok(!seen.some(op=>op.startsWith('application.')));
+  for (const eventDriven of [true,false]) {
+    for (const [op,input] of [
+      ['application.role',{operation:'ensure',name:'app',service:'lambda'}],
+      ['application.ecs',{operation:'deregister',taskDefinitionArn:'old-registration'}],
+      ['application.mapping',{operation:'inspect',queue:'queue',functionName:'worker'}],
+    ]) assert.throws(()=>checkCompanyDecision({op,input},{eventDriven}),/Invalid company decision/);
+  }
 });

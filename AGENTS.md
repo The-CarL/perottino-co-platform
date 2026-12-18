@@ -15,7 +15,7 @@ Check the [owner’s standing design](ENGINEERING.md#product-architecture-decisi
 1. Employees choose their tools, architecture and operating methods. Each active employee owns its work and runs in a dedicated Fargate task.
 2. Grant broad native AWS CLI, SDK and IaC access by default, including public deployment. Prefer service-wide actions on owned workloads.
 3. Protect existing and unrelated resources, the platform, credentials and account controls with narrowly scoped restrictions. Check the effective boundary as well as role grants.
-4. Never require a platform intermediary for infrastructure without Carlo’s explicit agreement. Existing helpers, examples and prior releases do not establish such agreement.
+4. Project provisioning belongs to the employee task role. Use native AWS CLI, SDK or IaC calls for application roles, ECS and Lambda integrations. Keep these permissions off the employee API. Never add a fallback or a new infrastructure intermediary without Carlo’s explicit agreement.
 5. Surface genuine AWS conflicts with the affected action, ownership risk and decisions needed. Keep the direct requirement open when a helper succeeds or verification is unavailable.
 6. Keep changes within the requested architecture. Do not add a service, workflow, CI check or approval requirement without an explicit request.
 

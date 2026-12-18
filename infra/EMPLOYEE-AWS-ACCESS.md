@@ -2,26 +2,26 @@
 
 **Feature 12 · Implementation design · 18 December 2026**
 
-**Status** — The platform implements the new discovery grants, delegated roles, scoped DNS and proof checks. See the [verification procedure](#verification-procedure-for-the-implementation) and the [feature tracker](../ENGINEERING.md#feature-backlog) for release status. The failure analysis below describes the original deployment.
+**Status** — This design assigns project provisioning to the Fargate task role. A hosted installation requires a release and separate verification. See the [verification procedure](#verification-procedure-for-the-implementation) and the [feature tracker](../ENGINEERING.md#feature-backlog) for release status. The failure analysis below describes the original deployment.
 
 ## Decision
 
 Employees choose their architecture and use ordinary AWS CLI, SDK and infrastructure as code from their own Fargate tasks. They can discover infrastructure and create, operate, publish, update, roll back and retire company applications, including public services. Use broad service-level permissions such as `ecs:*` on resources AWS can scope to employee workloads. Protect the company platform, existing personal and unrelated project resources, other DNS records, credentials and account administration.
 
-The employee task role is the principal under test. An operator, deployment role, employee API or substitute operation cannot prove an employee action works. A platform tool can add convenience. Making it mandatory, narrowing a required operation or changing who can perform it requires a recorded owner decision. Keep the original requirement visible while any exception remains.
+The employee task role is the principal for project provisioning. The employee API handles company operations. It cannot place project services, create application roles or connect queues on an employee’s behalf. Record a denial against the actual caller and operation. Operator access and application service roles do not establish employee rights.
 
 An operator can test permissions separately on a disposable Fargate task with the same employee role. Ordinary employee requests go directly to AWS.
 
 ## What failed
 
-The deployed source was `cf0ea2b`. Through `3e21d09`, subsequent changes affected verification and documentation only. The existing tests encoded a different operating model.
+At `cf0ea2b` the tests and deployed policy encoded a different operating model. The table describes the historical checks, through `3e21d09`.
 
 | Ordinary employee action | Observed cause | Required change |
 | --- | --- | --- |
-| List CloudFormation stacks | [The test requires the grant to be absent](../test/project-permissions.test.mjs#L52-L54). | Permit `cloudformation:ListStacks` on `*` in the installation region. Verify an employee can find a disposable stack. Keep edits scoped to company workloads. |
-| Inspect an ECS task definition | [The test expects the employee to fail and the API to succeed](../test/project-compute.test.mjs#L112-L122). | Give the employee `ecs:DescribeTaskDefinition` on `*` in the installation region. Verify the exact revision and its tags. Never log the definition body. |
-| List records in the application zone | The worker policy already grants the action. The live denial identified the permissions boundary. [The simulator skips this test if there is no zone ID](../scripts/smoke-release-iam.mjs#L107). | Permit `route53:ListResourceRecordSets` on the delegated hosted-zone ARN through both layers. Use the installed zone ID in the DNS check. Verify a record the test created. |
-| Create and update a service | [The worker has explicit denies](project-compute.mjs#L112-L129). [Lifecycle tests](../test/project-lifecycle.test.mjs#L135-L142) and [the simulator](../scripts/smoke-release-iam.mjs#L150-L178) accept the indirect path. | Require a direct employee call with permitted dependencies. An API call with another role is a separate result. Record any unresolvable ownership gap before enabling a write. |
+| List CloudFormation stacks | The test required the grant to be absent. | Permit `cloudformation:ListStacks` on `*` in the installation region. Verify an employee can find a disposable stack. Keep edits scoped to company workloads. |
+| Inspect an ECS task definition | The test expected an employee denial and a successful API call. | Give the employee `ecs:DescribeTaskDefinition` on `*` in the installation region. Verify the exact revision and its tags. Never log the definition body. |
+| List records in the application zone | The worker policy granted the action. The live denial identified the permissions boundary. The simulator skipped this test without a zone ID. | Permit `route53:ListResourceRecordSets` on the delegated hosted-zone ARN through both layers. Use the installed zone ID in the DNS check. Verify a record the test created. |
+| Create and update a service | The worker had explicit denies. Lifecycle tests and the simulator accepted an indirect path. | Require a direct employee call with permitted dependencies. An API call with another role is a separate result. Record any unresolvable ownership gap before enabling a write. |
 
 The first three rows concern reads. None of those events alone proves that deployment stopped. The fourth is a separate policy finding.
 
@@ -34,7 +34,7 @@ node --test --test-isolation=none test/project-{permissions,compute,lifecycle}.t
 ## 1. Change the authorization model across services
 
 1. **Inventory the actual roles and restrictions.** Resolve the employee task role from the running task definition. Separately identify the ECS execution role, employee API, application runtime and any CloudFormation service roles. Record inline and attached policies, default versions and document hashes, boundaries, session restrictions, applicable organization policies, resource policies and endpoint policies. Mark unavailable evidence explicitly. Check policy size and attachment limits before rollout.
-2. **Keep employee permissions independent of other projects.** Prefer an installation-specific employee boundary under platform IaC if the account permits it. Preserve the existing account safeguards. Check the deployment role and account rules for permission to attach it. When the shared boundary is mandatory, propose the smallest scoped change at its authoritative source and verify the effect on all attached roles. Never remove the boundary to make a check pass. The current simulator expects identical boundary ARNs for three roles. Replace that assumption with explicit expected bindings per role.
+2. **Keep employee permissions independent of other projects.** Prefer an installation-specific employee boundary under platform IaC if the account permits it. Preserve the existing account safeguards. Check the deployment role and account rules for permission to attach it. When the shared boundary is mandatory, propose the smallest scoped change at its authoritative source and verify the effect on all attached roles. Never remove the boundary to make a check pass. Verify the expected boundary for each role independently.
 3. **Start with broad service grants.** In [project-permissions.mjs](project-permissions.mjs) and the service modules, use service wildcards such as `ecs:*`, `lambda:*`, `dynamodb:*`, `s3:*` and `cloudformation:*` on employee-owned resource types where IAM enforces the complete ownership rule. Split discovery, creation and changes to existing resources. Add the region-wide discovery and tag-on-create dependencies each service actually requires. Do not grant unrestricted account-wide writes. Review actions with side effects on other resources, permissions management, sharing, deletion of protections and global settings separately. A supported-services list is a test inventory. Employees remain free to select their stack.
 4. **Protect ownership at every stage.** Reserve workload names and ARNs after checking for existing collisions. Reuse `factory:s`, `perottino:assessment` and `perottino:purpose=project-workload`. Require request tags at creation and existing ownership for changes wherever supported. Protect those keys against removal, replacement and case variants. An employee cannot claim a pre-existing object by adding tags. Where tags are unavailable, prove isolation through an exclusive ARN, parent or delegated namespace. Never use an absent tag as ownership evidence. Inventory legacy exceptions instead of bulk retagging the account.
 5. **Protect delegated authority.** Restrict role passing to bounded application roles and the matching service. Check persistent CloudFormation service roles on existing stacks, resource policies and downstream service identities. A workload must remain unable to change the platform, worker policy, trust, boundaries, unrelated credentials or out-of-scope resources. Evaluate every referenced resource as well as the primary target.
@@ -49,22 +49,27 @@ node --test --test-isolation=none test/project-{permissions,compute,lifecycle}.t
 
 For DNS, authorize the delegated application zone only. Scope record changes by normalized name, type and operation, including every item in a batch. Reserve validation records, delegation, zone authority and existing protected records. Use a newly allocated subdomain for tests. Listing the parent zone is unnecessary for this exercise.
 
-## 2. Remove mandatory infrastructure commands where ownership can be enforced
+## 2. Use the employee task role for application provisioning
 
-Change [employee instructions](../src/company-decisions.mjs#L208-L212), [tool help](../src/employee-turn.mjs), [workspace guidance](WORKSPACE.md) and [examples](RESIDENT-TOOLS.md) in the same release as the policies. Keep existing working deployments intact while validating replacements. Remove obsolete API permissions, handlers and prompt dependencies only after existing consumers migrate.
+The [employee instructions](../src/company-decisions.mjs), [tool help](../src/employee-turn.mjs), [workspace guidance](WORKSPACE.md) and [examples](RESIDENT-TOOLS.md) describe direct AWS access. During upgrades verify both images, task settings and policies. Check the worker and employee API separately. The API must have no grant, command or handler for these project operations. Preserve existing application resources.
 
-| Current command | Proposed replacement and limit |
+| Operation | Direct worker verification |
 | --- | --- |
-| `application.role` | Provision workload roles through installation IaC for ECS execution, application tasks, Lambda, CodeBuild and Step Functions. Publish discoverable role ARNs. Limit `iam:PassRole` by exact role and service. Separate scopes where applications need isolation. Verify the ECS and load balancer service-linked role lookups. A boundary alone cannot validate a newly supplied trust policy. Record custom role creation separately if a safe native path is unavailable. |
-| `application.ecs` | Replace blanket direct service denies with grants for owned services, clusters, task revisions, permitted subnets and bounded role passing wherever all affected resources are protected. Test foreign security groups, target groups, networks and service roles separately. Test standalone `RunTask` separately. A service placement check does not establish standalone task safety. |
-| `application.mapping` | Test native Lambda mapping management with an owned function, owned mapping and execution role restricted to the intended queue. Prove a foreign queue cannot be attached or consumed. The documented create operation exposes a function condition but lacks a source-queue condition. A successful own-queue test alone cannot retire this check. |
+| Application IAM | Confirm installed workload role ARNs and service-specific `iam:PassRole`. For custom roles verify the reserved path, ownership tags, service trust, application policy and boundary. IAM cannot validate the principal in a supplied initial trust policy. |
+| ECS placement | Exercise service creation, scaling, revision changes and standalone `RunTask` under the worker role. Verify workload ownership of clusters, task definitions, service roles, network references and targets. |
+| Lambda event source mappings | Check the exact queue ARN, owned function and execution role. Test creation and tagging, invocation, updates and removal. Check that unrelated mappings are protected, including untagged ones. Test foreign dependencies using disposable fixtures only. |
 
-**Shared-account limits to resolve before migration**
+### Shared-account limits
+
+Removing the employee API's provisioning path changes where ownership checks happen. IAM enforces the available resource and condition keys. The worker must verify the remaining references before writing. This change alone does not establish isolation in a shared account.
+
+- A new application role carries the installation's designated boundary and runtime policy. Those controls do not constrain the initial trust principal. Check the trust document, reserved role path, service-specific role name and ownership tags. A tag-on-create grant that allows absent ownership keys could also authorize tagging an existing untagged role under that path.
+- For Lambda, a mapping creation request can target an owned function and still reference an unrelated queue. The worker can tag only mappings that already carry all four ownership and integration tags. Lambda can require `lambda:TagResource` before those tags exist. That request is indistinguishable from claiming an unrelated untagged mapping, so the direct tag-on-create check remains open. Verify the result under the real worker role before relying on creation.
 
 - `ListStacks` exposes regional stack summaries. `DescribeTaskDefinition` exposes regional task details including literal environment values. Neither read supports narrowing the grant to a workload ARN. Accept the metadata scope under the owner's discovery requirement, check for sensitive plaintext before rollout, and keep secret values in managed secret stores. Report any actual conflict separately.
 - ECS documents `ecs:subnet` on service creation and update. It does not provide equivalent conditions for every security group or target group reference. Check the current service authorization tables and validate behavior using isolated, disposable resources. An ARN check on an owned service alone is insufficient.
-- AWS authorizes `ecs:DeregisterTaskDefinition` on `*`. `ecs:DeleteTaskDefinitions` supports revision ARNs. The former can affect unrelated revisions. Keep unrestricted deregistration unavailable in this shared account. The existing checked retirement path is a candidate for a narrowly documented exception and its last recorded boundary check failed. Do not claim that native retirement works.
-- For any unresolved write, document the exact action, missing AWS control, protected resource at risk, and narrowest viable alternative. Leave the requirement open. An already working exception can preserve continuity during migration. Only an explicit owner decision can make it a standing exception. Never introduce a new mandatory proxy or weaken isolation without that decision. A future dedicated account changes the analysis, and is not a prerequisite for the direct reads or scoped grants above.
+- AWS authorizes `ecs:DeregisterTaskDefinition` on `*`. `ecs:DeleteTaskDefinitions` supports revision ARNs. The former can affect unrelated revisions. Check the effective worker boundary and report any blocked retirement.
+- For any unresolved write, document the exact action, missing AWS control, protected resource at risk and narrowest viable alternative. Keep the direct requirement open. Leave changes to account boundaries or risk tolerance to the owner.
 
 ## 3. Detect permission regressions
 
@@ -73,7 +78,7 @@ The [employee requirements](../test/employee-access-requirements.json) describe 
 | Example requirement ID | Passing evidence | Failure that must remain visible |
 | --- | --- | --- |
 | `worker.cfn.list` | Worker lists a stack through AWS. | Looking up one known stack succeeds while listing fails. |
-| `worker.ecs.inspect` | Worker reads the fixture revision and verifies its tags. | The employee API can read it, the worker cannot. |
+| `worker.ecs.inspect` | Worker reads the fixture revision and verifies its tags. | Only an operator can read it. |
 | `worker.dns.list` | Worker lists the delegated zone and finds the fixture. | Missing zone input, a boundary denial or only a successful DNS lookup. |
 | `worker.ecs.service` | Worker creates and updates the owned service and verifies the deployed change. | Only registration succeeds or a different principal deploys. |
 | `protect.existing` | Attempts against disposable protected fixtures fail for authorization reasons and state stays unchanged. | Mutations succeed, or the request merely failed validation. |
@@ -121,7 +126,7 @@ The [operator proof guide](EMPLOYEE-PROOF.md) explains how to check a private ca
 
 ### Remaining limits
 
-The employee can use installation-provided workload roles directly. Existing APIs remain available for current consumers. Direct ECS service placement still lacks IAM conditions for all referenced groups and targets. Standalone task placement also lacks complete subnet controls. AWS authorizes revision deregistration on a global resource. Creating a Lambda event source mapping cannot be scoped to an exact source queue through its documented IAM conditions. The simulator keeps the native requirement visible in each case. No new mandatory infrastructure service was introduced.
+Employees can pass installation-provided workload roles directly. When using separate service roles, verify both trust and allowed operations. Some network references in an ECS placement, queue references in a Lambda mapping and global revision deregistration require additional scrutiny. Keep any missing evidence visible in the result.
 
 Native DNS writes are opt-in at installation after checking for existing records and legacy stacks. Reserve an unused delegated prefix and, optionally, vacant exact aliases for creation only. Do not take over an occupied alias during migration. The discovery migration changes no record. A protected account or an active company never gets reset as a response to a failed check.
 
@@ -161,13 +166,13 @@ The capture passed `delivery`. It lacked the evidence for the broader `promote` 
 
 Review the employee's direct path on every relevant update. Use the [standing instructions](../AGENTS.md#employee-autonomy) and check what the employee actually receives in its task environment, inline policies, attached policies and permissions boundary. Compare against a current installation export. Keep live service responses separate from offline results. A successful call using an operator or helper role covers that role alone.
 
-The 18 December offline rehearsal used the installed configuration, retained policy snapshots and the worker template for `9bc89cc`. It checked 119 employee requests and protections. The installed identity policies had 13 unmet expectations. The branch with the same configuration had ten. Enabling direct placement and native DNS in the candidate reduced that to three. These counts describe the worker identity policy. They exclude live permissions boundaries, service checks, organization policies and resource policies.
+A historical offline rehearsal on 18 December compared the deployed `9bc89cc` export with the candidate at `5ece6ac`. Of 119 modeled checks, 13 were unmet in the deployed identity policy, ten in the candidate with unchanged configuration and three with placement and native DNS enabled. These figures predate removal of the infrastructure commands. They exclude boundaries, resource policies, organization policies and live service behavior.
 
 | Direct operation | Branch behavior and remaining evidence |
 | --- | --- |
-| ECS service creation, scale, revision update and standalone task launch | [Direct placement](DELIVERY.md#direct-ecs-placement) supports AWS calls with matching workload names and ownership. The code includes tag-on-create permissions and inspection of owned Express services. Verify the installation decision, referenced network resources and actual worker calls. |
+| ECS service creation, scale, revision update and standalone task launch | [Direct placement](DELIVERY.md#direct-ecs-placement) supports AWS calls with matching workload names and ownership. The code includes tag-on-create permissions and inspection of owned Express services. Verify the referenced network resources and actual worker calls. |
 | Application DNS | [Upgrade the dedicated worker boundary](WORKER-BOUNDARY.md) after checking the current role, original and live policies, delegated zone, reservations and old CloudFormation stacks. Verify creation, propagation, changes and removal on a disposable reserved record. Existing records and parent DNS stay protected. |
 | ECS revision deregistration | AWS evaluates `ecs:DeregisterTaskDefinition` against all revisions. Granting it directly would also cover unrelated task definitions. Deletion of an inactive owned revision is a different permission. Keep retirement open in the shared account. |
-| Lambda mapping creation and tagging | IAM can check the destination function on creation. The source queue is outside that check. A wildcard `lambda:TagResource` grant for new mapping UUIDs could claim an existing untagged mapping. Keep both direct checks open. This limitation concerns event source mappings. Ordinary function deployment and public URLs have separate grants. |
+| Lambda mapping creation and tagging | Check the worker's direct creation grant, the function's queue access and the tag-on-create dependency. Report any exposure of unrelated mappings even when the owned queue works. This issue is specific to event source mappings. Ordinary function deployment and public URLs use separate grants. |
 
-A new run needs current employee-role evidence for the paths it exercises. Never report the entire permission set verified from one public URL test, a partial diagnostic, the optional employee API or an earlier release.
+A new run needs current employee-role evidence for the paths it exercises. Keep proof of each successful action tied to its caller, release and policy versions.

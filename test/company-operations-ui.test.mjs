@@ -5,7 +5,6 @@ import { chromium } from 'playwright-core';
 import { hashPassword } from '../src/auth.mjs';
 import { createCloudHandler } from '../src/cloud-api.mjs';
 import { createCompanyService } from '../src/company-service.mjs';
-import { recordApplicationDenial } from '../src/company-activity.mjs';
 import { eventRows, withEmployeeTurn } from '../src/company-events.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { observeNativeTurn } from '../src/native-activity.mjs';
@@ -94,9 +93,10 @@ test('Activity separates shell exits from observed AWS requests and opens the em
   const reported=rows.filter({hasText:'2 AWS denials observed'});
   await reported.waitFor();
   assert.match(await reported.innerText(),/Exit code 0[\s\S]*\d+ ms/);
-  await recordApplicationDenial({records,actor:'ceo',op:'application.service',requestId:randomUUID(),
-    error:{status:403,awsDenial:{action:'ecs:CreateService',iamAction:'iam:PassRole',reasonCode:'access_denied',
-      awsRequestId:'aws-0123456789abcdef'}}});
+  // Existing deployments can retain historical denials from the former API path.
+  await records.transact(eventRows('aws.denied',{actor:'ceo',employeeId:'ceo',status:'denied',
+    action:'iam:PassRole',apiAction:'ecs:CreateService',actionSource:'iam',reasonCode:'access_denied',
+    awsRequestId:'aws-0123456789abcdef'},randomUUID()));
   await view('AWS permission failures');
   await page.getByRole('heading',{name:'AWS permission failures'}).waitFor();
   await page.getByText('AWS request ID unavailable').waitFor();

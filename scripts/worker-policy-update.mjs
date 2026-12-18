@@ -24,7 +24,7 @@ export function buildWorkerPolicyUpdate({
   check(role?.Type === 'AWS::IAM::Role' && task?.Type === 'AWS::ECS::TaskDefinition',
     'Expected the hosted employee role and task.');
   const { account, region, resourceNamePrefix, factoryScopedNames, projectDns } = config;
-  const target = { account, region, resourceNamePrefix, factoryScopedNames, projectDns, scope, allowEcsPlacement:config.allowEcsPlacement };
+  const target = { account, region, resourceNamePrefix, factoryScopedNames, projectDns, scope, permissionsBoundaryArn:config.permissionsBoundaryArn };
   const path = 'arn:aws:iam::' + account + ':policy/factory/' + scope + '/' +
     infrastructureNames(scope, config).label('employee') + '-';
   check(Array.isArray(previousPolicyArns) && previousPolicyArns.length > 0 && previousPolicyArns.length <= 10 &&
@@ -53,6 +53,11 @@ export function buildWorkerPolicyUpdate({
   try {
     const provenance = { tags, overrides: { WorkerRole: prior } };
     const expected = synthHosted(config, provenance, outdir).template.Resources;
+    // A policy-only release cannot retire the old API's privileges or update its image.
+    check(isDeepStrictEqual(template.Resources.ManagerRole?.Properties.Policies,expected.ManagerRole.Properties.Policies) &&
+      template.Resources.ManagerRole?.Properties.ManagedPolicyArns === undefined &&
+      isDeepStrictEqual(template.Resources.ManagerFn?.Properties.Environment,expected.ManagerFn.Properties.Environment),
+      'Employee API drift or obsolete provisioning grants. Use a full hosted rollout.');
     check(isDeepStrictEqual(task, expected.WorkerTask), 'Employee task or configuration drifted.');
     check(isDeepStrictEqual(expected.WorkerRole.Properties.ManagedPolicyArns, policies.map(p => p.arn)),
       'Generated policies disagree with the hosted release.');
