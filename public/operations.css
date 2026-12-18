@@ -32,6 +32,20 @@
 .badge.standby, .badge.unreported { color: var(--soft); background: var(--paper); border-color: var(--line); }
 .agenda-summary .item-line .badge { margin-left: auto; }
 .agenda-detail > .badge { margin-bottom: 10px; }
+.employee-notebook { min-width:0; overflow-wrap:anywhere; }
+.employee-notebook p { margin:0; }
+.employee-notebook p + p:not(.sub) { margin-top:.65rem; }
+.employee-notebook pre {
+  max-height:44vh;
+  margin:.75rem 0 0;
+  padding:.7rem 0 0;
+  border-top:1px solid var(--line);
+  font:inherit;
+  line-height:1.55;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  overflow:auto;
+}
 .work-summary { font-size: .875rem; overflow-wrap: anywhere; }
 .work-summary .details { margin: 8px 0 12px; gap: 4px 10px; }
 .work-summary ul { margin: 0; padding-left: 1.15rem; }

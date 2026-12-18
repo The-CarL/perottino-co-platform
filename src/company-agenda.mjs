@@ -313,10 +313,16 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     if ([nextWakeAt,personalWakeAt].some(time=>time!==null && (!Number.isSafeInteger(time) || time<0 || time>8640000000000000)))
       throw problem(400,'Invalid next wake time.');
     const eventDriven=input.eventDriven===true;
-    const snapshot = {...(eventDriven && {eventDriven}),...agendaProgress(input),focus:text(input.focus,2000,'focus',true), goals:list(input.goals,40,'goals'),
+    const {checkpointVersion,turnInputAt}=input;
+    if (checkpointVersion!==undefined && (!Number.isSafeInteger(checkpointVersion) || checkpointVersion<0))
+      throw problem(400,'Invalid workspace checkpoint version.');
+    if (turnInputAt!==undefined && (typeof turnInputAt!=='string' || !Number.isFinite(Date.parse(turnInputAt)) ||
+        new Date(turnInputAt).toISOString()!==turnInputAt)) throw problem(400,'Invalid turn input time.');
+    const checkpoint=checkpointVersion===undefined ? {} : {checkpointVersion};
+    const snapshot = {...checkpoint,...(eventDriven && {eventDriven}),...agendaProgress(input),focus:text(input.focus,2000,'focus',true), goals:list(input.goals,40,'goals'),
       tasks:list(input.tasks,80,'tasks'), nextWakeAt,...(input.personalWakeAt!==undefined && {personalWakeAt}),
       ...(input.waitingForDirection !== undefined && {waitingForDirection:directionWait(input.waitingForDirection,eventDriven)})};
-    const entry = {decision:text(input.decision,2000,'decision'), reason:text(input.reason,2000,'reason'),
+    const entry = {...checkpoint,...(turnInputAt && {turnInputAt}),decision:text(input.decision,2000,'decision'), reason:text(input.reason,2000,'reason'),
       evidence:list(input.evidence ?? [],16,'evidence')};
     if (snapshot.waitingForDirection) entry.requestedDirection=true;
     if (input.deferral !== undefined) {
@@ -343,6 +349,18 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     }
     const previous = await replay();
     if (previous) return previous;
+    // The archive is already durable. Link its revision to the actual receipt
+    // atomically. On a lost response, replay above wins even after a later save.
+    let checkpointGuard;
+    if (checkpointVersion!==undefined) {
+      const pointer=await records.get('workspace-checkpoint',actor);
+      if ((pointer?.revision ?? 0)!==checkpointVersion) {
+        const raced=await replay();
+        if (raced) return raced;
+        throw problem(409,'Workspace changed before the delivery was confirmed.');
+      }
+      checkpointGuard={pk:'workspace-checkpoint',sk:actor,expect:pointer?.version ?? null,checkOnly:true,value:null};
+    }
     const pk = 'agenda#'+actor;
     const row = await records.get(pk,'current');
     if ((row?.revision ?? 0) !== expectedRevision) {
@@ -357,6 +375,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     const revision = expectedRevision+1;
     const at = new Date(now()).toISOString();
     const agenda = {employeeId:actor,revision,...(row?.waitingForDirection!==undefined && {waitingForDirection:directionWait(row.waitingForDirection,eventDriven)}),
+      ...(row?.checkpointVersion!==undefined && {checkpointVersion:row.checkpointVersion}),
       ...snapshot,personalWakeAt,updatedAt:at};
     carryPlan(row,agenda);
     // nextWakeAt remains the earliest timer for older residents and the owner
@@ -371,13 +390,14 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     };
     if (input.terminal && !terminalReceiptWrites) throw problem(400,'Terminal receipts require the company journal.');
     const terminal = input.terminal ? await terminalReceiptWrites(records,actor,requestId,input.terminal,
-      {revision,nextWakeAt:agenda.nextWakeAt,finished:true}) : [];
+      {revision,nextWakeAt:agenda.nextWakeAt,finished:true,...checkpoint}) : [];
     // Only an explicit direction request needs a route check. An unrelated
     // checkpoint carries the current wait forward for the next pulse to route.
     const guard = () => directionGuard(records,employee,actor,snapshot.waitingForDirection.managerId);
     const route = snapshot.waitingForDirection && await guard();
     const changes = reference => [
       ...terminal,
+      ...(checkpointGuard ? [checkpointGuard] : []),
       ...(route ? [route] : []),
       write(actor,row,{...agenda,pollOrder,progress,...(row?.parkedTurns && {parkedTurns:row.parkedTurns})}),
       {pk:'agenda-history#'+actor,sk:entryKey(revision),expect:null,value:{revision,at,...entry,...(reference && {source:reference})}},
@@ -387,7 +407,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
       },requestId),
     ];
     if (delivery) {
-      try { await finishDelivery(actor,{...delivery,deferral:entry.deferral},changes); }
+      try { await finishDelivery(actor,{...delivery,...(turnInputAt && {turnInputAt}),deferral:entry.deferral},changes); }
       catch (error) {
         const raced = await replay();
         if (raced) return raced;

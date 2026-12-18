@@ -479,17 +479,20 @@ export async function openEmployeeWorkspace({base,employeeId,signal,execute,iden
           restored=true;
           operationEvent('resident.restore',{...identity,...result});
         } catch (error) {
-          operationFailure('resident.restore',{...identity,reason:'checkpoint_unavailable'});
-          if (error.code==='MANAGER_DENIED') throw error;
+          operationFailure('resident.restore',{...identity,reason:'checkpoint_unavailable',httpStatus:error.status});
+          // Leave the workspace closed. The employee's ordinary pulse retry
+          // releases any claim and retries restoration before the next turn.
+          throw error;
         }
       }
       await workspace.setEnabled(true);
       enabled=true;
     },
     async onCheckpoint({signal,reason}) {
-      if (!restored) return;
+      if (!restored) throw Object.assign(new Error('Workspace has not been restored.'),{status:409});
       const result=await checkpoint.save(signal);
       if (result.saved || result.skipped) operationEvent('resident.checkpoint',{...identity,reason,...result});
+      return result.version;
     },
     async close() {
       inboxActive=enabled=false;

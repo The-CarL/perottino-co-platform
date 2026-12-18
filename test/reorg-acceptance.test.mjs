@@ -85,6 +85,9 @@ async function reviewAndMove({store,run,hire}) {
   const recipient = await hire(director,'Lead','recipient');
   const {conversation:{id:conversationId}} = await run(director,'conversations.dm',{peerId:lead});
   const {message} = await run(director,'messages.post',{conversationId,requestId:'context',text:'Ship on Friday.',informational:true});
+  const {delivery:context} = await run(lead,'deliveries.claim',{workerId:'lead'});
+  assert.equal(context.messageId,message.id);
+  await run(lead,'deliveries.ack',context);
   await run(lead,'memory.save',{conversationId,requestId:'remember',text:'Release date',sourceMessageId:message.id});
   const {message:question} = await run(lead,'messages.post',{conversationId,requestId:'question',text:'Which region?'});
   const {delivery} = await run(director,'deliveries.claim',{workerId:'manager'});

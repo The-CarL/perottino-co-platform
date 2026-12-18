@@ -39,6 +39,34 @@ test('native reply accepts only text and targets only a replyable delivery',()=>
   assert.deepEqual(checkCompanyDecision({op:'reply',input}).input,input);
 });
 
+test('retrying a confirmed message without retired flags preserves the original receipt and distinct recipients',async t=>{
+  const {execute,pulse}=fixture(t);
+  const {conversation}=await execute('owner','conversations.dm',{peerId:'ceo'});
+  await execute('owner','messages.post',{conversationId:conversation.id,text:'Share findings.',requestId:'start'});
+  const group={title:'Findings',members:['lead','other'],text:'Ready for review.'};
+  const direct={peerId:'lead',text:'I shared the findings.'};
+  let initial,post,dm;
+  await assert.rejects(pulse(async tool=>{
+    initial=await tool('group.create',{...group,responders:[],informational:true});
+    assert.ok(initial.conversationId);
+    post=await tool('group.send',{conversationId:initial.conversationId,text:'See notes.',responders:[],informational:true});
+    dm=await tool('dm.send',{...direct,informational:true});
+    assert.ok(post.messageId && dm.messageId);
+    throw Error('Interrupted after send');
+  }),/Interrupted after send/);
+  t.mock.timers.tick(61000);
+  assert.equal(await pulse(async tool=>{
+    assert.deepEqual(await tool('group.create',group),initial);
+    const followup={conversationId:initial.conversationId,text:'See notes.'};
+    assert.deepEqual(await tool('group.send',followup),post);
+    assert.deepEqual(await tool('dm.send',direct),dm);
+    const targeted=await tool('group.send',{...followup,responders:['other']});
+    assert.ok(targeted.messageId && targeted.messageId!==post.messageId);
+  }),'worked');
+  const {messages}=await execute('ceo','messages.list',{conversationId:initial.conversationId});
+  assert.deepEqual(messages.map(row=>row.responders),[[],[],['other']]);
+});
+
 for (const channel of ['dm','group']) for (const sender of ['owner','lead']) {
   test('native reply preserves the original '+channel+' from '+sender+' after losing a post receipt',async t=>{
     const {execute,pulse}=fixture(t);

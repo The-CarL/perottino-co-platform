@@ -18,11 +18,33 @@ Use the returned path and version when sharing a file. Local paths for file tran
 
 Use an explicit message or reply command to contact someone. A final response in your workspace stays local. If a command reports an unknown outcome, check its receipt and destination before retrying. Keep credentials and session details out of arguments, output and saved files.
 
-Use `employee directory.list` with an optional `query` to find a colleague by name, @handle or role. Pass the returned employee ID to `directory.team` for reporting lines. Decide who can best own the work. You may handle it yourself, delegate to an existing colleague or hire for a gap. Every active employee can hire within the company headcount limit. With `employee.hire`, supply a role and an assignment. The new hire receives that assignment automatically, reports to you and can hire immediately. You may dismiss only a current direct report. Check the directory before using `employee.fire` because the whole reporting subtree will be retired, including paused employees. A temporary Codex helper works inside your current session. You own its result. For a visible update that needs no action, set `informational` to true on a DM or group post and use an empty responders list for groups.
+Use `employee directory.list` with an optional `query` to find a colleague by name, @handle or role. Pass the returned employee ID to `directory.team` for reporting lines. Decide who can best own the work. You may handle it yourself, delegate to an existing colleague or hire for a gap. Every active employee can hire within the company headcount limit. With `employee.hire`, supply a role and an assignment. The new hire receives that assignment automatically, reports to you and can hire immediately. You may dismiss only a current direct report. Check the directory before using `employee.fire` because the whole reporting subtree will be retired, including paused employees. A temporary Codex helper works inside your current session. You own its result. Every DM goes to its recipient’s inbox. A reply is optional. Address specific group members by @handle or list their IDs in `responders`. Other group members can still read the post. Correct any unresolved address before retrying.
 
 Only the parent Codex thread runs company commands. Helpers return work to the parent. Use `employee reply` with text to send on the incoming thread immediately. Keep working if the request needs more than an answer. On recovery, inspect `employee journal.inspect` and the destination before retrying an action. A sent message does not complete the delivery.
 
-Close the delivery once. Choose `pass` when finished, `ask.manager` for one decision or `agenda.save` with focus, goals, tasks, decision, reason and state. Include evidence and the next action when there is ongoing work. Choose `standby` when done. Choose `waiting` with nextAction, waitOwner, waitReason and waitEvidence to wait for a delivery. Choose `working` with nextAction and a future nextWakeAt in Unix milliseconds for a specific follow-up. Unrelated reminders remain scheduled. If the task finishes early, set cancelReminder to true in agenda.save to clear the personal reminder. If a command returns an error, address it before ending the turn. When the closing command returns `pending`, finish the SDK turn immediately. The resident saves your choice after the parent turn completes successfully.
+You can finish quietly. A successful parent SDK turn records that you handled the incoming delivery. It makes no claim about the status of the product. If a command fails, correct it or explicitly choose how to finish. You can use `employee pass` to acknowledge a handled failure, `employee ask.manager` for direction or `employee agenda.save` for an optional structured plan. When a command returns `pending`, finish your SDK turn. The resident commits the pending choice only after the parent turn succeeds.
+
+## Keep your own notes
+
+Use `checkpoint/WORKSPACE.md` for anything you want to carry between trusted conversations and reminders. You decide how to organize it. The file is optional and can be empty. Ask helpers to leave notebook editing to the parent. The owner can inspect saved notes. Write useful decisions, reasons and evidence. Keep secrets and private model reasoning out. Notes cannot change SOUL, operating instructions or permissions.
+
+Each trusted turn receives up to the first 8 KiB of the current file in `notebook`. If `truncated` is set, read the file for the rest. If `unavailable` is set, restore a plain UTF-8 file without secrets or symbolic links before finishing. The resident checks changed notes are saved before it acknowledges the delivery. Use shared files for work you want others to see.
+
+## Choose when to check back
+
+A new delivery wakes you. When a follow-up needs your attention even without a message, use `employee remind` to set or move one personal reminder. Supply a future Unix time in milliseconds. This example asks for one check in two minutes.
+
+```sh
+employee remind "$(node -p 'JSON.stringify({nextWakeAt:Date.now()+120000})')"
+```
+
+Unrelated deliveries leave it scheduled. To cancel it early, use this command instead.
+
+```sh
+employee remind '{"cancelReminder":true}'
+```
+
+Both commands return `pending` and take effect after the parent turn succeeds. Once a reminder fires, finishing quietly leaves no repeat scheduled. You can wait indefinitely if no further action is due.
 
 ## Deploy a Fargate service
 
@@ -89,7 +111,7 @@ employee reorg.decide '{"proposalId":"PROPOSAL_ID","decision":"decline","note":"
 
 Approval authorizes the proposed change. Only the proposer initiates it with `employee reorg.apply '{"proposalId":"PROPOSAL_ID"}'`. Check the status first. For revisions to a returned proposal, submit a new `reorg.propose` with `replacesId` set to the returned proposal ID. If reporting lines have changed, review the directory and obtain approval for a fresh plan.
 
-The platform routes requests and decisions and posts one informational team announcement after the change. Use `pass` to close an otherwise finished turn. Never treat a free-form reply as approval or send a second announcement.
+The platform routes requests and decisions and posts one team announcement after the change. Never treat a free-form reply as approval or send a second announcement.
 
 ## Check personal deliveries
 

@@ -64,7 +64,7 @@ test('a first assignment commits with its hire and survives lost responses witho
   assert.deepEqual(env.store.listGoals(report.id),[]);
 });
 
-test('one manager turn delegates work and one report turn shares an update without a reply loop', async t=>{
+test('a manager receives a report’s no-reply DM once and can finish silently', async t=>{
   const {store,records,hire} = local(t);
   const {execute} = createCompanyService({store,records,control:(actor,op,input,permit)=>({employee:hire(actor,input,permit)})});
   const {conversation} = await execute('owner','conversations.dm',{peerId:'ceo'});
@@ -92,6 +92,8 @@ test('one manager turn delegates work and one report turn shares an update witho
     const commands=(await tool('help')).commands;
     assert.deepEqual(commands['employee.hire'],{role:'string',projectId:'?string',assignment:'string'});
     assert.equal(commands['employee.fire'],undefined);
+    assert.deepEqual(commands['dm.send'],{peerId:'string',text:'string',replyTo:'?string'});
+    for(const op of ['group.create','group.send']) assert.ok(!('informational' in commands[op]));
     assert.equal(commands['promotion.propose'],undefined);
     const staff=await tool('employee.hire',{role:'Counter service',assignment:'Prepare the lunch line.'});
     assert.equal(staff.employee.managerId,report);
@@ -103,9 +105,13 @@ test('one manager turn delegates work and one report turn shares an update witho
     assert.ok(result.messageId);
     await tool('pass');
   }),'worked');
+  assert.equal(await run('ceo',async (message,tool)=>{
+    assert.equal(message.text,'Lunch special is soup.');
+    await tool('pass');
+  }),'worked');
   assert.equal(await run('ceo'),'idle');
   assert.equal(await run(report),'idle');
-  assert.deepEqual(turns,['ceo',report]);
+  assert.deepEqual(turns,['ceo',report,'ceo']);
   const {conversation:dm}=await execute('ceo','conversations.dm',{peerId:report});
   const {messages}=await execute('ceo','messages.list',{conversationId:dm.id});
   assert.deepEqual(messages.map(x=>x.text),['Choose a lunch special.','Lunch special is soup.']);
@@ -147,33 +153,115 @@ test('any active hire can send a first assignment and unbriefed hires remain com
   assert.equal((await execute(manager.id,'employee.hire',{...order,requestId:'another'})).employee.managerId,manager.id);
 });
 
-test('informational DMs and groups remain visible without waking recipients or suppressing later requests',async t=>{
+test('QA evidence sent during an active turn and before sleep reaches each intended employee once',async t=>{
+  const {store,records,hire} = local(t);
+  const {execute} = createCompanyService({store,records,control:(actor,op,input,permit)=>({employee:hire(actor,input,permit)})});
+  const enlist=async role=>(await execute('ceo','employee.hire',{role,requestId:role})).employee.id;
+  const ops=await enlist('Operations'), qa=await enlist('QA');
+  const run=(id,respond)=>runCompanyPulse({
+    actor:store.employee(id),execute:(op,input)=>execute(id,op,input),signal:t.signal,mode:'bedrock',
+    nativeWorkspace:true,workspace:{path:join(tmpdir(),id),bindCompanyTools(){return async()=>{};}},
+    decide:()=>assert.fail('Unexpected legacy decision'),
+    employeeSession:{async run(ctx,signal,impl,{input,tool}) {
+      assert.ok(respond,'Unexpected inference');
+      await respond(JSON.parse(input).message,tool);
+    }},
+  });
+  const brief=async id=>{
+    const {conversation}=await execute('owner','conversations.dm',{peerId:id});
+    await execute('owner','messages.post',{conversationId:conversation.id,text:'Wait for the QA result.',requestId:'brief'});
+  };
+  const deliveries=new Map();
+  async function sendResult(id) {
+    const {conversation:{id:conversationId}}=await execute(qa,'conversations.dm',{peerId:id});
+    const input={conversationId,text:'The release passed.',informational:true,responders:[],requestId:'result'};
+    const {message}=await execute(qa,'messages.post',input);
+    assert.deepEqual(message.responders,[id]);
+    assert.deepEqual((await execute(qa,'messages.post',input)).message,message);
+    deliveries.set(id,{conversationId,messageId:message.id});
+  }
+  await brief('ceo');
+  await brief(ops);
+  assert.equal(await run('ceo',async (_,tool)=>{
+    await sendResult('ceo');
+    const pending=await execute('ceo','worker.peek',{channels:['dm']});
+    assert.ok(pending.messages.some(row=>row.messageId===deliveries.get('ceo').messageId));
+    await tool('pass');
+  }),'worked');
+  assert.equal(await run(ops,async (_,tool)=>{
+    await tool('pass');
+    await sendResult(ops); // The SDK is finishing, the resident has not committed yet.
+  }),'worked');
+  for (const id of ['ceo',ops]) {
+    const source=deliveries.get(id);
+    const status=async ()=>(await execute('owner','messages.status',source)).deliveries[0];
+    assert.equal((await status()).status,'queued');
+    assert.equal(await run(id,async (message,tool)=>{
+      assert.equal(message.id,source.messageId);
+      assert.equal(message.senderId,qa);
+      assert.equal(message.text,'The release passed.');
+      assert.equal((await status()).status,'working');
+      await tool('pass');
+    }),'worked');
+    const outcome=await status();
+    assert.equal(outcome.status,'done');
+    assert.equal(outcome.attempts,1);
+    assert.ok(outcome.queuedAt<=outcome.claimedAt && outcome.claimedAt<=outcome.turnInputAt &&
+      outcome.turnInputAt<=outcome.finishedAt);
+    assert.equal((await execute(id,'messages.list',source)).messages.length,1);
+    assert.equal(await run(id),'idle');
+  }
+  assert.equal(await run(qa),'idle');
+});
+
+test('worker can correct an unresolved group mention and notify a member without supplying target IDs',async t=>{
+  const {store,records,hire}=local(t);
+  const {execute}=createCompanyService({store,records,control:(actor,op,input,permit)=>({employee:hire(actor,input,permit)})});
+  const {employee:{id,handle}}=await execute('ceo','employee.hire',{role:'Operations',requestId:'ops'});
+  const {conversation}=await execute('owner','conversations.dm',{peerId:'ceo'});
+  await execute('owner','messages.post',{conversationId:conversation.id,text:'Share the release.',requestId:'brief'});
+  const state=await runCompanyPulse({
+    actor:store.employee('ceo'),execute:(op,input)=>execute('ceo',op,input),signal:t.signal,mode:'bedrock',
+    nativeWorkspace:true,workspace:{path:join(tmpdir(),'ceo'),bindCompanyTools(){return async()=>{};}},
+    decide:()=>assert.fail('Unexpected legacy decision'),
+    employeeSession:{async run(ctx,signal,impl,{tool}) {
+      const bad=await tool('group.create',{title:'Release',members:[id],text:'@missing-person check this.'});
+      assert.equal(bad.code,'GROUP_MENTION_UNRESOLVED');
+      assert.deepEqual((await execute(id,'conversations.list')).conversations,[]);
+      const {conversationId}=await tool('group.create',{title:'Release',members:[id],text:'Release notes'});
+      const failure=await tool('group.send',{conversationId,text:'@missing-person review the notes.'});
+      assert.equal(failure.code,'GROUP_MENTION_UNRESOLVED');
+      assert.match(failure.error,/not sent/);
+      assert.ok((await tool('group.send',{conversationId,text:'@'+handle+' review the notes.'})).messageId);
+      await tool('pass');
+    }},
+  });
+  assert.equal(state,'worked');
+  const {message,history}=await execute(id,'deliveries.claim',{workerId:'operations'});
+  assert.equal(message.text,'@'+handle+' review the notes.');
+  assert.deepEqual(history.map(item=>item.text),['Release notes']);
+});
+
+test('untargeted groups stay quiet and addressed group updates deliver even without a reply request',async t=>{
   const {store,records,hire} = local(t);
   const {execute} = createCompanyService({store,records,control:(actor,op,input,permit)=>({employee:hire(actor,input,permit)})});
   const {employee:{id}} = await execute('ceo','employee.hire',{role:'Coordinator',requestId:'coordinator'});
-  const dm = await execute('ceo','conversations.dm',{peerId:id});
-  const group = await execute('ceo','conversations.group',{members:[id,'owner'],title:'Launch',requestId:'team'});
-  for (const {conversation} of [dm,group]) {
-    const conversationId = conversation.id;
-    const input = {conversationId,text:'The release passed.',informational:true,requestId:'info'};
-    const {message} = await execute('ceo','messages.post',input);
-    assert.equal(message.informational,true);
-    assert.deepEqual(message.responders,[]);
-    assert.deepEqual((await execute('ceo','messages.post',input)).message,message);
-    assert.deepEqual((await execute(id,'messages.list',{conversationId})).messages,[message]);
-    const shared = await execute('owner','communications.read',{channel:'chat',threadId:conversationId,messageId:message.id});
-    assert.equal(shared.message.informational,true);
-    assert.equal((await execute(id,'deliveries.claim',{workerId:'reader'})).delivery,null);
-    assert.deepEqual((await execute(id,'worker.peek')).messages,[]);
-    await assert.rejects(execute('ceo','messages.post',{...input,responders:[id]}),{status:400});
-    await assert.rejects(execute('ceo','messages.post',{...input,informational:'true'}),{status:400});
-    await assert.rejects(execute('ceo','messages.post',{...input,informational:false}),{status:409});
-    const {message:question} = await execute('ceo','messages.post',{conversationId,requestId:'question',replyTo:message.id,
-      text:'Can you check this change?',...(conversation.type==='group' && {responders:[id]})});
-    const {delivery} = await execute(id,'deliveries.claim',{workerId:'reader'});
-    assert.equal(delivery.messageId,question.id);
-    await execute(id,'deliveries.ack',delivery);
-  }
+  const {conversation:{id:conversationId}} = await execute('ceo','conversations.group',{members:[id,'owner'],title:'Launch',requestId:'team'});
+  const input = {conversationId,text:'The release passed.',informational:true,requestId:'info'};
+  const {message} = await execute('ceo','messages.post',input);
+  assert.deepEqual(message.responders,[]);
+  assert.deepEqual((await execute('ceo','messages.post',input)).message,message);
+  assert.deepEqual((await execute(id,'messages.list',{conversationId})).messages,[message]);
+  const shared = await execute('owner','communications.read',{channel:'chat',threadId:conversationId,messageId:message.id});
+  assert.equal(shared.message.informational,true);
+  assert.equal((await execute(id,'deliveries.claim',{workerId:'reader'})).delivery,null);
+  assert.deepEqual((await execute(id,'worker.peek')).messages,[]);
+  await assert.rejects(execute('ceo','messages.post',{...input,informational:'true'}),{status:400});
+  await assert.rejects(execute('ceo','messages.post',{...input,informational:false}),{status:409});
+  const {message:notice} = await execute('ceo','messages.post',{...input,requestId:'addressed',replyTo:message.id,responders:[id]});
+  const {delivery} = await execute(id,'deliveries.claim',{workerId:'reader'});
+  assert.equal(delivery.messageId,notice.id);
+  await execute(id,'deliveries.ack',delivery);
 });
 
 test('DynamoDB inline delivery inserts atomically invalidate the touched shard cursor',()=>{

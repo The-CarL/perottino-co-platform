@@ -151,7 +151,7 @@ test('failed or truncated turns record a failure, discard local context and allo
   assert.equal(usage.length,4);
 });
 
-test('model prose without an explicit delivery result discards the session but counts the spend',async t=>{
+test('unresolved employee tool failure discards the SDK session but counts the spend',async t=>{
   const {run,clients,protocol,usage,turns}=await fixture(t);
   let handled=false;
   protocol.isHandled=()=>handled;

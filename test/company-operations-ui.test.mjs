@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { hashPassword } from '../src/auth.mjs';
@@ -33,6 +34,74 @@ async function ownerPortal(t,company) {
     ![...document.querySelectorAll('dialog[open]')].some(dialog=>dialog.scrollWidth>dialog.clientWidth)));
   return {origin,page,errors,button,fits};
 }
+
+test('the employee profile shows only audited, escaped notebook snapshots and the owner can follow delivery receipts',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const people=['ceo','dev'].map(id=>({id,handle:id,name:id==='dev' ? 'Dev Worker' : 'Riley Chen',
+    role:'Employee',desiredState:'active',managerId:id==='dev' ? 'ceo' : null}));
+  const store={listEmployees:()=>people,employee:id=>people.find(person=>person.id===id)};
+  const saved=new Map();
+  const blobs={put:(id,data)=>saved.set(id,data),get:id=>saved.get(id)};
+  const company=createCompanyService({records,store,adapters:{blobs}});
+  const read=(actor='owner',args={})=>company.execute(actor,'admin.notebook',{employeeId:'dev',...args});
+  const save=(expectedVersion,text)=>company.execute('dev','worker.checkpoint.save',{expectedVersion,
+    contentBase64:gzipSync(JSON.stringify({format:1,files:[['scratch.md','unrelated notes'],['WORKSPACE.md',text]]})).toString('base64')});
+  for (const employee of people) await assert.rejects(read(employee.id),{status:403});
+  await assert.rejects(read('owner',{path:'scratch.md'}),{status:400});
+  await assert.rejects(read('owner',{employeeId:'missing'}),{status:404});
+  assert.equal((await read()).notebook.present,false);
+  const note='Plan for Tuesday\n<img src=x> '+ 'x'.repeat(280);
+  await save(0,note);
+  const result=await read();
+  assert.equal(result.notebook.text,note);
+  assert.doesNotMatch(JSON.stringify(result),/unrelated notes|contentBase64|sha256|scratch\.md/);
+  const audit=(await records.list('company-events')).items.filter(event=>event.kind==='admin.notebook.read');
+  assert.equal(audit.length,2);
+  assert.ok(audit.every(event=>event.actor==='owner' && event.employeeId==='dev'));
+  assert.doesNotMatch(JSON.stringify(audit),/Tuesday|unrelated notes/);
+  const denied=createCompanyService({records:{...records,transact:async()=>false},store,
+    adapters:{blobs:{get:async()=>assert.fail('Read without a successful audit')}}});
+  await assert.rejects(denied.execute('owner','admin.notebook',{employeeId:'dev'}),{status:503,message:/record access/});
+
+  const {origin,page,button,fits,errors}=await ownerPortal(t,company);
+  await page.goto(origin+'/chat#agenda?employeeId=dev');
+  const notes=page.locator('.employee-notebook');
+  await notes.getByText(/Snapshot 1/).waitFor();
+  assert.equal(await notes.locator('pre').textContent(),note);
+  assert.equal(await notes.locator('img,textarea,input,a').count(),0);
+  await fits();
+  await page.setViewportSize({width:360,height:740});
+  await fits();
+  await save(1,'');
+  await button('Refresh saved notebook').click();
+  await notes.getByText('The saved notebook is empty.').waitFor();
+  await save(2,'a'.repeat(65535)+'🌎');
+  await button('Refresh saved notebook').click();
+  await notes.getByText(/Excerpt from the beginning/).waitFor();
+  assert.equal((await notes.locator('pre').textContent()).length,65535);
+  await fits();
+  saved.clear();
+  await button('Refresh saved notebook').click();
+  await notes.getByText(/Saved notes are unavailable/).waitFor();
+  assert.equal(await notes.locator('pre').count(),0);
+
+  const {conversation}=await company.execute('ceo','conversations.dm',{peerId:'dev'});
+  const {message}=await company.execute('ceo','messages.post',{conversationId:conversation.id,requestId:'updates',text:'Ready to publish.'});
+  await page.goto(origin+'/chat#chat');
+  const card=page.locator('[data-feed-id="'+message.id+'"]');
+  await card.getByText('Queued · Dev Worker').click();
+  await card.getByText('Queued',{exact:true}).waitFor();
+  const {delivery}=await company.execute('dev','deliveries.claim',{workerId:'resident'});
+  await card.getByText('Refresh delivery').click();
+  await card.getByText('Worker claimed').waitFor();
+  await company.execute('dev','deliveries.ack',{conversationId:conversation.id,messageId:message.id,token:delivery.token});
+  await card.getByText('Refresh delivery').click();
+  await card.getByText('Processing completed').waitFor();
+  assert.equal(await card.getByText('Turn input',{exact:true}).count(),0);
+  await fits();
+  assert.deepEqual(errors,[]);
+});
 
 test('Activity separates shell exits from observed AWS requests and opens the employee decision on demand',async t=>{
   const records=makeSqliteRecords({filename:':memory:'});

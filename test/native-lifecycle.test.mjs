@@ -85,12 +85,12 @@ test('a progress email leaves the live SDK turn and its delivery open until pare
   assert.equal(await sent(),1);
 });
 
-for (const close of ['pass','agenda.save','ask.manager']) {
+for (const close of ['pass','remind','agenda.save','ask.manager']) {
   test('an SDK failure after preparing '+close+' retries without repeating mail or committing a stale outcome',async t=>{
     const {pulse,sent,agenda,advance}=await fixture(t);
     await assert.rejects(pulse(async({tool})=>{
       await tool('reply',progress);
-      await tool(close,close==='pass'?{}:close==='ask.manager'?{question:'Release?'}:complete);
+      await tool(close,close==='pass'?{}:close==='remind'?{nextWakeAt:Date.now()+1_000}:close==='ask.manager'?{question:'Release?'}:complete);
       throw new Error('SDK stream interrupted');
     }),/SDK stream interrupted/);
     assert.equal((await agenda()).revision,0);
@@ -111,11 +111,11 @@ for (const close of ['pass','agenda.save','ask.manager']) {
   });
 }
 
-test('replies alone cannot complete an assignment, even after three incomplete SDK turns',async t=>{
+test('successful replies survive three interrupted SDK streams without a false delivery receipt',async t=>{
   const {pulse,sent,run,advance}=await fixture(t);
-  const incomplete=async({tool})=>{await tool('reply',progress);};
+  const incomplete=async({tool})=>{await tool('reply',progress);throw new Error('Stream interrupted');};
   for(let i=0;i<2;i++) {
-    await assert.rejects(pulse(incomplete),/did not close/);
+    await assert.rejects(pulse(incomplete),/Stream interrupted/);
     advance(61000);
   }
   assert.equal(await pulse(incomplete),'deferred');

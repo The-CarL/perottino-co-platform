@@ -1020,7 +1020,7 @@ async function deliveryStatus(message) {
     messageId: message.id,
   });
   showDialog(
-    'Reply delivery',
+    'Message delivery',
     el(
       'ul',
       { class: 'rows' },
@@ -1039,6 +1039,7 @@ async function deliveryStatus(message) {
               (delivery.attempts === 1 ? '' : 's') +
               (delivery.reasonCode ? ' · ' + label(delivery.reasonCode) : ''),
           ),
+          deliveryEvents(delivery),
           delivery.turnId && el('a',{href:routeTo('activity',{turnId:delivery.turnId})},'View turn'),
         ),
       ),
@@ -1209,7 +1210,8 @@ function composer(state, c) {
     const options = c.members
       .filter((id) => id !== 'owner' && person(id)?.desiredState !== 'fired')
       .map((id) => [id, nameOf(id)]);
-    form.querySelector('#responders').append(checks('Request a reply from', 'responders', options));
+    form.querySelector('#responders').append(checks('Notify group members', 'responders', options),
+      el('small',{class:'sub'},'Select members or use @handles. Unrecognized group mentions prevent sending.'));
     for (const check of form.querySelectorAll('[name=responders]'))
       check.checked = current.responders.includes(check.value);
   }

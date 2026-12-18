@@ -39,6 +39,40 @@ function chatDelivery(pulse,reply) {
   return {channel:'chat',conversationId,messageId,token,...(reply && {reply})};
 }
 
+test('delivery closes against the saved notebook version, even across a concurrent snapshot or lost response',async t=>{
+  const {run,post,pulse,save,records,reconnect}=fixture(t);
+  await post('ceo','engineer');
+  const incoming=await pulse('engineer');
+  const args={...turn('review'),eventDriven:true,turnInputAt:new Date().toISOString(),checkpointVersion:0,
+    delivery:chatDelivery(incoming)};
+  const transact=records.transact.bind(records);
+  const pk='workspace-checkpoint',sk='engineer';
+  let raced=false;
+  records.transact=async changes=>{
+    if (!raced && changes.some(c=>c.pk===pk && c.checkOnly)) {
+      raced=true;
+      assert.equal(await transact([{pk,sk,expect:null,value:{revision:1}}]),true);
+    }
+    return transact(changes);
+  };
+  await assert.rejects(save(sk,args),status(409));
+  assert.ok(raced);
+  assert.equal((await run('owner','agenda.get',{employeeId:sk})).agenda.revision,0);
+  await assert.rejects(save(sk,{...args,checkpointVersion:-1}),status(400));
+  await assert.rejects(save(sk,{...args,checkpointVersion:2}),status(409));
+  const receipt={...args,checkpointVersion:1};
+  const saved=await save(sk,receipt);
+  assert.equal(saved.agenda.checkpointVersion,1);
+  const version=(await records.get(pk,sk)).version;
+  assert.ok(await transact([{pk,sk,expect:version,value:{revision:2}}]));
+  assert.deepEqual(await reconnect()(sk,'agenda.save',receipt),saved);
+  const entry=await getAgendaEntry(records,sk,1);
+  assert.equal(entry.turnInputAt,args.turnInputAt);
+  assert.equal(entry.checkpointVersion,1);
+  assert.equal((await pulse(sk)).inbox,undefined);
+  assert.equal((await save(sk,{...turn('later',1),eventDriven:true})).agenda.checkpointVersion,1);
+});
+
 test('a hired employee can start, choose a future wake-up and recover its own agenda without company work records', async t => {
   const {run,save,pulse,reads,reconnect,records} = fixture(t);
   const empty = await pulse('engineer');

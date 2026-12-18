@@ -8,6 +8,7 @@ import {gzip,gunzip} from 'node:zlib';
 
 const compress=promisify(gzip), decompress=promisify(gunzip);
 const packedLimit=3*1024*1024, plainLimit=8*1024*1024, fileLimit=256;
+const notebook='WORKSPACE.md';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const failure=status=>Object.assign(new Error('Workspace checkpoint failed.'),{status});
 
@@ -57,6 +58,45 @@ async function readFile(location,budget,signal) {
   } finally { await handle.close(); }
 }
 
+// The notebook is ordinary employee-authored text. Preserve the distinction
+// between a missing file (also a deliberate deletion) and a saved empty file.
+function noteView(text,limit) {
+  const source=Buffer.from(text ?? '');
+  let end=Math.min(source.length,limit);
+  while (end<source.length && (source[end]&0xc0)===0x80) end--;
+  return {path:'checkpoint/'+notebook,present:text!==undefined,text:source.toString('utf8',0,end),
+    bytes:source.length,truncated:end<source.length};
+}
+
+async function localNote(root,signal) {
+  try {
+    const text=await readFile(path.join(root,notebook),{remaining:plainLimit},signal);
+    if (text===undefined) throw failure(422);
+    return text;
+  } catch (error) {
+    if (error.code!=='ENOENT') throw error;
+  }
+}
+
+async function withCheckpoint(workspace,create,action) {
+  const base=path.resolve(workspace);
+  if (!path.isAbsolute(workspace) || base===path.parse(base).root || await realpath(base)!==base) throw failure(400);
+  return directory(base,false,root=>directory(path.join(root,'checkpoint'),create,action));
+}
+
+// Per-turn context only. A rejected local file must never reach the model,
+// but the employee can still repair it before the next committed snapshot.
+export async function readWorkspaceNote(workspace,signal) {
+  signal?.throwIfAborted();
+  try {
+    return noteView(await withCheckpoint(workspace,false,root=>localNote(root,signal)),8192);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error.code==='ENOENT') return noteView(undefined,8192);
+    return {path:'checkpoint/'+notebook,present:true,text:'',unavailable:true};
+  }
+}
+
 async function collect(root,signal) {
   const files=[], budget={remaining:plainLimit};
   let visited=0, skipped=0;
@@ -68,9 +108,11 @@ async function collect(root,signal) {
       const names=[...parts,item.name];
       const name=names.join('/'), location=path.join(parent,item.name);
       if (names.length>8 || Buffer.byteLength(name)>1024) throw failure(413);
+      if (name===notebook && !item.isFile()) throw failure(422);
       if (item.isDirectory()) await directory(location,false,child=>walk(child,names));
       else {
         const text=item.isFile() ? await readFile(location,budget,signal) : undefined;
+        if (text===undefined && name===notebook) throw failure(422);
         if (text===undefined) { skipped++; continue; }
         if (files.length>=fileLimit) throw failure(413);
         files.push([name,text]);
@@ -98,7 +140,8 @@ async function unpack(checkpoint) {
   for (const file of payload.files) {
     if (!Array.isArray(file) || file.length!==2 || typeof file[0]!=='string' || !safeText(file[1])) throw failure(400);
     const name=file[0],parts=name.split('/');
-    if (parts.length>8 || Buffer.byteLength(name)>1024 || !parts.every(allowed) || names.has(name) || folders.has(name))
+    if (parts.length>8 || (parts.length>1 && parts[0]===notebook) || Buffer.byteLength(name)>1024 ||
+        !parts.every(allowed) || names.has(name) || folders.has(name))
       throw failure(400);
     names.add(name);
     for(let i=1;i<parts.length;i++) {
@@ -108,6 +151,13 @@ async function unpack(checkpoint) {
     }
   }
   return payload.files;
+}
+
+const noteIn=files=>files.find(([name])=>name===notebook)?.[1];
+
+// Extract only the named file after validating the complete archived snapshot.
+export async function savedWorkspaceNote(checkpoint) {
+  return noteView(checkpoint===null ? undefined : noteIn(await unpack(checkpoint)),65536);
 }
 
 // Publish a fully written file with no replacement. An existing local copy
@@ -128,12 +178,8 @@ async function install(parent,[name,...rest],text,signal) {
 
 export function createWorkspaceCheckpoint({workspace,execute}) {
   if (!path.isAbsolute(workspace) || path.resolve(workspace)===path.parse(workspace).root) throw failure(400);
-  const base=path.resolve(workspace);
   let version, digest, pending;
-  async function withRoot(action) {
-    if (await realpath(base)!==base) throw failure(400);
-    return directory(base,false,root=>directory(path.join(root,'checkpoint'),true,action));
-  }
+  const withRoot=action=>withCheckpoint(workspace,true,action);
   async function restore(signal) {
     version=pending=undefined;
     const {checkpoint}=await execute('worker.checkpoint.load',{},signal);
@@ -142,6 +188,9 @@ export function createWorkspaceCheckpoint({workspace,execute}) {
     await withRoot(async root=>{
       for (const [name,text] of files)
         if (await install(root,name.split('/'),text,signal)) restored++;
+      // A partial restore can leave a pre-existing file. Do not silently
+      // adopt a conflicting local copy as the employee's saved notebook.
+      if (noteIn(files)!==undefined && await localNote(root,signal)!==noteIn(files)) throw failure(409);
     });
     version=checkpoint?.version ?? 0;
     digest=checkpoint?.sha256;
@@ -150,8 +199,14 @@ export function createWorkspaceCheckpoint({workspace,execute}) {
   async function save(signal) {
     if (version===undefined) throw failure(409);
     const {files,skipped}=await withRoot(root=>collect(root,signal));
-    const summary={files:files.length,skipped};
-    if (!files.length && !version && !pending) return {saved:false,...summary};
+    const included=noteIn(files);
+    async function confirm(saved) {
+      // A rename or removal while a snapshot was in flight must not let
+      // a turn finish with a receipt for different notes.
+      if (await withRoot(root=>localNote(root,signal))!==included) throw failure(409);
+      return {saved,files:files.length,skipped,version};
+    }
+    if (!files.length && !version && !pending) return confirm(false);
     const json=JSON.stringify({format:1,files});
     if (Buffer.byteLength(json)>plainLimit) throw failure(413);
     const bytes=await compress(json,{maxOutputLength:packedLimit});
@@ -168,8 +223,9 @@ export function createWorkspaceCheckpoint({workspace,execute}) {
       } else if ((checkpoint?.version ?? 0)!==version || checkpoint?.sha256!==digest) throw failure(409);
       pending=undefined;
     }
-    if (sha256===digest) return {saved:false,...summary};
+    if (sha256===digest) return confirm(false);
     signal?.throwIfAborted();
+    if (await withRoot(root=>localNote(root,signal))!==included) throw failure(409);
     pending=sha256;
     const {checkpoint}=await execute('worker.checkpoint.save',{
       expectedVersion:version,sha256,contentBase64:bytes.toString('base64'),
@@ -179,7 +235,7 @@ export function createWorkspaceCheckpoint({workspace,execute}) {
     version=checkpoint.version;
     digest=sha256;
     pending=undefined;
-    return {saved:true,...summary};
+    return confirm(true);
   }
 
   // A periodic snapshot and shutdown can coincide. Serialize their CAS writes.

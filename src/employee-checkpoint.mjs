@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {savedWorkspaceNote} from './workspace-checkpoint.mjs';
 
 // Keep the base64 request and response below the synchronous Lambda payload limit.
 // Bytes use the immutable storage adapter. Only this employee's private pointer
@@ -7,6 +8,17 @@ const limit=3*1024*1024;
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const metadata=({revision,sha256,size,updatedAt})=>({version:revision,sha256,size,updatedAt});
 function fail(status,message) { throw Object.assign(new Error(message),{status}); }
+
+// The owner service authorizes and audits this read. Never return another
+// checkpoint file, its object key or the raw archive to the dashboard.
+export async function employeeNotebook(records,blobs,employeeId) {
+  try {
+    const {checkpoint}=await workspaceCheckpoint(records,blobs,employeeId,'worker.checkpoint.load',{});
+    return {...await savedWorkspaceNote(checkpoint),version:checkpoint?.version ?? 0,updatedAt:checkpoint?.updatedAt ?? null};
+  } catch {
+    fail(503,'Saved notebook is unavailable.');
+  }
+}
 
 export async function workspaceCheckpoint(records,blobs,actor,op,input) {
   if (!blobs) fail(503,'Workspace checkpoint storage is unavailable.');
@@ -35,6 +47,8 @@ export async function workspaceCheckpoint(records,blobs,actor,op,input) {
   if (expectedVersion!==(prior?.revision ?? 0)) fail(409,'Workspace checkpoint changed.');
   const next={revision:expectedVersion+1,sha256,size:bytes.length,updatedAt:new Date().toISOString()};
   await blobs.put(sha256,bytes);
+  // The caller's records adapter checks the live employee generation and
+  // task binding inside this transaction, including after the blob upload.
   if (await records.transact([{pk,sk,expect:prior?.version ?? null,value:next}])) return {checkpoint:metadata(next)};
   const current=await records.get(pk,sk);
   if (current?.revision===next.revision && current.sha256===sha256) return {checkpoint:metadata(current)};

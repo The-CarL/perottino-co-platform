@@ -45,7 +45,13 @@ test('mail turns link the exact incoming message from Activity and the agenda, i
     assert.deepEqual(entry.source,source);
     if (legacy) assert.equal(entry.deferral.reasonCode,'guidance_changed');
     const feed=await owner('admin.communications',{channel:'email',threadId:source.threadId});
-    assert.ok(feed.messages.some(m=>m.id===source.messageId && m.text===body));
+    const original=feed.messages.find(m=>m.id===source.messageId);
+    assert.equal(original.text,body);
+    const [receipt]=original.deliveries;
+    assert.equal(receipt.recipientId,id);
+    assert.equal(receipt.status,legacy?'deferred':'done');
+    assert.ok(receipt.queuedAt && receipt.claimedAt && receipt.finishedAt);
+    assert.doesNotMatch(JSON.stringify(receipt),/token|requestHash|capability/);
   }
   const original=await execute('ceo','mail.send',{to:'kai@company.test',subject:'private subject',text:'First private body.',requestId:'brief'});
   await pulse('kai',()=>({op:'reply',input:{text:'Second private body.'}}));
@@ -71,6 +77,28 @@ test('mail turns link the exact incoming message from Activity and the agenda, i
   // owner instructions that unconfirmed decision was made under.
   assert.equal(await pulse('noor',()=>assert.fail('Preserve the original decision for reconciliation.')),'deferred');
   await check('noor',received,'External private body.',true);
+});
+
+test('only the owner sees worker delivery evidence for mail and inspection does not consume it',async t=>{
+  const {execute,mail,tick}=fixture(t);
+  const {threadId,messageId}=await execute('ceo','mail.send',{to:'kai@company.test',subject:'Release',text:'QA passed.',requestId:'brief'});
+  const read=async(actor='owner')=>(await execute(actor,'communications.read',{channel:'email',threadId,messageId})).message;
+  const queued=(await read()).deliveries[0];
+  assert.equal(queued.status,'queued');
+  assert.equal(queued.attempts,0);
+  assert.equal(queued.claimedAt,undefined);
+  tick();
+  const {delivery}=await mail.execute('kai','mail.claim');
+  const claimed=(await read()).deliveries[0];
+  assert.equal(claimed.status,'working');
+  assert.ok(claimed.claimedAt>queued.queuedAt);
+  assert.equal(claimed.turnInputAt,undefined);
+  const turnInputAt=new Date(tick()).toISOString();
+  await mail.finishWithAgenda('kai',{deliveryId:delivery.id,token:delivery.token,turnInputAt},()=>[]);
+  const done=(await read()).deliveries[0];
+  assert.deepEqual(done,{...claimed,status:'done',turnInputAt,finishedAt:new Date(Date.now()).toISOString()});
+  assert.equal((await read('kai')).deliveries,undefined);
+  assert.equal((await read('noor')).deliveries,undefined);
 });
 
 test('the audited owner feed shows complete correspondence while personal chats and mailbox actions stay membership-scoped', async t=>{
@@ -242,11 +270,13 @@ test('sender receipts and owner inspection expose failed processing without allo
   const {receipts}=await execute('kai','messages.receipts',source);
   assert.deepEqual(receipts[0].deliveries,expected);
   const owner=await execute('owner','messages.status',source);
-  assert.deepEqual(owner.deliveries,expected);
+  const [{queuedAt,claimedAt,finishedAt,...outcome}]=owner.deliveries;
+  assert.deepEqual([outcome],expected);
+  assert.ok(queuedAt<=claimedAt && claimedAt<=finishedAt);
   assert.equal((await records.list('company-events')).items.filter(row=>row.kind==='admin.messages.read').length,1);
   await assert.rejects(execute('lea','messages.status',source),{status:404});
   const feed=await execute('owner','admin.communications',{channel:'chat'});
-  assert.deepEqual(feed.messages[0].deliveries,expected);
+  assert.deepEqual(feed.messages[0].deliveries,owner.deliveries);
   assert.doesNotMatch(JSON.stringify(feed),/private-worker|token|expiresAt/);
   const colleague=await execute('lea','communications.read',{channel:'chat',threadId:conversationId,messageId});
   assert.equal(colleague.message.deliveries,undefined);

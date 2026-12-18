@@ -87,6 +87,12 @@ export async function mailRetry(fn) {
 // retirement. Ingress already has conditional access to mail-references.
 const retiredKey = employeeId => 'retired#'+employeeId;
 
+// Keep only the transport evidence. The lease token and message contents
+// remain private to their existing records.
+function mailOutcome(delivery,finishedAt) {
+  return {attempts:delivery.attempts, ...(delivery.claimedAt && {claimedAt:delivery.claimedAt}),finishedAt};
+}
+
 // Called only by lifecycle recovery for a confirmed, permanently fired ID.
 // Keep this bounded so a large mailbox cannot block a whole retirement sweep.
 export async function retireMailDeliveries(records,employeeId) {
@@ -101,7 +107,8 @@ export async function retireMailDeliveries(records,employeeId) {
     const msg=await records.get('mail-messages',delivery.messageId);
     if(!msg || msg.recipient!==employeeId) throw failMail(409,'Inconsistent mail delivery.');
     return [writeMail(pk,delivery.sk,null,delivery.version),
-      writeMail(msg.pk,msg.sk,{...mailValue(msg),processingStatus:'cancelled'},msg.version),
+      writeMail(msg.pk,msg.sk,{...mailValue(msg),processingStatus:'cancelled',
+        outcome:mailOutcome(delivery,new Date().toISOString())},msg.version),
       ...mailActivity('mail.processing',msg,'factory',employeeId,'cancelled','recipient_retired')];
   }));
   return await records.transact(changes.flat()) && !next;
@@ -299,11 +306,13 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
         if(!d || d.until>now()) return {delivery:null};
         const msg=await deliveryMessage(actor,d);
         if(!durable && !d.durable && d.attempts>=3) {
-          if(await records.transact([writeMail(pk,d.sk,null,d.version),writeMail('mail-failed#'+actor,d.sk,{messageId:msg.id})])) return {delivery:null};
+          if(await records.transact([writeMail(pk,d.sk,null,d.version),writeMail('mail-failed#'+actor,d.sk,
+            {messageId:msg.id,...mailOutcome(d,new Date(now()).toISOString())})])) return {delivery:null};
           return;
         }
         const token=randomUUID(),expires=now()+lease;
-        if(await commitClaim(records,[writeMail(pk,d.sk,{...mailValue(d),until:expires,token,attempts:d.attempts+1,...(durable && {durable:true})},d.version),
+        if(await commitClaim(records,[writeMail(pk,d.sk,{...mailValue(d),until:expires,token,attempts:d.attempts+1,
+            claimedAt:new Date(now()).toISOString(),...(durable && {durable:true})},d.version),
             ...(reserve ? [reserve(token,expires)] : [])]))
           return {delivery:{id:d.sk,token,threadId:msg.threadId,messageId:msg.id,createdAt:msg.createdAt,from:msg.from,to:msg.to,subject:msg.subject,text:msg.text,...attachmentFields(msg),
             senderId:msg.sender,external:msg.direction==='inbound',trustedOwner:msg.trustedOwner,canReply:msg.canReply && (msg.direction!=='inbound'||outbound!=='disabled')}};
@@ -317,23 +326,26 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     }
     activeLease(d,input.token);
     if(op==='mail.release') {
-      const ok=await records.transact([writeMail(pk,d.sk,{id:d.id,messageId:d.messageId,attempts:d.attempts,...(d.notice && {notice:d.notice}),...(d.durable && {durable:true})},d.version),...release]);
+      const ok=await records.transact([writeMail(pk,d.sk,{id:d.id,messageId:d.messageId,attempts:d.attempts,
+        ...(d.claimedAt && {claimedAt:d.claimedAt}),...(d.notice && {notice:d.notice}),...(d.durable && {durable:true})},d.version),...release]);
       if(!ok) throw failMail(409,'Mail delivery lease changed.');
       return {ok:true};
     }
     const msg=checkpoint || input.replyText!==undefined ? await deliveryMessage(actor,d) : undefined;
+    const outcome=mailOutcome(d,new Date(now()).toISOString());
     if (checkpoint && input.deferral) {
       // Receiving a message and processing it are distinct outcomes.
       const changes = [
         writeMail(pk,d.sk,null,d.version),
-        writeMail('mail-failed#'+actor,d.sk,{messageId:msg.id,...input.deferral}),
+        writeMail('mail-failed#'+actor,d.sk,{messageId:msg.id,...input.deferral,...outcome}),
         writeMail(msg.pk,msg.sk,{...mailValue(msg),processingStatus:'deferred'},msg.version),
         ...checkpoint({threadId:msg.threadId,messageId:msg.id}),
       ];
       if (!await records.transact(changes)) throw failMail(409,'Mail delivery lease changed.');
       return {ok:true};
     }
-    const done=[writeMail(pk,d.sk,null,d.version),writeMail('mail-finished#'+actor,d.sk,{token:d.token}),
+    const done=[writeMail(pk,d.sk,null,d.version),writeMail('mail-finished#'+actor,d.sk,{token:d.token,...outcome,
+      ...(checkpoint && input.turnInputAt && {turnInputAt:input.turnInputAt})}),
       ...(checkpoint ? checkpoint({threadId:msg.threadId,messageId:msg.id}) : [])];
     if(input.replyText!==undefined) {
       const result=await send(actor,'mail.reply',{threadId:msg.threadId,messageId:msg.id,text:input.replyText,requestId:'inbox-'+msg.id},{changes:done,expiresAt:d.until,agenda:Boolean(checkpoint)});
@@ -361,13 +373,29 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     if(!await records.transact(eventRows(kind,{actor:'owner',...ids},randomUUID())))
       throw failMail(503,'Could not record administrative mail access.');
   }
-  async function inspectMessage(event,run,lookup) {
+  async function ownerDelivery(msg) {
+    if (!msg.recipient) return;
+    const recipientId=msg.recipient;
+    const key=padded(Date.parse(msg.createdAt))+'#'+msg.id;
+    const pending=await records.get('mail-inbox#'+recipientId,key);
+    const done=!pending && await records.get('mail-finished#'+recipientId,key);
+    const row=pending || done || msg.outcome || await records.get('mail-failed#'+recipientId,key);
+    // Suppressed mail and some older records have no worker delivery.
+    if (!row) return;
+    const status=pending ? (pending.until>now() ? 'working' : 'queued') : done ? 'done' : msg.processingStatus || 'failed';
+    return [{recipientId,status,queuedAt:msg.createdAt,...(Number.isInteger(row.attempts) && {attempts:row.attempts}),
+      ...(row.claimedAt && {claimedAt:row.claimedAt}),...(row.turnInputAt && {turnInputAt:row.turnInputAt}),
+      ...(row.finishedAt && {finishedAt:row.finishedAt})}];
+  }
+  async function inspectMessage(event,run,lookup,admin=false) {
     const thread=await lookup(event.threadId,()=>threadFor('owner',event.threadId));
     if (!inCompanyRun(run,thread.createdAt,thread.runId)) return null;
     const msg=await records.get('mail-messages',event.messageId);
     if (!msg || msg.threadId!==thread.id) throw failMail(404,'Mail message not found.');
     if (!inCompanyRun(run,msg.createdAt)) return null;
+    const deliveries=admin && await ownerDelivery(msg);
     return {channel:'email',id:msg.id,at:event.at ?? msg.createdAt,text:msg.text,...attachmentFields(msg),senderId:msg.sender,members:thread.members,
+      ...(deliveries && {deliveries}),
       threadId:thread.id,subject:msg.subject,from:msg.from,to:msg.to,direction:msg.direction,status:msg.status,
       ...(msg.processingStatus && {processingStatus:msg.processingStatus})};
   }

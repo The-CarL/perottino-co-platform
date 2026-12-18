@@ -5,8 +5,8 @@ import {gunzipSync,gzipSync} from 'node:zlib';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {link,mkdir,mkdtemp,readFile,readdir,rm,stat,symlink,writeFile} from 'node:fs/promises';
-import {createWorkspaceCheckpoint} from '../src/workspace-checkpoint.mjs';
-import {workspaceCheckpoint} from '../src/employee-checkpoint.mjs';
+import {createWorkspaceCheckpoint,readWorkspaceNote} from '../src/workspace-checkpoint.mjs';
+import {workspaceCheckpoint,employeeNotebook} from '../src/employee-checkpoint.mjs';
 import {makeSqliteRecords} from '../src/foundation-records.mjs';
 
 async function fixture(t) {
@@ -25,7 +25,7 @@ async function fixture(t) {
   };
   const make=(i=0,command=execute)=>createWorkspaceCheckpoint({workspace:workspaces[i],execute:command});
   const file=(name,i=0)=>path.join(workspaces[i],'checkpoint',name);
-  return {parent,file,workspaces,execute,make,calls,objects};
+  return {parent,file,workspaces,execute,make,calls,objects,records,blobs};
 }
 const archive=files=>{
   const bytes=gzipSync(JSON.stringify({format:1,files}));
@@ -56,7 +56,7 @@ test('a fresh resident restores only opt-in working text, never replaces local e
   await writeFile(file('report.log'),'Authorization: Bearer should not persist');
   await writeFile(file('binary'),Buffer.from([0xff,0x01,0]));
   const [saved,again]=await Promise.all([first.save(signal),first.save(signal)]);
-  assert.deepEqual(saved,{saved:true,files:3,skipped:10});
+  assert.deepEqual(saved,{saved:true,files:3,skipped:10,version:1});
   assert.equal(again.saved,false);
   assert.equal(calls.length,2);
   assert.equal(calls[0].signal,signal);
@@ -169,4 +169,126 @@ test('after a lost response the resident verifies its last upload before advanci
   assert.equal(calls[3].input.expectedVersion,1);
   await make(1).restore();
   assert.equal(await readFile(file('plan',1),'utf8'),'latest');
+});
+
+test('notebook survives replacement and distinguishes absent, blank, and removed from unsaved edits',async t=>{
+  const {make,file,records,blobs,workspaces}=await fixture(t);
+  const saved=(employee='employee')=>employeeNotebook(records,blobs,employee);
+  const path='checkpoint/WORKSPACE.md', view={path,present:false,text:'',bytes:0,truncated:false};
+  const empty={...view,version:0,updatedAt:null};
+  const first=make();
+  assert.deepEqual(await readWorkspaceNote(workspaces[0]),view);
+  await first.restore();
+  assert.deepEqual(await saved(),empty);
+  assert.equal((await first.save()).version,0);
+  await writeFile(file('WORKSPACE.md'),'');
+  await writeFile(file('unrelated.md'),'another working document');
+  assert.equal((await first.save()).version,1);
+  const blank=await saved();
+  assert.equal(blank.present,true);
+  assert.equal(blank.text,'');
+  assert.ok(Number.isFinite(Date.parse(blank.updatedAt)));
+  await writeFile(file('WORKSPACE.md'),'I owe QA a retest.');
+  assert.deepEqual(await saved(),blank);
+  assert.equal((await first.save()).version,2);
+  assert.deepEqual(await saved('other'),empty);
+  const second=make(1);
+  await second.restore();
+  assert.deepEqual(await readWorkspaceNote(workspaces[1]),{...view,present:true,text:'I owe QA a retest.',bytes:18});
+  const current=await saved();
+  assert.equal(current.text,'I owe QA a retest.');
+  assert.doesNotMatch(JSON.stringify(current),/another working document|contentBase64|sha256|unrelated/);
+  await rm(file('WORKSPACE.md',1));
+  assert.equal((await second.save()).version,3);
+  const removed=await saved();
+  assert.deepEqual(removed,{...view,version:3,updatedAt:removed.updatedAt});
+  await make(2).restore();
+  assert.deepEqual(await readWorkspaceNote(workspaces[2]),view);
+});
+
+test('long Markdown notebook excerpts report total bytes and preserve UTF-8 boundaries',async t=>{
+  const {make,file,records,blobs,workspaces}=await fixture(t);
+  const first=make();
+  await first.restore();
+  const text='a'.repeat(8191)+'🌍'+'b'.repeat(65535-8195)+'🌍';
+  await writeFile(file('WORKSPACE.md'),text);
+  await first.save();
+  const local=await readWorkspaceNote(workspaces[0]);
+  const remote=await employeeNotebook(records,blobs,'employee');
+  for (const note of [local,remote]) {
+    assert.equal(note.truncated,true);
+    assert.equal(note.bytes,65539);
+    assert.ok(text.startsWith(note.text));
+  }
+  assert.equal(Buffer.byteLength(local.text),8191);
+  assert.equal(Buffer.byteLength(remote.text),65535);
+});
+
+test('corrupt snapshots are unavailable, never treated as a blank notebook',async t=>{
+  const {make,execute,records,blobs}=await fixture(t);
+  const {contentBase64}=archive([['WORKSPACE.md','partial'],['other','password=invalid']]);
+  await execute('worker.checkpoint.save',{expectedVersion:0,contentBase64});
+  await assert.rejects(employeeNotebook(records,blobs,'employee'),{status:503,message:'Saved notebook is unavailable.'});
+  const replacement=make(1);
+  await assert.rejects(replacement.restore(),{status:400});
+  await assert.rejects(replacement.save(),{status:409});
+  assert.equal((await records.get('workspace-checkpoint','employee')).revision,1);
+});
+
+test('skipping an unsafe notebook cannot publish its disappearance or leak its contents',async t=>{
+  const {make,file,records,blobs,workspaces,parent}=await fixture(t);
+  const client=make(),note=file('WORKSPACE.md');
+  await client.restore();
+  await writeFile(note,'last good snapshot');
+  await client.save();
+  const outside=path.join(parent,'other');
+  await writeFile(outside,'unrelated text');
+  for (const create of [()=>writeFile(note,'password=discard'),()=>writeFile(note,Buffer.from([255])),
+    ()=>mkdir(note),()=>symlink(outside,note),()=>link(outside,note)]) {
+    await rm(note,{recursive:true});
+    await create();
+    assert.equal((await readWorkspaceNote(workspaces[0])).unavailable,true);
+    await assert.rejects(client.save(),{status:422});
+    const persisted=await employeeNotebook(records,blobs,'employee');
+    assert.equal(persisted.version,1);
+    assert.equal(persisted.text,'last good snapshot');
+  }
+  await rm(note);
+  await writeFile(note,'recovered');
+  assert.equal((await client.save()).version,2);
+});
+
+test('a changed note during upload must be saved again before returning its receipt',async t=>{
+  const {make,file,execute,records,blobs}=await fixture(t);
+  let concurrent=true;
+  const client=make(0,async(op,input,signal)=>{
+    const result=await execute(op,input,signal);
+    if (op==='worker.checkpoint.save' && concurrent) {
+      concurrent=false;
+      await writeFile(file('WORKSPACE.md'),'updated after upload started');
+    }
+    return result;
+  });
+  await client.restore();
+  await writeFile(file('WORKSPACE.md'),'before');
+  await assert.rejects(client.save(),{status:409});
+  assert.equal((await client.save()).version,2);
+  assert.equal((await employeeNotebook(records,blobs,'employee')).text,'updated after upload started');
+});
+
+test('a generation change during storage upload fences the private pointer write',async t=>{
+  const {make,file,records,blobs}=await fixture(t);
+  let generation=1;
+  const guarded={get:records.get,transact:changes=>records.transact(changes,()=>{
+    if (generation!==1) throw Object.assign(new Error('Stale employee.'),{code:'MANAGER_DENIED'});
+  })};
+  const first=make(0,(op,input)=>workspaceCheckpoint(guarded,blobs,'employee',op,input));
+  await first.restore();
+  await writeFile(file('WORKSPACE.md'),'saved');
+  await first.save();
+  const put=blobs.put;
+  blobs.put=async(...args)=>{await put(...args);generation++;};
+  await writeFile(file('WORKSPACE.md'),'late edit');
+  await assert.rejects(first.save(),{code:'MANAGER_DENIED'});
+  assert.equal((await employeeNotebook(records,blobs,'employee')).text,'saved');
 });

@@ -57,7 +57,7 @@ const commandNames = new Set([
   'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup',
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',
   'deliveries.claim','deliveries.ack','deliveries.stage','deliveries.release','activity.list','admin.activity',
-  'worker.pulse','worker.peek','worker.renew','worker.checkpoint.save','worker.checkpoint.load','admin.unread',
+  'worker.pulse','worker.peek','worker.renew','worker.checkpoint.save','worker.checkpoint.load','admin.unread','admin.notebook',
   'agenda.get','agenda.save','agenda.history','agenda.entry','agenda.summaries',
   'worker.poll', 'telemetry.links', 'cost.report', 'cost.usage', 'cost.record', 'cost.rates', 'cost.rates.set', 'cost.access', 'cost.access.set', 'memory.list', 'memory.remember', 'memory.update', 'memory.forget', 'worker.heartbeat',
 ]);

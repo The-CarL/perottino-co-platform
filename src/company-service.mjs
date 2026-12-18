@@ -4,7 +4,7 @@ import { companyCommunications, readCompanyMessage } from './company-communicati
 import { createHash, randomUUID } from 'node:crypto';
 import { createConversations } from './conversations.mjs';
 import { inboxChannels, residentInbox } from './resident-inbox.mjs';
-import { workspaceCheckpoint } from './employee-checkpoint.mjs';
+import { employeeNotebook, workspaceCheckpoint } from './employee-checkpoint.mjs';
 import { createAgenda } from './company-agenda.mjs';
 import { createWork } from './company-work.mjs';
 import { currentCompanyRun, inCompanyRun } from './company-run.mjs';
@@ -73,7 +73,8 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
   const agenda = createAgenda({records,employee,terminalReceiptWrites,checkLease,finishDelivery(actor,delivery,changes) {
     if (delivery.channel === 'chat') return conversations.finishWithAgenda(actor,delivery,
       changes({conversationId:delivery.conversationId,messageId:delivery.messageId}));
-    return mail.finishWithAgenda(actor,{deliveryId:delivery.deliveryId,token:delivery.token,replyText:delivery.reply,deferral:delivery.deferral},changes);
+    return mail.finishWithAgenda(actor,{deliveryId:delivery.deliveryId,token:delivery.token,replyText:delivery.reply,
+      deferral:delivery.deferral,turnInputAt:delivery.turnInputAt},changes);
   }});
   const work = createWork({ records, employee, ceoId, getRun, listEmployees, canReadSource, canUseMailSource:mail.canUseSource });
   const projects = createProjects({records,store,work,getRun,git:adapters.git,nativeAuthoring:adapters.nativeAuthoring});
@@ -222,6 +223,17 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
         work.execute(actor,'task.list',{limit:100}), activity({limit:50})]);
       return { ...roster, goals:goals.goals, tasks:tasks.tasks, events:feed.events,
         more: { goals: Boolean(goals.next), tasks: Boolean(tasks.next), events: Boolean(feed.next) } };
+    }
+    if (op === 'admin.notebook') {
+      requireOwner(actor);
+      const {employeeId} = input;
+      if (Object.keys(input).length!==1 || typeof employeeId!=='string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(employeeId))
+        throw problem(400,'Supply an employee ID.');
+      if (!await employee(employeeId)) throw problem(404,'Employee not found.');
+      // A fixed projection prevents callers from browsing the employee's private archive.
+      if (!await records.transact(eventRows('admin.notebook.read',{actor,employeeId},randomUUID())))
+        throw problem(503,'Could not record access to the employee notebook.');
+      return {notebook:await employeeNotebook(records,adapters.blobs,employeeId)};
     }
     if (op === 'admin.communications' || op === 'communications.list') {
       if (op === 'admin.communications') requireOwner(actor);

@@ -136,6 +136,11 @@ async function checkpoint(unit,execute,id,decision,extra={}) {
   const managerCheckMs=(unit.runtime.settings.dependencySeconds ?? 120)*1000;
   const personalWakeAt=unit.timer==='direction' && decision.nextCheckAt===undefined ? personalTime(unit.agenda) : decision.nextWakeAt;
   const eventDriven=unit.eventDriven || decision.eventDriven;
+  // A quiet completion of scheduled work should not leave a stale "working"
+  // warning. An unrelated DM must never discard an existing plan or reminder.
+  const finishedReminder=eventDriven && op==='pass' && decision.turnInputAt &&
+    (unit.timer==='personal' || input.cancelReminder) && personalWakeAt==null &&
+    state.state==='working' && !extra.deferral;
   const waitingForDirection=resolved && !extra.waitingForDirection ? null : direction && {...direction,
     checkAt:eventDriven ? decision.nextCheckAt ?? null :
       checking && direction.messageId===wait?.messageId ? decision.nextCheckAt ?? decision.nextWakeAt :
@@ -147,7 +152,9 @@ async function checkpoint(unit,execute,id,decision,extra={}) {
   const {agenda} = await execute('agenda.save',{requestId:id,expectedRevision:unit.agenda.revision,
     ...(eventDriven && {eventDriven:true}),
     ...(decision.terminal && {terminal:decision.terminal}),
+    ...pick(decision,['checkpointVersion','turnInputAt']),
     focus:state.focus,goals:state.goals,tasks:state.tasks,nextWakeAt,personalWakeAt,decision:input.decision ?? note,
+    ...(finishedReminder && {state:'standby'}),
     ...(op==='agenda.save' && pick(input,stateFields)),
     reason:input.reason ?? reason,...(input.evidence && {evidence:input.evidence}),...extra,
     ...((resolved || checking || extra.waitingForDirection) && {waitingForDirection}),
@@ -225,12 +232,10 @@ async function applyTool(unit,ctx,execute,browse,signal,requestId,{op,input}) {
     return {conversationId:conversation.id,messageId:message.id};
   }
   if (op === 'dm.send' || op === 'group.create') {
-    const group=op==='group.create';
-    const {conversation}=group ? await call('conversations.group',{title:input.title,members:input.members})
-      : await execute('conversations.dm',{peerId:input.peerId});
-    const responders=input.informational ? [] : group ? input.responders : input.peerId!=='owner' ? [input.peerId] : [];
-    const {message}=await call('messages.post',{conversationId:conversation.id,text:input.text,responders,
-      ...(input.replyTo && {replyTo:input.replyTo}),...(input.informational && {informational:true})});
+    const {peerId,title,members,...post}=input;
+    const {conversation}=op==='group.create' ? await call('conversations.group',{title,members,initialText:input.text})
+      : await execute('conversations.dm',{peerId});
+    const {message}=await call('messages.post',{conversationId:conversation.id,...post});
     return {conversationId:conversation.id,messageId:message.id};
   }
   if (op==='memory.save') {
@@ -478,6 +483,8 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
               }
               if (decision.op==='employee.hire' && hiringErrors.has(error.code))
                 return {code:error.code,error:hiringErrors.get(error.code)};
+              if (error.code==='GROUP_MENTION_UNRESOLVED')
+                return {code:error.code,error:'Message not sent. Check @handles against this group’s members or address them by ID in responders.'};
               if (decision.op.startsWith('reorg.') && reorgErrors.has(error.code))
                 return {code:error.code,error:reorgErrors.get(error.code)};
               if (decision.op==='employee.fire' && error.status===409)
@@ -528,6 +535,7 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
             }
             return result;
           }
+          const turnInputAt=new Date(now()).toISOString();
           const result=await runEmployeeTurn({session:employeeSession,workspace,signal,ctx,now,receipts,dispatch,
             options:{...hooks,remainingMs,settings:inferenceSettings(runtimeSettings,ctx.kind,inferenceActivity(ctx))},
             remaining:()=>settingRanges.maxSteps[1]-stepCount(entry),
@@ -538,13 +546,13 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
               return questionConflict(unit,execute,previous,question);
             },
             async finish(choice) {
-              // No lease renewal or guidance check may race the final transaction.
-              // The broker still validates the current lease and revisions on stage.
-              await monitor.stop();
+              // Drain pending snapshots and confirm the working files before
+              // staging the receipt. A retry reuses this same durable revision.
+              const checkpointVersion=await monitor.commit();
               signal.throwIfAborted();
               const {nextWakeAt}=choice.input;
               if (nextWakeAt!=null && nextWakeAt<=now()) choice.input.nextWakeAt=now()+1000;
-              return dispatch(choice);
+              return dispatch({...choice,turnInputAt,...(checkpointVersion!==undefined && {checkpointVersion})});
             }});
           onWakeAt(result.nextWakeAt);
           return 'worked';

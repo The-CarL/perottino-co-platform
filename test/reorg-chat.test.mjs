@@ -42,17 +42,20 @@ test('a proposal and its DM commit together and reach the manager through normal
   }),{status:400});
 });
 
-test('a quiet decision is readable without a wake and a DM always has a single peer', async t => {
+test('a declined reorg still delivers the decision to its single DM recipient', async t => {
   const {records,build,chat,claim} = fixture(t);
   for (const recipients of [[],['lead'],['chief','owner']])
     await assert.rejects(build({recipients}),{status:400});
   const {changes,conversationId} = await build({actor:'chief',recipients:['lead'],
     requestId:'decline',text:'Declined.',informational:true});
   assert.equal(await records.transact(changes),true);
-  assert.equal((await claim('lead')).delivery,null);
+  const {delivery}=await claim('lead');
   const [message] = (await chat('lead','messages.list',{conversationId})).messages;
   assert.equal(message.informational,true);
-  assert.deepEqual(message.responders,[]);
+  assert.deepEqual(message.responders,['lead']);
+  assert.equal(delivery.messageId,message.id);
+  await chat('lead','deliveries.ack',delivery);
+  assert.equal((await claim('lead')).delivery,null);
 });
 
 test('appending after a concurrent DM retries at the next sequence and refreshes the owner inbox once', async t => {
@@ -78,6 +81,9 @@ test('appending after a concurrent DM retries at the next sequence and refreshes
   assert.equal(index.lastMessageAt,messages[1].createdAt);
   const decision = await build({actor:'owner',recipients:['chief'],requestId:'decide',text:'Approved.'});
   assert.equal(await records.transact(decision.changes),true);
+  const {delivery}=await claim('chief');
+  assert.equal(delivery.messageId,messages[0].id);
+  await chat('chief','deliveries.ack',delivery);
   const {message,history} = await claim('chief');
   assert.equal(message.senderId,'owner');
   assert.equal(message.seq,3);

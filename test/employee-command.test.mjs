@@ -102,7 +102,10 @@ test('an employee works directly from their own AWS role without a company infra
       assert.ok(!Object.hasOwn(help,op.split('.')[1]));
       assert.match((await tool(op,{})).error,/Unavailable operation/);
     }
-    await tool('pass');
+    assert.ok(help.commands.remind);
+    const reminder={nextWakeAt:Date.now()+120000};
+    const result=await shell(turn,['remind',JSON.stringify(reminder)]);
+    assert.deepEqual(JSON.parse(result.stdout),{pending:true});
   }};
   assert.equal(await runCompanyPulse({actor,nativeWorkspace:true,workspace:runtime,employeeSession,
     execute:(op,input)=>execute(actor.id,op,input)}),'worked');

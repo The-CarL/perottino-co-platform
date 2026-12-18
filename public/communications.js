@@ -16,6 +16,52 @@ function communicationPeople(message) {
   };
 }
 
+function deliveryEvents(delivery) {
+  const {queuedAt,claimedAt,turnInputAt,finishedAt,status}=delivery;
+  const rows=[
+    ['Queued',queuedAt],
+    [delivery.attempts>1 ? 'Last worker claim' : 'Worker claimed',claimedAt],
+    ['Turn input',turnInputAt],
+    [status==='done' ? 'Processing completed' : label(status),finishedAt],
+  ];
+  return el('ol',{class:'delivery-events'},rows.filter(([,at])=>at).map(([name,at])=>el('li',{},
+    el('span',{},name),el('time',{datetime:at},new Date(at).toLocaleString(undefined,
+      {month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'})))));
+}
+
+function deliveryHistory(message) {
+  if (!message.deliveries?.length) {
+    if (message.channel==='chat' && (message.informational || message.conversationType==='group'))
+      return el('span',{class:'feed-delivery'},'No employee inbox delivery');
+    return null;
+  }
+  const list=el('div');
+  const summary=el('summary',{});
+  function draw(deliveries) {
+    const statuses=new Map();
+    for (const row of deliveries) {
+      if (!statuses.has(row.status)) statuses.set(row.status,[]);
+      statuses.get(row.status).push(correspondenceName(row.recipientId));
+    }
+    summary.textContent=[...statuses].map(([status,names])=>
+      (status==='retired' ? 'Employee retired' : status==='done' ? 'Processed' : label(status))+' · '+names.join(', ')).join(' / ');
+    list.replaceChildren(...deliveries.map(row=>el('div',{},
+      el('strong',{},correspondenceName(row.recipientId)),deliveryEvents(row))));
+  }
+  draw(message.deliveries);
+  const refresh=btn('Refresh delivery',async()=>{
+    refresh.disabled=true;
+    try {
+      const result=await api('communications.read',{channel:message.channel,
+        threadId:message.conversationId || message.threadId,messageId:message.id});
+      if (result.message.deliveries?.length) draw(result.message.deliveries);
+    } finally { refresh.disabled=false; }
+  },{class:'link'});
+  return el('details',{class:'feed-delivery delivery-history'},summary,
+    el('p',{},'These events track message processing. Check the employee’s evidence for work results.'),
+    list,refresh);
+}
+
 function communicationCard(message, people) {
   const email = message.channel === 'email';
   const time = new Date(message.at);
@@ -25,26 +71,18 @@ function communicationCard(message, people) {
     el('span', {class:'sr-only'}, ' to '), el('strong', {}, people.target));
   const meta = el('div', {class:'feed-meta'},
     el('span', {class:email ? 'feed-kind email' : 'feed-kind'}, email ? 'Email' : people.group ? 'Group chat' : 'Direct message'),
-    el('time', {dateTime:message.at, title:date(message.at)}, time.toLocaleTimeString(undefined, {hour:'numeric',minute:'2-digit'})));
+    el('time', {dateTime:message.at, title:time.toLocaleString()}, time.toLocaleTimeString(undefined, {hour:'numeric',minute:'2-digit',second:'2-digit'})));
   const group = people.group ? el('small', {class:'feed-address'}, message.members.map(correspondenceName).join(' · ')) : null;
   const address = email ? el('small', {class:'feed-address'}, message.from + ' → ' + message.to) : null;
   const delivery = email && message.direction === 'outbound' && message.status !== 'sent'
     ? el('span', {class:'feed-delivery'}, 'Delivery · ' + label(message.status)) : null;
-  const statuses = new Map();
-  for(const row of message.deliveries ?? []) {
-    if(!statuses.has(row.status)) statuses.set(row.status,[]);
-    statuses.get(row.status).push(correspondenceName(row.recipientId));
-  }
-  const outcomes = [...statuses].map(([status,names]) => el('span', {class:'feed-delivery'},
-    (status==='retired' ? 'Employee retired' : label(status)) + ' · ' + names.join(', ')));
   return el('article', {class:'feed-message', 'data-feed-id':message.id},
     meta, who, group, address,
-    ...outcomes,
-    ['cancelled','deferred'].includes(message.processingStatus)
+    !message.deliveries?.length && ['cancelled','deferred'].includes(message.processingStatus)
       ? el('span',{class:'feed-delivery'},'Processing ' + message.processingStatus) : null,
     email ? el('h3', {class:'feed-subject'}, message.subject || '(No subject)') : null,
     el('p', {class:'feed-body'}, protectedMessageText(message.text)), reorgLink(message),
-    mailAttachmentList(message.attachments), delivery);
+    mailAttachmentList(message.attachments), delivery, deliveryHistory(message));
 }
 
 async function communicationsPage(token) {

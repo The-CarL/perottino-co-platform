@@ -82,12 +82,14 @@ function dashboardRows(employees, summaries) {
         el('strong', {}, employeeAgendaLink(employee)),
         el('span', { class: 'sub' }, employee.role),
         status(agendaState(agenda,employee))),
-      el('p', { class: 'agenda-focus' }, agenda.focus || (agenda.revision ? 'No current focus.' : 'No agenda recorded yet.')),
+      agenda.focus || !agenda.eventDriven
+        ? el('p', { class: 'agenda-focus' }, agenda.focus || (agenda.revision ? 'No current focus.' : 'No agenda recorded yet.'))
+        : null,
       workSummary(agenda,false,employee),
       directionWait(agenda),
       agenda.revision ? el('small', { class: 'sub' },
-        [agenda.goalCount + (agenda.goalCount === 1 ? ' goal' : ' goals'),
-          agenda.taskCount + (agenda.taskCount === 1 ? ' task' : ' tasks'),
+        [agenda.goalCount && agenda.goalCount + (agenda.goalCount === 1 ? ' goal' : ' goals'),
+          agenda.taskCount && agenda.taskCount + (agenda.taskCount === 1 ? ' task' : ' tasks'),
           agenda.eventDriven && 'Event-driven',
           !agenda.eventDriven && employee.desiredState==='active' && reminder && 'Next initiative ' + date(reminder),
           employee.lastPulseAt && 'Last pulse ' + date(employee.lastPulseAt)].filter(Boolean).join(' · ')) : null,
@@ -198,6 +200,7 @@ function decisionContent(entry) {
   const source=entry.source;
   return [
     el('time', { class: 'sub', datetime: entry.at }, date(entry.at)),
+    entry.checkpointVersion ? el('span',{class:'sub'}, ' · Workspace snapshot '+entry.checkpointVersion) : null,
     el('h3', {}, entry.decision),
     el('p', {}, entry.reason),
     entry.deferral && entry.deferral.turnId!==routeOption('turnId')
@@ -214,6 +217,45 @@ function decisionContent(entry) {
 async function showAgendaEntry(employeeId, entryRevision) {
   const { entry } = await api('agenda.entry', { employeeId, revision: entryRevision });
   showDialog(nameOf(employeeId) + ' · Journal entry ' + entryRevision, ...decisionContent(entry));
+}
+
+// Load only the selected employee's saved notebook. A routine dashboard
+// refresh never opens a private archive or records an extra notebook read.
+function notebookPanel(token, employeeId) {
+  const body=el('div',{class:'panel-pad employee-notebook'},'Loading saved notes…');
+  const refresh=btn('Refresh',load,{class:'link','aria-label':'Refresh saved notebook'});
+  let version;
+  async function load() {
+    if (refresh.disabled || token!==revision) return;
+    refresh.disabled=true;
+    body.setAttribute('aria-busy','true');
+    try {
+      const {notebook}=await api('admin.notebook',{employeeId});
+      if (token!==revision) return;
+      version=notebook.version;
+      body.replaceChildren(
+        el('p',{class:'sub'},notebook.path,' · Read only'),
+        notebook.updatedAt ? el('p',{class:'sub'},'Snapshot '+version+' · Saved ',
+          el('time',{datetime:notebook.updatedAt},date(notebook.updatedAt))) : null,
+        notebook.truncated ? el('p',{class:'health-warning'},
+          'Excerpt from the beginning of the notebook · '+notebook.bytes.toLocaleString()+' bytes total') : null,
+        notebook.text ? el('pre',{tabindex:0,'aria-label':'Saved notebook text'},notebook.text)
+          : el('p',{},notebook.present ? 'The saved notebook is empty.' : 'No notebook saved yet.'),
+      );
+    } catch {
+      version=undefined;
+      if (token===revision) body.replaceChildren(el('p',{role:'status',class:'health-warning'},
+        'Saved notes are unavailable. Refresh to try again.'));
+    } finally {
+      body.removeAttribute('aria-busy');
+      refresh.disabled=false;
+    }
+  }
+  void load();
+  return {view:panel('Notebook',body,refresh),check(current) {
+    if (version!==undefined && current.checkpointVersion>version &&
+        !body.contains(document.activeElement)) void load();
+  }};
 }
 
 async function agendaPage(token) {
@@ -267,9 +309,12 @@ async function agendaPage(token) {
       ? el(tag, { class: 'agenda-items' }, items.map((item) => el('li', {}, item)))
       : empty(blank);
   }
+  const notebook = notebookPanel(token,employeeId);
   const focus = el('div', { class: 'panel-pad agenda-detail' }), goals = el('div'), tasks = el('div');
+  const goalPanel=panel('Goals',goals), taskPanel=panel('Tasks',tasks);
   let lastRevision, lastStatus;
   function draw(current, person) {
+    notebook.check(current);
     unread.hidden = message.hidden = person.desiredState === 'fired';
     const healthSnapshot = JSON.stringify([person.desiredState,person.lastPulseAt,person.pulseState,person.health,
       current.state,current.signals,current.nextWakeAt,current.waitingForDirection,current.recoveries]);
@@ -278,7 +323,7 @@ async function agendaPage(token) {
       const work=workSummary(current,true,person);
       focus.replaceChildren(
         status(agendaState(current,person)),
-        el('p', {}, current.focus || (current.revision ? 'No current focus.' : 'No agenda recorded yet.')),
+        current.focus ? el('p', {}, current.focus) : null,
         ...(work ? [work] : []),
         ...(current.waitingForDirection ? [directionWait(current)] : []),
         employeeHealth(person),
@@ -293,6 +338,8 @@ async function agendaPage(token) {
       lastStatus = healthSnapshot;
     }
     if (current.revision !== lastRevision) {
+      goalPanel.hidden=!current.goals.length;
+      taskPanel.hidden=!current.tasks.length;
       goals.replaceChildren(agendaItems(current.goals, 'No goals recorded.'));
       tasks.replaceChildren(agendaItems(current.tasks, 'No tasks recorded.', 'ol'));
       lastRevision = current.revision;
@@ -301,7 +348,7 @@ async function agendaPage(token) {
   draw(agenda, employee);
   addEntries(history.entries);
   content.replaceChildren(el('div', { class: 'dashboard-grid' },
-    el('div', { class: 'stack' }, panel('Current focus', focus), panel('Goals', goals), panel('Tasks', tasks)),
+    el('div', { class: 'stack' }, panel('Current work', focus), notebook.view, goalPanel, taskPanel),
     panel('Decision journal', el('div', {}, journal, noDecisions, el('div', { class: 'page-more' }, earlier)))));
   observeAgendaView(token, async (available) => {
     const [{ agenda: current }, { agents }] = await Promise.all([api('agenda.get', { employeeId }), api('directory')]);

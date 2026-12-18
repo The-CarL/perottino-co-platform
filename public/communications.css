@@ -46,7 +46,15 @@
 .feed-address { display: block; }
 .feed-subject { margin-top: .7rem; font-family: inherit; font-size: 1.06rem; line-height: 1.4; }
 .feed-body { margin: .5rem 0 0; max-width: 76ch; white-space: pre-wrap; font-size: 1rem; line-height: 1.55; }
-.feed-delivery { display: block; margin-top: .5rem; }
+.feed-delivery { margin-top: .5rem; }
+span.feed-delivery { display:block; }
+.delivery-history summary { cursor:pointer; color:var(--blue); font-weight:600; }
+.delivery-history[open] { padding:.7rem .85rem; border-radius:.5rem; background:var(--paper); }
+.delivery-history p { margin:.6rem 0; }
+.delivery-events { margin:.25rem 0 .6rem; padding:0; list-style:none; color:var(--soft); font-size:.85rem; }
+.delivery-events li { display:flex; flex-wrap:wrap; gap:0 .75rem; align-items:baseline; line-height:1.7; }
+.delivery-events li span { min-width:9.5rem; }
+.delivery-events time { font-variant-numeric:tabular-nums; }
 @media (max-width: 930px) {
   .feed-layout { grid-template-columns: minmax(0,1fr); gap: 1rem; }
   .feed-content, .feed-overview { grid-column: 1; grid-row: auto; }

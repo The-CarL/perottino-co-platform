@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { localBlobs } from '../src/company-files.mjs';
@@ -790,7 +790,9 @@ for (const channel of ['chat','mail']) {
     assert.doesNotMatch(JSON.stringify(events),/Private/);
     if (channel==='chat') {
       const {deliveries}=await exec('owner','messages.status',source);
-      assert.deepEqual(deliveries,[{recipientId:'ceo',status:'deferred',attempts:3,turnId,reasonCode}]);
+      const [{queuedAt,claimedAt,finishedAt,...outcome}]=deliveries;
+      assert.ok(queuedAt<=claimedAt && claimedAt<=finishedAt);
+      assert.deepEqual(outcome,{recipientId:'ceo',status:'deferred',attempts:3,turnId,reasonCode});
       const completed=await exec('owner','activity.timeline',{turnId,kind:'delivery.completed'});
       assert.deepEqual(completed.events,[]);
     } else {
@@ -912,12 +914,16 @@ test('CEO requests founder direction; explicit replies wake the CEO and unthread
       decision:'Set priority.',reason:'The founder answered in our DM.'});
   });
   assert.equal((await agenda()).waitingForDirection,null);
-  const silenced={...reply,requestId:'historical-explicit',responders:[]};
-  const posted=await exec('owner','messages.post',silenced);
-  const {responders,...oldPost}=silenced;
-  assert.equal((await exec('owner','messages.post',oldPost)).message.id,posted.message.id);
-  assert.deepEqual(posted.message.responders,[]);
-  assert.equal(await pulse('ceo',()=>assert.fail('Replaying historical posts must not add recipients.')),'idle');
+  const explicit={...reply,requestId:'explicit-empty-list',responders:[]};
+  const posted=await exec('owner','messages.post',explicit);
+  const {responders,...retry}=explicit;
+  assert.equal((await exec('owner','messages.post',retry)).message.id,posted.message.id);
+  assert.deepEqual(posted.message.responders,['ceo']);
+  assert.equal(await pulse('ceo',ctx=>{
+    assert.equal(ctx.message.id,posted.message.id);
+    return choice('pass');
+  }),'worked');
+  assert.equal(await pulse('ceo',()=>assert.fail('Replaying a DM must not duplicate delivery.')),'idle');
 });
 
 test('replaying a staged dismissal cannot expand the team after a later hire',async t=>{
@@ -969,9 +975,7 @@ test('a quiet resident spends no turns in 24 hours, then processes one explicit 
       assert.ok((await tool('dm.send',{peerId:'owner',text:'Too late'})).error);
     } else {
       assert.equal(event.timer,'personal');
-      assert.match((await tool('pass')).error,/active work/);
-      assert.ok((await tool('agenda.save',{state:'standby',focus:'Done',tasks:[],goals:[],
-        evidence:['test complete'],decision:'Verified',reason:'No further action'})).pending);
+      assert.ok((await tool('pass')).pending);
     }
   });
   const run=()=>pulse('ceo',undefined,options);
@@ -986,6 +990,7 @@ test('a quiet resident spends no turns in 24 hours, then processes one explicit 
   await advance(1000);
   assert.equal(await run(),'worked');
   assert.equal((await exec('ceo','agenda.get',{})).agenda.nextWakeAt,null);
+  assert.equal((await exec('ceo','agenda.get',{})).agenda.state,'standby');
   await advance(86400000);
   assert.equal(await run(),'idle');
   assert.equal(turns,2);
@@ -1020,18 +1025,42 @@ test('native recovery reconciles a committed DM with a lost result, then closes 
   assert.equal(await pulse('ceo',undefined,opts),'idle');
 });
 
-test('missing a terminal command never invents success or a self-renewing timer',async t=>{
+test('a successful quiet turn consumes only its delivery without creating a reply or another timer',async t=>{
   const {advance}=syntheticClock(t);
   const {exec,pulse,send}=fixture(t);
-  await send('This should remain unfinished.');
+  const dm=await send('Just an update.');
   let calls=0;
-  const opts=nativeRuntime(t,async tool=>{
+  const opts=nativeRuntime(t,async(tool,event,context,protocol)=>{
     calls++;
+    const help=await tool('help');
+    assert.ok(help.commands.remind);
+    assert.doesNotMatch(protocol.instructions,/informational|exactly one of pass/);
+    assert.ok(protocol.isHandled());
+    return 'Local note only.';
+  });
+  assert.equal(await pulse('ceo',undefined,opts),'worked');
+  assert.equal((await exec('owner','messages.list',{conversationId:dm.id})).messages.length,1);
+  assert.equal((await exec('ceo','agenda.get',{})).agenda.nextWakeAt,null);
+  await advance(86400000);
+  assert.equal(await pulse('ceo',undefined,opts),'idle');
+  assert.equal(calls,1);
+});
+
+test('a rejected reminder must be corrected or explicitly resolved before acknowledging a delivery',async t=>{
+  const {advance}=syntheticClock(t);
+  const {exec,pulse,send}=fixture(t);
+  await send('Please check again.');
+  let calls=0;
+  const opts=nativeRuntime(t,async(tool,event,context,protocol)=>{
+    calls++;
+    for (const args of [{},{cancelReminder:false},{nextWakeAt:Date.now()},
+      {nextWakeAt:Date.now()+1000,cancelReminder:true},{nextWakeAt:8640000000000001}])
+      assert.ok((await tool('remind',args)).error);
     await tool('conversations.list');
-    return 'Done';
+    assert.equal(protocol.isHandled(),false);
   });
   for (let i=0;i<2;++i) {
-    await assert.rejects(pulse('ceo',undefined,opts),/did not close/);
+    await assert.rejects(pulse('ceo',undefined,opts),/Unresolved employee command/);
     await advance(60000);
   }
   assert.equal(await pulse('ceo',undefined,opts),'deferred');
@@ -1040,6 +1069,86 @@ test('missing a terminal command never invents success or a self-renewing timer'
   await advance(86400000);
   assert.equal(await pulse('ceo',undefined,opts),'idle');
   assert.equal(calls,3);
+});
+
+test('a broker error during manager lookup cannot become an implicit success when the CLI catches it',async t=>{
+  const {exec,pulse,send}=fixture(t);
+  await send('Ask for direction.');
+  let lookup=false;
+  const options=nativeRuntime(t,async tool=>{
+    lookup=true;
+    await assert.rejects(tool('ask.manager',{question:'Approve launch?'}),/Lookup failed/);
+    assert.ok((await tool('pass')).error);
+  },{execute:(op,input)=>{
+    if (lookup && op==='directory.list') throw new Error('Lookup failed');
+    return exec('ceo',op,input);
+  }});
+  await assert.rejects(pulse('ceo',undefined,options),/Lookup failed/);
+  assert.equal((await exec('ceo','agenda.get',{})).agenda.revision,0);
+});
+
+test('one optional reminder survives unrelated messages, can move and can be cancelled without a plan',async t=>{
+  const {advance}=syntheticClock(t);
+  const {exec,pulse,send}=fixture(t);
+  const first=Date.now()+60000, later=first+60000;
+  const opts=nativeRuntime(t,async(tool,event)=>{
+    if (event.message.text==='Check') {
+      assert.ok((await tool('remind',{nextWakeAt:first})).pending);
+    } else if (event.message.text==='Move') {
+      assert.ok((await tool('remind',{nextWakeAt:later})).pending);
+    } else if (event.message.text==='Cancel') {
+      assert.ok((await tool('remind',{cancelReminder:true})).pending);
+    }
+  });
+  for (const [text,expected] of [['Check',first],['Unrelated',first],['Move',later],['Cancel',null]]) {
+    await send(text);
+    assert.equal(await pulse('ceo',undefined,opts),'worked');
+    const {agenda}=await exec('ceo','agenda.get',{});
+    assert.equal(agenda.nextWakeAt,expected);
+    assert.deepEqual(agenda.tasks,[]);
+  }
+  await advance(180000);
+  assert.equal(await pulse('ceo',undefined,opts),'idle');
+});
+
+test('the latest notebook follows an employee across trusted email, DM and timer without becoming instructions',async t=>{
+  const {advance}=syntheticClock(t);
+  const {pulse,send,staff,records}=fixture(t);
+  const base=await mkdtemp(join(tmpdir(),'employee-notes-'));
+  t.after(()=>rm(base,{force:true,recursive:true}));
+  const path=join(base,'ceo');
+  const note=join(path,'checkpoint','WORKSPACE.md');
+  await mkdir(join(path,'checkpoint'),{recursive:true});
+  const mail=createCompanyMail({records,store:{employee:id=>staff.get(id),listEmployees:()=>[...staff.values()]}});
+  await mail.receive({providerId:'trusted-1',employeeId:'ceo',from:'owner@example.invalid',to:'ceo@company.invalid',
+    subject:'Brief',text:'Check the report.',trustedOwner:true});
+  const keys=new Set();
+  const initial='My own notes **report**';
+  const updated='Current report findings.';
+  const opts=nativeRuntime(t,async(tool,event,context,protocol)=>{
+    keys.add(protocol.threadKey);
+    assert.equal(event.notebook.path,'checkpoint/WORKSPACE.md');
+    assert.doesNotMatch(JSON.stringify([context,protocol.instructions,protocol.operatingInstructions]),/My own notes|Current report findings/);
+    if (event.kind==='mail') {
+      assert.equal(event.notebook.present,false);
+      await writeFile(note,initial);
+      assert.ok((await tool('remind',{nextWakeAt:Date.now()+60000})).pending);
+    } else if (event.kind==='message') {
+      assert.equal(event.notebook.text,initial);
+      await writeFile(note,updated);
+    } else {
+      assert.equal(event.timer,'personal');
+      assert.equal(event.notebook.text,updated);
+    }
+  },{workspace:{path,bindCompanyTools(){return async()=>{};}}});
+  const run=()=>pulse('ceo',undefined,opts);
+  assert.equal(await run(),'worked');
+  await send('New findings.');
+  assert.equal(await run(),'worked');
+  await advance(60000);
+  assert.equal(await run(),'worked');
+  assert.equal(keys.size,3);
+  assert.equal(await run(),'idle');
 });
 
 test('an owner revision during native work rejects stale sends and retries from the new instructions',async t=>{

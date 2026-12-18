@@ -66,7 +66,7 @@ test('an explicit handoff returns once to the original owner DM; other requester
       assert.equal(history.length,2);
       assert.equal(history[1].replyTo,source.messageId);
       assert.equal(history[1].text,deliverReply ? requesterReply : 'The goal is complete. Goal ID '+goal.id+'.');
-      assert.deepEqual(history[1].responders,[]);
+      assert.deepEqual(history[1].responders,options.peer==='engineer' ? ['engineer'] : []);
       assert.equal(await records.get(row.pk,row.sk),null);
     });
   }

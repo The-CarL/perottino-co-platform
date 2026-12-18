@@ -63,7 +63,7 @@ function conversationWrites(row, first) {
     ...eventRows('conversation.created', { actor, conversationId: id }, 'conversation-' + id)];
 }
 
-function messageWrites(conv, msg) {
+function messageWrites(conv, msg, explicitTargets) {
   const { id, seq, senderId:actor, responders } = msg;
   const pk = stream(conv.id);
   const traceparent = traceCarrier()?.traceparent;
@@ -73,7 +73,10 @@ function messageWrites(conv, msg) {
     if (!recipients.has(pk)) recipients.set(pk, []);
     recipients.get(pk).push(id);
   }
-  return [insert(pk, sequence(seq), msg), insert(pk, messageIndex(id), { seq }),
+  // Preserve the caller's original group selection for idempotent retries.
+  // Replaying a post must never resolve a handle against a changed directory.
+  const index = explicitTargets ? {seq,explicitTargets} : {seq};
+  return [insert(pk, sequence(seq), msg), insert(pk, messageIndex(id), index),
     ...Array.from(recipients, ([pk, pendingFor]) => insert(pk, queued(msg), {
       conversationId: conv.id, messageId: id, pendingFor, channel:conv.type, senderId:actor, at:msg.createdAt,
       ...(msg.reorgId && {reorgId:msg.reorgId}),
@@ -81,11 +84,11 @@ function messageWrites(conv, msg) {
     })), ...eventRows('message.posted', {actor, conversationId:conv.id, messageId:id, proposalId:msg.reorgId}, 'post-' + id)];
 }
 
-async function buildMessage(records, conv, fields, timestamp) {
+async function buildMessage(records, conv, fields, timestamp, explicitTargets) {
   const seq = conv.lastSeq + 1;
   const at = Math.max(timestamp, conv.lastAt ?? 0);
   const msg = { ...fields, conversationId:conv.id, seq, createdAt:new Date(at).toISOString() };
-  const changes = [update(conv, { ...strip(conv), lastSeq:seq, lastAt:at }), ...messageWrites(conv,msg)];
+  const changes = [update(conv, { ...strip(conv), lastSeq:seq, lastAt:at }), ...messageWrites(conv,msg,explicitTargets)];
   // Owner inbox refresh can order by new activity, independently of DM ID.
   if (conv.members.includes(owner)) {
     const index = await records.get(bucket(owner),indexKey(conv.id));
@@ -106,9 +109,8 @@ export async function reorgMessageWrites(records, {
   const members = [actor,...peers].sort();
   const conversationId = group ? 'c-' + hash('reorg',runId,proposalId).slice(0,40) : dmId(members);
   const messageId = 'm-' + hash('reorg',proposalId,conversationId,actor,requestId).slice(0,40);
-  const quiet = group || informational;
   const fields = {id:messageId, senderId:actor, text:string(text,16_000,'message'), reorgId:proposalId,
-    responders:quiet || peers[0]===owner ? [] : peers, ...(quiet && {informational:true})};
+    responders:group || peers[0]===owner ? [] : peers, ...((group || informational) && {informational:true})};
   const prior = !group && await records.get(catalog,indexKey(conversationId));
   if (prior) {
     if (prior.runId != null && prior.runId !== runId) throw error(409,'DM belongs to another company run.');
@@ -185,7 +187,8 @@ export async function retireChatDeliveries(records, employeeIds, {after,deadline
             if (row && !['working','queued'].includes(row.status)) continue;
             const recipientId=selected[i];
             const outcome = {recipientId,conversationId:pending.conversationId,messageId:pending.messageId,
-              attempts:row?.attempts ?? 0,status:'retired'};
+              attempts:row?.attempts ?? 0,status:'retired',finishedAt:new Date().toISOString(),
+              ...(row?.claimedAt && {claimedAt:row.claimedAt})};
             changes.push(row ? update(row,outcome) : insert(inbox(recipientId),deliveryKey(pending.messageId),outcome));
           }
           left-=selected.length;
@@ -211,9 +214,10 @@ export async function retireChatDeliveries(records, employeeIds, {after,deadline
 
 export function createConversations({ records, employee, getRun, now = Date.now }) {
   async function available(id) {
-    if (id === owner) return;
+    if (id === owner) return {id,handle:owner};
     const person = await employee(id);
     if (!person || person.desiredState === 'fired') throw error(404, 'Participant unavailable.');
+    return person;
   }
   async function actorAllowed(actor) {
     participant(actor);
@@ -256,7 +260,11 @@ export function createConversations({ records, employee, getRun, now = Date.now 
         if (prior.title !== title || JSON.stringify(prior.members) !== JSON.stringify(members)) throw error(409, 'Request ID already used.');
         return { conversation: publicConversation(prior) };
       }
-      await Promise.all(members.map(available));
+      const people = await Promise.all(members.map(available));
+      // group.create posts its first message separately. A misspelled handle
+      // should not leave an empty group each time the sender corrects it.
+      if (group && input.initialText!==undefined)
+        await groupTargets({members},actor,string(input.initialText,16_000,'message'),[],people);
       const row = { id, type, members, title, createdBy: actor, createdAt: new Date(now()).toISOString(), ...(run && {runId:run.id}) };
       if (await records.transact(conversationWrites(row))) return { conversation: publicConversation(row) };
     });
@@ -327,6 +335,23 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     })));
     return { conversationId:id, receipts, ...(page.previousBeforeSeq && { previousBeforeSeq:page.previousBeforeSeq }) };
   }
+  async function groupTargets(conv, actor, text, explicit, people) {
+    // Match standalone handles, not email addresses, URLs or scoped packages.
+    const tokens = text.matchAll(/(?:^|[\s,;([{"'“‘])@([a-z][a-z0-9_-]*)(?=$|[\s,!?;:)}\]"'’”]|\.(?![\w-]))/gi);
+    const handles = new Set(Array.from(tokens, m=>m[1].toLowerCase()));
+    if (!handles.size) return explicit;
+    const members = people ?? await Promise.all(conv.members.map(id=>id===owner ? {id,handle:owner} : employee(id)));
+    const targets = new Set(explicit);
+    for (const handle of handles) {
+      const matches = members.filter(person=>person?.handle?.toLowerCase()===handle);
+      if (matches.length!==1 || matches[0].desiredState==='fired')
+        throw Object.assign(error(400,'Message not sent. Check @'+handle.slice(0,48)+' against this group’s member handles.'),
+          {code:'GROUP_MENTION_UNRESOLVED'});
+      const {id}=matches[0];
+      if (id!==owner && id!==actor) targets.add(id);
+    }
+    return [...targets].sort();
+  }
   async function post(actor, input) {
     const text = string(input.text, 16_000, 'message'), requestId = string(input.requestId, 160, 'request ID');
     if ('senderId' in input || 'author' in input) throw error(400, 'Message sender is assigned by the service.');
@@ -342,29 +367,30 @@ export function createConversations({ records, employee, getRun, now = Date.now 
         managerGuard = await directionGuard(records,employee,actor,input.expectedManagerId);
       }
       const replyTo = input.replyTo === undefined ? undefined : reference(input.replyTo, 'm');
-      const responders = input.responders === undefined
-        ? (conv.type === 'dm' && !informational ? conv.members.filter(id => id !== actor && id !== owner) : [])
-        : participants(input.responders, 'responders');
-      if (informational && (responders.length || input.requestReply)) throw error(400, 'Informational messages cannot request a response.');
-      if (responders.some(id => id === actor || id === owner || !conv.members.includes(id))) throw error(400, 'Invalid responder.');
+      const explicit = input.responders === undefined ? [] : participants(input.responders, 'responders');
+      if (explicit.some(id => id === actor || id === owner || !conv.members.includes(id))) throw error(400, 'Invalid responder.');
       const id = 'm-' + hash('post', conv.id, actor, requestId).slice(0, 40);
       const existing = await records.get(stream(conv.id), messageIndex(id));
       if (existing) {
         const prior = await message(conv, id);
-        // Earlier clients could omit responders on a threaded DM and get no
-        // delivery. Replaying that exact post keeps its original recipients.
-        const legacyDefault=input.responders===undefined && conv.type==='dm' && replyTo && prior.responders.length===0;
+        // DMs have one peer, even if older clients asked for a quiet post.
+        // Never retroactively queue old messages or change their receipts.
         if (prior.text !== text || prior.replyTo !== replyTo || Boolean(prior.informational) !== informational ||
-            (!legacyDefault && JSON.stringify(prior.responders) !== JSON.stringify(responders))) {
+            (conv.type==='group' && JSON.stringify(existing.explicitTargets ?? prior.responders) !== JSON.stringify(explicit))) {
           throw error(409, 'Request ID already used for a different message.');
         }
         return { message: prior };
       }
+      // "responders" is the persisted delivery list. A recipient is always
+      // free to finish silently, regardless of how the sender phrased a DM.
+      const responders = conv.type==='dm' ? conv.members.filter(id=>id!==actor && id!==owner)
+        : await groupTargets(conv,actor,text,explicit);
       const guard = responders.length && await retirementGuard(records);
       await Promise.all(responders.map(available));
       if (replyTo) await message(conv, replyTo);
       const { msg, changes } = await buildMessage(records,conv,{id,senderId:actor,text,responders,
-        ...(replyTo && {replyTo}), ...(informational && {informational:true})},now());
+        ...(replyTo && {replyTo}), ...(informational && {informational:true})},now(),
+        conv.type==='group' && responders.length!==explicit.length ? explicit : undefined);
       if (managerGuard) changes.push(managerGuard);
       if (guard) changes.push(guard);
       if (await records.transact(changes)) return { message: msg };
@@ -384,7 +410,8 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     const pendingFor = schedule.pendingFor.filter(id => id !== row.recipientId);
     return [update(schedule, pendingFor.length ? { ...strip(schedule), pendingFor } : null), update(row, {
       conversationId: row.conversationId, messageId: row.messageId, recipientId: row.recipientId,
-      status, attempts: row.attempts, ...extra,
+      status, attempts: row.attempts, ...(row.claimedAt && {claimedAt:row.claimedAt}),
+      finishedAt:new Date(now()).toISOString(), ...extra,
     })];
   }
   // A group post is pending only for its named responders. The delivery index
@@ -458,7 +485,8 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       }
       const token = randomUUID(), expiresAt = now() + leaseMs, attempts = (row?.attempts ?? 0) + 1;
       const next = { ...(row && strip(row)), conversationId: conv.id, messageId: msg.id, recipientId: actor,
-        attempts, token, workerId, expiresAt, status: 'working', ...(durable && {durable:true}) };
+        attempts, token, workerId, expiresAt, status: 'working', claimedAt:new Date(now()).toISOString(),
+        ...(durable && {durable:true}) };
       const history = msg.seq === 1 ? [] : (await records.list(stream(conv.id), { prefix: 'S#',
         after: sequence(Math.max(0, msg.seq - 17)), limit: Math.min(16, msg.seq - 1) })).items.map(strip);
       if (await commitClaim(records,[row ? update(row, next) : insert(pk, key, next),
@@ -490,16 +518,20 @@ export function createConversations({ records, employee, getRun, now = Date.now 
         // The agenda and turn.deferred event commit with consuming this delivery.
         if (await records.transact([...endRows(schedule,row,'deferred',input.deferral), ...checkpoint])) return {ok:true};
       } else if (operation === 'ack') {
-        // Deliver a personal reply back to the colleague who actually sent the
-        // message. An informational message can be consumed without replying.
-        const guard = checkpoint.length && reply && msg.senderId !== owner && await retirementGuard(records);
-        const sender = guard ? await employee(msg.senderId) : null;
-        const responders = sender && sender.desiredState !== 'fired' ? [sender.id] : [];
+        // Explicit replies can deliver a new message. A silent completion
+        // closes only the current delivery and never generates another turn.
+        const guard = reply && await retirementGuard(records);
+        const sender = reply && msg.senderId!==owner && (conv.type==='dm' || checkpoint.length)
+          ? await employee(msg.senderId) : null;
+        const targets = sender && sender.desiredState !== 'fired' ? [sender.id] : [];
+        const responders = reply && conv.type==='group' ? await groupTargets(conv,actor,reply,targets) : targets;
         const delivery = reply ? await buildMessage(records,conv,{
           id:'m-' + hash('auto-reply', msg.id, actor).slice(0,40), senderId:actor, text:reply, responders, replyTo:msg.id,
         },now()) : { changes: [] };
         if (responders.length) delivery.changes.push(guard);
-        const changes = [...endRows(schedule, row, 'done', { receipt: hash(token, reply ?? null), ...(delivery.msg && { replyId: delivery.msg.id }) }),
+        const changes = [...endRows(schedule, row, 'done', { receipt: hash(token, reply ?? null),
+          ...(checkpoint.length && input.turnInputAt && {turnInputAt:input.turnInputAt}),
+          ...(delivery.msg && { replyId: delivery.msg.id }) }),
           ...delivery.changes, ...eventRows('delivery.completed', { actor, conversationId: conv.id, messageId: msg.id, status: 'done' },
             'delivered-' + msg.id + '-' + actor), ...checkpoint];
         if (await records.transact(changes)) return { ok: true, ...(delivery.msg && { message: delivery.msg }) };
@@ -512,12 +544,15 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       }
     });
   }
-  async function deliveryOutcomes(msg, includeReference=false) {
+  async function deliveryOutcomes(msg, includeReference=false, timeline=false) {
     const deliveries = [];
     for(let i=0;i<msg.responders.length;i+=8) {
       deliveries.push(...await Promise.all(msg.responders.slice(i,i+8).map(async recipientId=>{
         const row = await records.get(inbox(recipientId), deliveryKey(msg.id));
         return {recipientId,status:row?.status ?? 'queued',attempts:row?.attempts ?? 0,
+          ...(timeline && {queuedAt:msg.createdAt,...(row?.claimedAt && {claimedAt:row.claimedAt}),
+            ...(row?.turnInputAt && {turnInputAt:row.turnInputAt}),
+            ...(row?.finishedAt && {finishedAt:row.finishedAt})}),
           ...(includeReference && row?.status==='deferred' && {turnId:row.turnId,reasonCode:row.reasonCode})};
       })));
     }
@@ -528,7 +563,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     if (actor===owner && !conv.members.includes(owner))
       await auditRead(actor,'admin.messages.read',{conversationId:conv.id});
     const msg = await message(conv, input.messageId);
-    return {deliveries:await deliveryOutcomes(msg,true)};
+    return {deliveries:await deliveryOutcomes(msg,true,actor===owner)};
   }
   async function execute(actor, op, input = {}) {
     await actorAllowed(actor);
@@ -562,7 +597,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       members:thread.members,conversationId:thread.id,conversationType:thread.type,title:thread.title,
       ...(msg.reorgId && {reorgId:msg.reorgId}),
       ...(msg.informational && {informational:true}),
-      ...(admin && msg.responders.length && {deliveries:await deliveryOutcomes(msg)})};
+      ...(admin && msg.responders.length && {deliveries:await deliveryOutcomes(msg,false,true)})};
   }
   // Recover a committed post by the stable key of its original tool step.
   // This is a read only. A missing receipt never authorizes a second post.

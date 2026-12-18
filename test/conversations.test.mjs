@@ -97,10 +97,83 @@ test('idempotent group sends preserve one sequence and order under concurrent wr
   await fail(send(run,'ada',only.id,'Wrong thread','bad',{replyTo:rows[0].id}),404);
 });
 
+test('group mentions resolve exact member handles, deduplicate explicit targets and freeze recipients on retry', async t=>{
+  const {run,members}=fixture(t);
+  for (const id of ['ada','ben','lee','ceo']) members.get(id).handle=id+'-team';
+  const {conversation:{id}}=await run('owner','conversations.group',{
+    members:['ada','ben','lee'],title:'Quality',requestId:'quality'});
+  const context='Email test@ada-team.example, https://example.test/@lee-team, @scope/package and @lee-team.test';
+  assert.deepEqual((await send(run,'owner',id,context,'context')).responders,[]);
+  const text='@ADA-team, check with (@ben-team). Thanks @ada-team!';
+  const post=(responders=['ben'])=>send(run,'owner',id,text,'check',{responders,informational:true});
+  const message=await post();
+  assert.deepEqual(message.responders,['ada','ben']);
+  assert.equal((await run('lee','deliveries.claim',{workerId:'passive'})).delivery,null);
+  for (const actor of message.responders) {
+    const {delivery}=await run(actor,'deliveries.claim',{workerId:actor});
+    assert.equal(delivery.messageId,message.id);
+    await run(actor,'deliveries.ack',delivery);
+  }
+  members.get('ada').handle='old-handle';
+  members.get('lee').handle='ada-team';
+  assert.deepEqual(await post(),message);
+  await fail(post(['lee']),409);
+  for (const actor of ['ada','ben','lee'])
+    assert.equal((await run(actor,'deliveries.claim',{workerId:actor})).delivery,null);
+  assert.deepEqual((await send(run,'ben',id,'@owner @ben-team looks good.','owner')).responders,[]);
+});
+
+test('unknown, out-of-group, ambiguous and retired mentions reject the entire post with a useful error',async t=>{
+  const {run,members}=fixture(t);
+  members.get('ceo').handle='external';
+  members.get('ada').handle='ops';
+  members.get('ben').handle='ops';
+  members.get('lee').handle='lee';
+  const {conversation:{id}}=await run('owner','conversations.group',{
+    members:['ada','ben','lee'],title:'Review',requestId:'review'});
+  const post=handle=>send(run,'owner',id,'@'+handle+' check this.','review',{responders:['ben']});
+  members.get('lee').desiredState='fired';
+  for (const handle of ['op','ops','external','lee']) {
+    await assert.rejects(post(handle),{status:400,code:'GROUP_MENTION_UNRESOLVED'});
+  }
+  assert.deepEqual(await read(run,'ben',id),[]);
+  assert.equal((await run('ben','deliveries.claim',{workerId:'ben'})).delivery,null);
+  members.get('ben').handle='engineer';
+  assert.deepEqual((await post('ops')).responders,['ada','ben']);
+});
+
+test('retrying a pre-upgrade DM with no delivery preserves its original receipt and history',async t=>{
+  const {run,records,transactions}=fixture(t);
+  const {id:conversationId}=await dm(run,'ada','ben');
+  const requestId='old-post', text='Earlier update.';
+  const id='m-'+createHash('sha256').update(JSON.stringify(['post',conversationId,'ada',requestId])).digest('hex').slice(0,40);
+  const pk='CONVERSATION#'+conversationId;
+  const message={id,conversationId,seq:1,createdAt:new Date(0).toISOString(),senderId:'ada',text,responders:[],informational:true};
+  const {pk:catalog,sk,version,...conversation}=await records.get('CONVERSATIONS','C#'+conversationId);
+  assert.equal(await records.transact([
+    {pk:catalog,sk,expect:version,value:{...conversation,lastSeq:1}},
+    {pk,sk:'ID#'+id,expect:null,value:{seq:1}},
+    {pk,sk:'S#0000000000000001',expect:null,value:message},
+  ]),true);
+  const before=transactions.length;
+  assert.deepEqual(await send(run,'ada',conversationId,text,requestId,{informational:true,responders:[]}),message);
+  assert.equal(transactions.length,before);
+  await fail(send(run,'ada',conversationId,'Other',requestId,{informational:true}),409);
+  assert.equal((await run('ben','deliveries.claim',{workerId:'ben'})).delivery,null);
+  const update=await send(run,'ada',conversationId,text,'new-post',{informational:true,responders:[]});
+  const {delivery}=await run('ben','deliveries.claim',{workerId:'ben'});
+  assert.equal(delivery.messageId,update.id);
+  const reply=await run('ben','deliveries.ack',{...delivery,reply:'Evidence received.'});
+  assert.equal((await run('ada','deliveries.claim',{workerId:'ada'})).delivery.messageId,reply.message.id);
+});
+
 test('delivery resumes its staged work, fences expired workers, and atomically replies without waking another agent', async t => {
   const { run, advance } = fixture(t);
   const secret=await dm(run,'owner','ceo');
-  await send(run,'owner',secret.id,'Founder private note','private',{responders:[]});
+  const note=await send(run,'owner',secret.id,'Founder private note','private',{responders:[]});
+  const {delivery}=await run('ceo','deliveries.claim',{workerId:'task-for-ceo'});
+  assert.equal(delivery.messageId,note.id);
+  await run('ceo','deliveries.ack',delivery);
   const {conversation}=await run('ceo','conversations.group',{title:'Quarterly review',members:['ada','ben'],requestId:'g'});
   const id=conversation.id;
   await send(run,'ben',id,'Starting group review','intro');
@@ -160,7 +233,8 @@ test('failed delivery unblocks following messages and never fabricates a respons
     await run('ceo','deliveries.release',{...delivery});
   }
   const {deliveries}=await run('owner','messages.status',{conversationId:id,messageId:first.id});
-  assert.deepEqual(deliveries,[{recipientId:'ceo',attempts:3,status:'failed'}]);
+  assert.deepEqual(deliveries,[{recipientId:'ceo',attempts:3,status:'failed',
+    queuedAt:first.createdAt,claimedAt:first.createdAt,finishedAt:first.createdAt}]);
   assert.equal((await run('ceo','deliveries.claim',{workerId:'fresh'})).message.id,next.id);
   assert.equal((await read(run,'owner',id)).length,2);
   members.get('ceo').desiredState='paused';

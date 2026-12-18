@@ -73,7 +73,7 @@ The resident keeps checking its own inbox and settings while Codex works or slee
 
 ### How conversations end
 
-Ordinary DMs and explicit requests stay actionable. Add an informational send option that delivers visibly without requesting a response. Group observers, copied recipients and employees browsing company history receive no work just because they can read it. An employee can close “thanks” silently. A model’s final text stays local unless the employee explicitly sends it.
+Every new DM to an employee creates a pending delivery even when an older sender supplies the informational flag. Group members receive deliveries when explicitly addressed by ID or @handle. An unresolved handle returns an error before posting. Group observers, copied recipients and employees browsing company history receive no work just because they can read it. An employee can close “thanks” silently. A model’s final text stays local unless the employee explicitly sends it.
 
 Save the outstanding question with its conversation. Suppress duplicate notifications of the same request. A new reply or changed evidence reopens it immediately, even when it comes from the same person. Never suppress a genuine follow-up just because the employee has already asked for direction.
 
@@ -113,13 +113,15 @@ This example belongs in engineering tests. The employee instructions should rema
 | Edit, build, run, commit, push and open a PR | The employee’s own checkout, shell, Git and GitHub CLI. Use the existing projects access. Independent approval still needs the [reviewer App](PROJECTS.md#enroll-the-github-reviewer). |
 | Create and operate a public application | The employee's Fargate task calls AWS through the CLI, SDK or infrastructure as code. Verify the caller, referenced resources, live URL and deployed revision. Preserve unrelated infrastructure and DNS. |
 | Contact people and share work | The local commands use the [company broker](../src/company-service.mjs) for directory, chat, individual mailboxes, SES delivery, S3 files, memory, browser, hiring and employee notes. |
-| Finish handling a delivery | Send progress with `reply` and continue. The parent chooses `pass`, `agenda.save` or `ask.manager` to end the turn. The resident commits that choice after the SDK completes successfully. |
+| Finish handling a delivery | Send progress with `reply` and continue. Finish quietly or choose a reminder, plan or manager question. The resident confirms the workspace and records the receipt after the parent SDK turn succeeds. |
 
 ### Delivery lifecycle
 
+Each trusted turn receives [the employee’s notebook](../ENGINEERING.md#personal-notebook-and-delivery-receipts) across conversation boundaries. The employee can write ordinary Markdown or keep no notebook. Identity and permissions remain owner-controlled. A saved notebook version, optional wake time and delivery receipt survive replacement. No new AWS services or employee permissions are required.
+
 A reply has its own receipt. A native employee can acknowledge mail or chat, run tools, then record a result or a specific follow-up in the same SDK turn. Keep the delivery lease and guidance checks active until the parent stream finishes. The resident drains tool calls and stops the monitors before the final journal transaction. The broker still checks the employee, lease, agenda and guidance revisions.
 
-A closing command returns `pending`. If the model stream fails or the process exits before committing, the next attempt retains the inbound request and its confirmed effects. Receipts suppress an identical reply to the same message on the same delivery, including one repeated through the final agenda. Check the destination before retrying an external effect with an uncertain result. Three failed attempts defer the delivery for inspection. A committed delivery stays closed.
+An optional closing command returns `pending`. A successful quiet turn uses the same silent receipt automatically. A tool failure still requires handling. If the model stream fails or the process exits before committing, the next attempt retains the inbound request and its confirmed effects. Receipts suppress an identical reply to the same message on the same delivery, including one repeated through the final agenda. Check the destination before retrying an external effect with an uncertain result. Three failed attempts defer the delivery for inspection. A committed delivery stays closed.
 
 The workspace routes company commands only from the parent Codex thread for the current delivery. Helpers can do local work and return evidence. The thread check prevents accidental routing in the shared workspace. It provides no isolation against code running in that workspace.
 
@@ -159,7 +161,7 @@ Quiet tasks still incur Fargate and polling costs. Removing idle inference alone
 | Increment | Exit evidence required before moving on |
 | --- | --- |
 | 1 · One real work session | Start with the existing inbox socket, a file handoff and a reply. One streamed SDK turn reads the request, edits and tests a file, shares it and replies. Observe multiple tool calls with no intermediate platform decision prompt. Confirm on the pinned Bedrock profile in a separately authorized integration check. |
-| 2 · Silence and responsiveness | With a fake clock, simulate 24 idle hours, a missed notification, an informational exchange, a reminder and a DM during a build. Require zero idle turns, no reply loop, fair handling across channels and no lost message. |
+| 2 · Silence and responsiveness | With a fake clock, simulate 24 idle hours, a missed notification, a direct update needing no reply, a reminder and a DM during a build. Require zero idle turns, no reply loop, fair handling across channels and no lost message. |
 | 3 · Safe recovery | Interrupt after a send, during a deploy, after a hire and before acknowledgment. Replace the task with an empty workspace. Verify receipts, one first assignment, stale-writer rejection, restored notes and visible uncertainty. Test a configuration change and ordinary external mail. |
 | 4 · Complete the tool set | Verify the existing capabilities, restricted sessions, parent and helper metering, cancellation, observer views and existing access checks. Compare with the [current contract](../ENGINEERING.md#runtime-and-authority). |
 | 5 · Evaluate and cut over | Use the [comparison below](#how-we-decide-whether-a-team-is-worth-it). Retire the old decision schema, reconstructed prompts, standby scheduling and temporary switch only after proving the new path and rollback. |

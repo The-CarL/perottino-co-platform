@@ -34,7 +34,7 @@ export function nativePulseDue(agenda,nowMs) {
 // Only consume the timer being served. In particular a DM can arrive during
 // an outage, while a different reminder is overdue and still needs attention.
 export function nativeReminders(unit,choice,time) {
-  const cancel=choice.op==='agenda.save' && choice.input.cancelReminder;
+  const cancel=['agenda.save','pass'].includes(choice.op) && choice.input.cancelReminder;
   const personal=unit.timer==='personal' || cancel ? null : personalTime(unit.agenda) ?? null;
   const manager=unit.timer==='direction' || unit.directionDue ? null : unit.agenda.waitingForDirection?.checkAt ?? null;
   const requested=choice.input.nextWakeAt;
@@ -99,13 +99,21 @@ export function watchTurn({actor,workerId,turn,command,signal,abort,settings,now
       }
     })());
   }
-  async function snapshot(reason) {
-    if (!workspace || !onCheckpoint) return;
+  let committing;
+  async function snapshot(reason,required=false) {
+    if (!workspace || !trusted || !onCheckpoint) return;
     try {
-      await onCheckpoint({employeeId:actor.id,turnId:turn.id,reason,settings,signal:AbortSignal.timeout(30_000)});
+      const deadline=AbortSignal.timeout(30_000);
+      const revision=await onCheckpoint({employeeId:actor.id,turnId:turn.id,reason,settings,
+        signal:required ? AbortSignal.any([signal,deadline]) : deadline});
+      if (required && (!Number.isSafeInteger(revision) || revision<0))
+        throw Object.assign(new Error('Unconfirmed workspace checkpoint.'),{status:503});
+      return revision;
     } catch (error) {
       if (error.code==='MANAGER_DENIED') throw error;
-      operationFailure('resident.checkpoint',{...identity,reason:'service_unavailable'});
+      operationFailure('resident.checkpoint',{...identity,httpStatus:error.status,
+        reason:error.status===409 ? 'conflict' : [413,422].includes(error.status) ? 'rejected' : 'checkpoint_unavailable'});
+      if (required) throw error;
     }
   }
   if (workspace || pollClock) {
@@ -175,6 +183,14 @@ export function watchTurn({actor,workerId,turn,command,signal,abort,settings,now
   }
   return {
     stop:stopWatching,
+    // Drain periodic writes before recording this revision in a delivery
+    // receipt. A failed save leaves the delivery open for journal recovery.
+    commit() {
+      return committing ??= stopWatching().then(()=>{
+        signal.throwIfAborted();
+        return snapshot('completed',true);
+      });
+    },
     currentInbox:()=>inbox,
     stale:()=>stale,
     progress(event) {
@@ -186,7 +202,7 @@ export function watchTurn({actor,workerId,turn,command,signal,abort,settings,now
     },
     async close(reason) {
       await stopWatching();
-      await snapshot(reason);
+      if (!committing) await snapshot(reason);
     },
   };
 }

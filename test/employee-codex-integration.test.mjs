@@ -108,9 +108,13 @@ test('native Codex builds and shares, handles a subsequent DM, then recovers a f
           return shell('employee agenda.history');
         case 6:
           assert.match(output,/entries/);
-          return shell('employee pass');
+          return shell("mkdir -p checkpoint && echo 'I own square verification.' > checkpoint/WORKSPACE.md && echo notebook-written");
+        case 7:
+          assert.match(output,/notebook-written/);
+          return finish();
         case 8:
           assert.ok(prompt.includes(followup));
+          assert.ok(prompt.includes('I own square verification.'));
           return shell(`node --input-type=module -e 'import {square} from "./square.mjs"; console.log(square(12));'`);
         case 9:
           assert.match(output,/144/);
@@ -118,7 +122,6 @@ test('native Codex builds and shares, handles a subsequent DM, then recovers a f
         case 10:
           assert.match(output,/messageId/);
           return shell('employee pass');
-        case 7:
         case 11:
           assert.match(output,/pending/);
           return finish();
@@ -190,6 +193,7 @@ test('native Codex builds and shares, handles a subsequent DM, then recovers a f
     assert.ok(events.some(e=>e.kind===kind && e.turnId===turn.turnId),'Missing attribution for '+kind);
   }
   assert.ok(!JSON.stringify(events).includes(shared),'Activity metadata must omit raw command contents.');
+  assert.ok(!JSON.stringify(events).includes('I own square verification.'));
   assert.equal((await execute('worker.peek',{})).unread.dm,1,'Reading the inbox must not complete the follow-up.');
   assert.equal(await pulse(),'worked');
   assert.equal(await pulse(),'idle');
