@@ -1,4 +1,4 @@
-// Employee CLI. CloudFormation owns the record. The isolated publisher owns
+// Employee CLI. Use the native Route 53 grant or an existing legacy DNS role. The publisher owns
 // the pre-provisioned edge. Application code and its deployment remain local.
 import { resolveCname } from 'node:dns/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -13,14 +13,19 @@ export function siteTarget(args, env) {
   check(args.length === 2 && ['publish', 'status', 'disable'].includes(action),
     'Usage: node /app/scripts/publish-site.mjs status|publish|disable <label>');
   const { AWS_REGION: region, PEROTTINO_PROJECT_DOMAIN: domain, PEROTTINO_PROJECT_ZONE_ID: zoneId,
+    PEROTTINO_PROJECT_DNS_RECORD_PREFIX: native, PEROTTINO_PROJECT_DNS_CREATE_ONLY: createOnly,
     PEROTTINO_PROJECT_DNS_ROLE_ARN: role, PEROTTINO_PROJECT_DNS_STACK_PREFIX: dnsPrefix,
     PEROTTINO_PROJECT_AWS_PREFIX: prefix, PEROTTINO_PROJECT_AWS_SCOPE: scope,
     PEROTTINO_PROJECT_HTTPS_SITES: sites, PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN: publisher } = env;
   const account = publisher?.split(':')[4];
+  const aliases = JSON.parse(createOnly ?? '[]');
+  const dns = native === undefined ? createOnly === undefined && dnsPrefix === prefix + 'dns-' &&
+    role === 'arn:aws:iam::' + account + ':role/factory/' + scope + '/dns/factory-' + scope + '-r-dns' :
+    role === undefined && dnsPrefix === undefined && /^app-[a-f0-9]{12}-$/.test(native) &&
+    Array.isArray(aliases) && (aliases.includes(host) || host.startsWith(native));
   check(/^[a-z]{2}-[a-z]+-\d+$/.test(region) && /^\d{12}$/.test(account ?? '') && sites &&
     /^apps\.[a-z0-9.-]+$/.test(domain) && /^Z[A-Z0-9]{5,32}$/.test(zoneId) &&
-    prefix === 'factory-' + scope + '-r-work-' && dnsPrefix === prefix + 'dns-' &&
-    role === 'arn:aws:iam::' + account + ':role/factory/' + scope + '/dns/factory-' + scope + '-r-dns' &&
+    prefix === 'factory-' + scope + '-r-work-' && dns &&
     publisher === 'arn:aws:lambda:' + region + ':' + account + ':function:factory-' + scope + '-r-app-https',
     'No valid operator-installed application HTTPS configuration.');
   const { functionName } = JSON.parse(sites).find(site => site.host === host) ?? {};
@@ -31,7 +36,7 @@ export function siteTarget(args, env) {
   check(tags['factory:s'] === scope && tags['perottino:assessment'] === scope &&
     tags['perottino:purpose'] === 'project-workload', 'Project scope mismatch.');
   return { action, host, domain, account, region, zoneId, role, publisher, functionName, tags,
-    alias: host + '.' + domain, stack: dnsPrefix + host };
+    alias: host + '.' + domain, stack: native ? undefined : dnsPrefix + host };
 }
 
 const record = 'AWS::Route53::RecordSet';
@@ -44,7 +49,20 @@ async function ensureRecord(site, target, aws) {
   } } } };
   const expected = { ...tags, 'perottino:site': alias, 'perottino:origin': functionName };
   const cf = (op, args) => aws('cloudformation', op, args);
-  const stack = (await cf('describe-stacks', { StackName }))?.Stacks[0];
+  if (!StackName) {
+    const inventory = await aws('route53', 'list-resource-record-sets', { HostedZoneId: zoneId });
+    check(Array.isArray(inventory?.ResourceRecordSets) && !inventory.IsTruncated && !inventory.NextToken &&
+      !inventory.NextRecordName, 'Cannot verify a complete application DNS inventory.');
+    const current = inventory.ResourceRecordSets.filter(record => record.Name.toLowerCase() === alias + '.');
+    if (current.length) {
+      const [entry] = current;
+      check(current.length === 1 && entry.Type === 'CNAME' && !entry.SetIdentifier &&
+        entry.ResourceRecords?.length === 1 && entry.ResourceRecords[0].Value.toLowerCase().replace(/\.$/, '') === target,
+        'The application name is already in use. No DNS changes made.');
+      return true;
+    }
+  }
+  const stack = StackName && (await cf('describe-stacks', { StackName }))?.Stacks[0];
   if (!stack) {
     const Resource = 'arn:aws:lambda:' + region + ':' + account + ':function:' + functionName;
     const { Tags } = await aws('lambda', 'list-tags', { Resource });
@@ -53,6 +71,13 @@ async function ensureRecord(site, target, aws) {
     for (const key of ['source-commit', 'source-author', 'source-branch', 'creation-run-id', 'created-by',
       'last-source-commit', 'last-source-author', 'last-source-branch', 'last-run-id', 'expires-at']) {
       check(source['factory:' + key], 'Tag the function with its project provenance including factory:' + key);
+    }
+    if (!StackName) {
+      await aws('route53', 'change-resource-record-sets', { HostedZoneId: zoneId, ChangeBatch: { Changes: [{
+        Action: 'CREATE', ResourceRecordSet: { Name: alias + '.', Type: 'CNAME', TTL: 60,
+          ResourceRecords: [{ Value: target + '.' }] },
+      }] } });
+      return false;
     }
     const labels = { ...source, ...expected, 'factory:created-at': new Date().toISOString(), Name: alias };
     await cf('create-stack', { StackName, RoleARN: role, ResourceTypes: [record], TemplateBody: JSON.stringify(template),
@@ -83,7 +108,7 @@ export async function publishSite(site, { aws, invoke, resolve = resolveCname })
   let edge = await request('status');
   if (action === 'publish') {
     if (!await ensureRecord(site, edge.target, aws)) {
-      return { ...edge, stack, next: 'Wait for DNS stack creation and rerun publish.' };
+      return { ...edge, stack, next: stack ? 'Wait for DNS stack creation and rerun publish.' : 'Wait for DNS propagation and rerun publish.' };
     }
   }
   let cnameMatches = false;

@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import test from 'node:test';
+import { workerBoundaryCandidate } from '../infra/worker-boundary.mjs';
+import { allows } from '../scripts/employee-policy-eval.mjs';
+
+// Synthetic factory-shaped policy. No account exports belong in this repo.
+const account = '111111111111', scope = '11111111-1111-4111-8111-111111111111-dev';
+const child = 'arn:aws:route53:::hostedzone/ZEXAMPLE', parent = 'arn:aws:route53:::hostedzone/ZPARENT';
+const iam = 'arn:aws:iam::' + account + ':';
+const config = { account, region:'us-east-1', factoryScopedNames:true, mailDomain:'co.example.test',
+  permissionsBoundaryArn:iam + 'policy/FactoryBoundary',
+  projectDns:{domain:'apps.co.example.test',zoneId:'ZEXAMPLE'} };
+const placeholder = '${aws:PrincipalTag/factory:s}';
+const path = '/factory/' + scope + '/';
+const tags = { 'factory:s':scope, Name:'perottino-co-dev-employee-runtime','factory:managed-by':'engineering-factory' };
+const role = { Path:path, RoleName:'Worker', Arn:iam + 'role' + path + 'Worker',
+  PermissionsBoundary:{ PermissionsBoundaryArn:config.permissionsBoundaryArn },
+  Tags:Object.entries(tags).map(([Key,Value]) => ({Key,Value})) };
+const hosted = { Resources:{ WorkerRole:{ Properties:{Path:path,Tags:role.Tags} } } };
+const protect = { Effect:'Deny',Action:'*',Resource:['arn:aws:s3:::unrelated','arn:aws:s3:::unrelated/*'] };
+const deny = (Action, Condition) => ({Effect:'Deny',Action,Resource:'*',...(Condition && {Condition})});
+const factory = iam + 'role/factory/' + placeholder + '/*';
+function source() {
+  return {
+    Role:structuredClone(role),
+    Policy:{ Arn:config.permissionsBoundaryArn,DefaultVersionId:'v3' },
+    PolicyVersion:{ VersionId:'v3',IsDefaultVersion:true,Document:{ Version:'2012-10-17',Statement:[
+      { Effect:'Allow',NotAction:['route53:*','route53domains:*'],Resource:'*' },
+      { Effect:'Allow',Action:['route53:ListResourceRecordSets','route53:GetHostedZone'],Resource:parent },
+      { Effect:'Allow',Action:'route53:ChangeResourceRecordSets',Resource:parent,
+        Condition:{'ForAllValues:StringLike':{'route53:ChangeResourceRecordSetsNormalizedRecordNames':'factory-*.example.test'}} },
+      deny('*',{StringNotEquals:{'aws:PrincipalTag/factory:s':'${aws:PrincipalTag/factory:project-id}-${aws:PrincipalTag/factory:environment}'}}),
+      deny(['organizations:*','account:*','sts:*','iam:DeleteRolePermissionsBoundary']),
+      deny(['iam:CreateRole','iam:PutRolePermissionsBoundary'],{ArnNotEquals:{'iam:PermissionsBoundary':config.permissionsBoundaryArn}}),
+      {Effect:'Deny',Action:['iam:*','ecs:Create*'],NotResource:[factory,'arn:aws:ecs:*:' + account + ':*/factory-' + placeholder + '-r-*']},
+      deny('autoscaling:*',{Bool:{'autoscaling:LaunchTemplateVersionSpecified':'false'}}),
+      deny(['ssm:StartSession','ssm:SendCommand'],{StringNotEquals:{'ssm:resourceTag/factory:s':placeholder}}),
+      deny('servicecatalog:ProvisionProduct',{StringNotEquals:{'aws:ResourceTag/factory:s':placeholder}}),
+      deny('*',{Bool:{'aws:SecureTransport':'false'}}), protect,
+      deny('*',{ArnNotLike:{'aws:PrincipalArn':factory}}),
+    ] } },
+  };
+}
+const digest = b => createHash('sha256').update(b).digest('hex');
+function render(input = source(), c = config) {
+  const b = Buffer.from(JSON.stringify(input));
+  return workerBoundaryCandidate(c,hosted,b,digest(b));
+}
+
+test('review proposal preserves protected inventory and only carves out intended service reads', () => {
+  const input = source(), result = render(input);
+  assert.deepEqual(result,render());
+  assert.deepEqual(Object.keys(result.Resources),['WorkerBoundary']);
+  const { Properties:p } = result.Resources.WorkerBoundary;
+  assert.equal(p.Path,'/factory-boundaries/' + scope + '/');
+  const sha = digest(JSON.stringify(p.PolicyDocument));
+  assert.equal(p.ManagedPolicyName,'perottino-co-dev-employee-boundary-' + sha.slice(0,16));
+  assert.deepEqual(Object.keys(p).sort(),['ManagedPolicyName','Path','PolicyDocument']);
+  const actual = p.PolicyDocument.Statement;
+  const old = input.PolicyVersion.Document.Statement;
+  assert.deepEqual(actual[0],old[0]);
+  for (const s of old.filter(s => s.Effect === 'Deny' && !s.Condition?.ArnNotLike && !s.NotResource))
+    assert.ok(actual.some(item => JSON.stringify(item) === JSON.stringify(s)));
+  assert.deepEqual(actual.find(s => s.NotResource).NotResource,[
+    ...old.find(s => s.NotResource).NotResource,
+    iam + 'role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS',
+    iam + 'role/aws-service-role/elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing',
+  ]);
+  assert.deepEqual(actual.find(s => s.NotAction === 'iam:GetRole'),
+    {Effect:'Deny',NotAction:'iam:GetRole',Resource:iam + 'role/aws-service-role/*'});
+  assert.ok(actual.some(s => s.Effect === 'Deny' && s.Condition?.ArnNotEquals?.['aws:PrincipalArn'] === role.Arn));
+  assert.ok(actual.some(s => s.Effect === 'Deny' && s.Condition?.StringNotEquals?.['aws:PrincipalTag/factory:s'] === scope));
+  const dns = actual.filter(s => s.Effect === 'Allow' && !s.NotAction);
+  assert.equal(allows(dns,'route53:ListResourceRecordSets',child,{}),true);
+  assert.equal(allows(dns,'route53:ListResourceRecordSets',parent,{}),false);
+  assert.equal(allows(dns,'route53:ChangeResourceRecordSets',child,{}),false);
+  assert.ok(!JSON.stringify(actual).includes(parent));
+  const binding = iam + 'policy' + p.Path + p.ManagedPolicyName;
+  assert.deepEqual(render(input,{...config,workerPermissionsBoundaryArn:binding}),result);
+});
+
+test('decline unverified inputs, policy changes, digest drift and quotas instead of dropping safeguards', () => {
+  assert.throws(() => workerBoundaryCandidate(config,hosted,Buffer.from('{}'),'0'.repeat(64)),/SHA-256/);
+  for (const mutation of [
+    x => x.Role.Arn += '-unknown',
+    x => x.Role.Tags.find(t => t.Key === 'Name').Value = 'different',
+    x => x.Role.PermissionsBoundary.PermissionsBoundaryArn += '-other',
+    x => x.Policy.DefaultVersionId = 'v4',
+    x => x.PolicyVersion.IsDefaultVersion = false,
+    x => x.PolicyVersion.Document.Statement.pop(),
+    x => x.PolicyVersion.Document.Statement.find(s => s.Condition?.Bool?.['aws:SecureTransport']).Condition = {},
+    x => x.PolicyVersion.Document.Statement.push({Effect:'Allow',Action:'*',Resource:'*'}),
+  ]) {
+    const input = source();
+    mutation(input);
+    assert.throws(() => render(input),/review required/);
+  }
+  assert.throws(() => render(source(),{...config,workerPermissionsBoundaryArn:'wrong'}),/ARN does not match/);
+  const large = source();
+  const doc = large.PolicyVersion.Document;
+  doc.Statement.push({...protect, Resource:'arn:aws:s3:::' + 'a'.repeat(6000 - JSON.stringify(doc).length)});
+  assert.ok(JSON.stringify(doc).length <= 6144);
+  const native = { ...config,projectDns:{...config.projectDns,nativeRecords:{createOnly:['trial']}} };
+  assert.throws(() => render(large,native),/exceeds 6,144/);
+  doc.Statement.at(-1).Resource = doc.Statement.at(-1).Resource.slice(0,-1450);
+  const policy = render(large,native).Resources.WorkerBoundary.Properties.PolicyDocument;
+  assert.ok(JSON.stringify(policy).length <= 6144);
+  for (const service of ['autoscaling','ssm','servicecatalog'])
+    assert.ok(policy.Statement.some(s => s.Effect === 'Deny' && !s.Condition && s.Resource === '*' &&
+      [s.Action].flat().includes(service + ':*')));
+  assert.ok(policy.Statement.some(s => s.Resource === doc.Statement.at(-1).Resource));
+  const dns = policy.Statement.filter(s => s.Effect === 'Allow' && !s.NotAction);
+  const ctx = { 'route53:ChangeResourceRecordSetsNormalizedRecordNames':['trial.apps.co.example.test'],
+    'route53:ChangeResourceRecordSetsRecordTypes':['CNAME'], 'route53:ChangeResourceRecordSetsActions':['CREATE'] };
+  assert.ok(allows(dns,'route53:ChangeResourceRecordSets',child,ctx));
+  assert.ok(!allows(dns,'route53:ChangeResourceRecordSets',parent,ctx));
+  assert.ok(!allows(dns,'route53:ChangeResourceRecordSets',child,{...ctx,'route53:ChangeResourceRecordSetsActions':['UPSERT']}));
+});

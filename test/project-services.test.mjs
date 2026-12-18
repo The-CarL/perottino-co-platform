@@ -18,6 +18,8 @@ const alarm = arn('cloudwatch', 'alarm:' + prefix + 'latency');
 const dashboard = 'arn:aws:cloudwatch::' + account + ':dashboard/' + prefix + 'orders';
 const keys = kind => Object.fromEntries(Object.entries(tags).map(([k, v]) => ['aws:' + kind + 'Tag/' + k, v]));
 const request = keys('Request'), owned = keys('Resource');
+const discovery = ['kinesis:ListStreams', 's3vectors:ListVectorBuckets', 'appsync:ListGraphqlApis',
+  'appsync:ListApis', 'cloudwatch:ListDashboards'];
 
 function matches(pattern, value) {
   return typeof value === 'string' && new RegExp('^' + pattern.split('*').map(RegExp.escape).join('.*') + '$').test(value);
@@ -49,13 +51,21 @@ test('service policies reject malformed scopes and stay inside their share of IA
       const statements = build({ ...options, prefix: name });
       assert.ok(JSON.stringify(statements).length <= limit);
       assert.deepEqual(statements.filter(s => s.Resource === '*' && s.Effect === 'Allow').map(s => s.Action),
-        ['cloudwatch:PutMetricData']);
+        ['cloudwatch:PutMetricData', ...(build === projectServiceStatements ? [discovery] : [])]);
       const broad = statements.filter(s => s.Effect === 'Allow').flatMap(s => s.Action).filter(a => a.endsWith(':*'));
       assert.deepEqual(broad.sort(), build === projectServiceStatements ? ['cloudwatch:*', 'kinesis:*', 's3vectors:*'] : []);
       for (const action of statements.flatMap(s => s.Action)) {
         assert.match(action, /^(?:kinesis|dynamodb|s3vectors|appsync|cloudwatch|logs|sqs|sns):/);
       }
     }
+  }
+});
+
+test('regional worker service discovery stays separate from application role permissions', () => {
+  for (const action of discovery) {
+    assert.ok(allowed(action, '*', { 'aws:RequestedRegion': region }));
+    assert.ok(!allowed(action, '*', { 'aws:RequestedRegion': 'us-west-2' }));
+    assert.ok(!allowed(action, '*', { 'aws:RequestedRegion': region }, runtime));
   }
 });
 

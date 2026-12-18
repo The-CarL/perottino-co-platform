@@ -141,6 +141,24 @@ export function validDenials(items,{sdk=false}={}) {
 // invoked. An explicit provider error takes precedence over a CLI inference.
 const aliases = new Map([['s3api','s3'],['elbv2','elasticloadbalancing'],['sesv2','ses'],
   ['apigatewayv2','apigateway'],['stepfunctions','states'],['efs','elasticfilesystem']]);
+
+// Activity joins the release requirements by ID. A matching command or denial
+// identifies a related requirement but never certifies its AWS permissions.
+const requirements = new Map([
+  ['cloudformation:ListStacks',      ['worker.cfn.list', 'stack']],
+  ['cloudformation:CreateStack',     ['worker.cfn.lifecycle', 'stack']],
+  ['cloudformation:UpdateStack',     ['worker.cfn.lifecycle', 'stack']],
+  ['cloudformation:DeleteStack',     ['worker.cfn.lifecycle', 'stack']],
+  ['ecs:DescribeTaskDefinition',     ['worker.ecs.inspect', 'task-definition']],
+  ['route53:ListResourceRecordSets', ['worker.dns.list', 'hosted-zone']],
+  ['route53:ChangeResourceRecordSets',['worker.dns.lifecycle', 'record-set']],
+  ['ecs:CreateService',              ['worker.ecs.service', 'service']],
+  ['ecs:UpdateService',              ['worker.ecs.service', 'service']],
+  ['ecs:DeregisterTaskDefinition',   ['worker.ecs.retire', 'task-definition']],
+  ['lambda:CreateEventSourceMapping',['worker.lambda.mapping', 'event-source-mapping']],
+]);
+export const awsRequirementId = action => requirements.get(action)?.[0];
+const cliActions = new Map();
 const cliPrefixes = new Set();
 for (const service of [...Object.keys(permissions),...aliases.keys()]) {
   const prefix='aws '+service;
@@ -148,7 +166,20 @@ for (const service of [...Object.keys(permissions),...aliases.keys()]) {
   for (const name of permissions[aliases.get(service) ?? service].split(' ').filter(Boolean)) {
     const operation=name.replace(/([A-Z]+)([A-Z][a-z])/g,'$1-$2').replace(/([a-z0-9])([A-Z])/g,'$1-$2').toLowerCase();
     cliPrefixes.add(prefix+' '+operation);
+    const action = service+':'+name;
+    if (requirements.has(action)) cliActions.set(prefix+' '+operation, action);
   }
+}
+
+// Derive from allowlisted fields after validation, never accept user-supplied
+// IDs. A stack event may describe a different operation than the shell command.
+export function awsActivityLink(kind, {commandName, shellStatus, action, apiAction}) {
+  const shell=kind==='native.shell';
+  if (!shell && kind!=='aws.denied') return;
+  const operation=shell ? cliActions.get(commandName) : apiAction ?? action;
+  const match=requirements.get(operation);
+  if (match) return {requirementId:match[0],targetClass:match[1],
+    accessPath:shell || shellStatus ? 'worker-shell' : 'employee-api'};
 }
 for (const command of ['s3 cp','s3 rm','s3 sync','s3 ls','cloudformation deploy','cloudformation package',
   'apigatewayv2 create-api','apigatewayv2 create-stage','apigatewayv2 create-integration','apigatewayv2 create-route'])

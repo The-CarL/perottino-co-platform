@@ -19,7 +19,16 @@ function eventScope({ account, region, scope, prefix, tags }) {
 
 export function projectEventStatements(options) {
   const { bus, rule, request, owned, targets } = eventScope(options);
+  const mapping = 'arn:aws:lambda:' + options.region + ':' + options.account + ':event-source-mapping:*';
+  const integration = { ...owned, 'aws:ResourceTag/perottino:integration': 'sqs-lambda' };
   return [
+    { Effect: 'Allow', Action: ['events:ListEventBuses','events:ListRules','lambda:ListEventSourceMappings'],
+      Resource: '*', Condition: { StringEquals: { 'aws:RequestedRegion': options.region } } },
+    // Existing SQS mappings have an immutable source ARN. Require a reserved
+    // target and ownership proven at creation. No UUID adoption via tagging.
+    { Effect: 'Allow', Action: 'lambda:ListTags', Resource: mapping, Condition: { StringEquals: integration } },
+    { Effect: 'Allow', Action: ['lambda:GetEventSourceMapping','lambda:UpdateEventSourceMapping','lambda:DeleteEventSourceMapping'],
+      Resource: mapping, Condition: { StringEquals: integration, ArnLike: { 'lambda:FunctionArn': targets[2] } } },
     { Effect: 'Allow', Action: ['events:CreateEventBus', 'events:PutRule', 'events:TagResource'], Resource: [bus, rule],
       Condition: { StringEquals: request, StringEqualsIfExists: owned } },
     // PutRule updates can omit tags. Never let a worker replace ownership,

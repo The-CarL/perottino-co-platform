@@ -30,10 +30,13 @@ export function projectNetworkStatements({ account, region, tags }) {
     allow(['CreateTags'], resources([...network, 'security-group-rule', 'instance', 'volume', 'network-interface']),
       { StringEquals: { 'ec2:CreateAction': [...top, ...children, ...launch] } }),
     allow([...children, 'AttachInternetGateway', 'DetachInternetGateway', 'AssociateRouteTable', 'DisassociateRouteTable',
+      'ModifyVpcAttribute', 'ModifySubnetAttribute', 'ReplaceRoute', 'ModifySecurityGroupRules',
+      'UpdateSecurityGroupRuleDescriptions*',
       'CreateRoute', 'DeleteRoute', 'AuthorizeSecurityGroupIngress', 'RevokeSecurityGroupIngress',
       'AuthorizeSecurityGroupEgress', 'RevokeSecurityGroupEgress', 'DeleteSecurityGroup', 'DeleteRouteTable',
       'DeleteInternetGateway', 'DeleteSubnet', 'DeleteVpc', 'DeleteVolume', 'DeleteNetworkInterface',
-      'StartInstances', 'StopInstances', 'TerminateInstances'], resources([...network, 'instance', 'volume', 'network-interface']), owned),
+      'StartInstances', 'StopInstances', 'TerminateInstances'],
+      resources([...network, 'security-group-rule', 'instance', 'volume', 'network-interface']), owned),
 
     // Each resource involved in a launch has a separate authorization check.
     // Amazon Linux's commercial partition publisher owns the public AMI.
@@ -69,9 +72,10 @@ export function projectNetworkDiscovery({ region }) {
   if (!/^[a-z]{2}-[a-z]+-\d+$/.test(region)) throw new Error('Invalid project network region');
   return {
     Effect: 'Allow', Resource: '*', Condition: { StringEquals: { 'ec2:Region': region } },
-    Action: ['DescribeAvailabilityZones', 'DescribeImages', 'DescribeVpcs', 'DescribeInternetGateways',
-      'DescribeSubnets', 'DescribeRouteTables', 'DescribeSecurityGroups', 'DescribeInstances',
-      'DescribeNetworkInterfaces', 'DescribeVolumes', 'DescribeVpcAttribute', 'DescribeSecurityGroupRules',
-      'DescribeInstanceTypes', 'DescribeInstanceTypeOfferings', 'DescribeInstanceStatus'].map(action => 'ec2:' + action),
+    // A global Describe* would also disclose user data, launch templates and
+    // VPN credentials. Authorize network and host metadata families instead.
+    Action: ['AccountAttributes', 'Address*', 'AvailabilityZones', 'DhcpOptions', 'FlowLogs', '*Gateways', 'Images',
+      'Instances', 'InstanceStatus', 'InstanceType*', 'Network*', '*PrefixLists', 'Regions', 'Route*',
+      'SecurityGroup*', 'Subnets', 'Tags', 'Volume*', 'Vpc*'].map(name => 'ec2:Describe' + name),
   };
 }

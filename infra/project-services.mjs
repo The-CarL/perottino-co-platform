@@ -44,6 +44,8 @@ export function projectServiceStatements(options) {
 
   return [
     metrics,
+    allow(['kinesis:ListStreams', 's3vectors:ListVectorBuckets', 'appsync:ListGraphqlApis', 'appsync:ListApis',
+      'cloudwatch:ListDashboards'], '*', { StringEquals: { 'aws:RequestedRegion': region } }),
     allow(['kinesis:CreateStream', 'kinesis:AddTagsToStream', 'kinesis:TagResource', 's3vectors:CreateVectorBucket', 's3vectors:CreateIndex',
       's3vectors:TagResource', 'cloudwatch:PutDashboard', 'cloudwatch:TagResource'],
       [stream, bucket, dashboard, alarm], create),

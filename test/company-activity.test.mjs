@@ -166,13 +166,14 @@ test('shell denials are a bounded vocabulary, validated again by the broker',asy
     {...valid,resourceId:'arn:aws:logs:private'},{...valid,details:'private'},null,
     {...valid,awsRequestId:'private'},{...valid,principalType:'private'},{...valid,principalId:'private'},
     {...valid,actionId:'private'},{...valid,resourceScope:'private'},{...valid,actionSource:'private'},
-    {...valid,iamAction:'iam:PassRole'}]) {
+    {...valid,iamAction:'iam:PassRole'},{...valid,requirementId:'worker.ecs.service'}]) {
     await assert.rejects(command('activity.record',{...report,denials:[denial]}),{status:400});
   }
   for(const invalid of [{status:'started'},{kind:'native.file'},{denials:[...Array(20).fill(valid)]},
     {commandName:'aws iam create-role --role-name private'},{commandName:'git push private'},
     {reasonCode:'private'},{durationMs:1.5},{durationMs:-1},{status:'succeeded',exitCode:1},
-    {status:'succeeded',reasonCode:'disk_full'},{denialCount:10}])
+    {status:'succeeded',reasonCode:'disk_full'},{denialCount:10},
+    {requirementId:'worker.ecs.service'},{accessPath:'employee-api'},{targetClass:'private'}])
     await assert.rejects(command('activity.record',{...report,denials:[valid],...invalid}),{status:400});
   await command('activity.record',{...report,denials:[valid]});
   await assert.rejects(command('activity.record',{...report,denials:[{...valid,action:'iam:PassRole'}]}),{status:409});
@@ -294,6 +295,43 @@ test('AWS output parsing ignores unrelated forbidden responses and never reflect
   assert.doesNotMatch(JSON.stringify(reports),/arn:aws|private|111111111111/);
 });
 
+test('AWS command and denial records derive access requirements independently without trusting shell text',async t=>{
+  const {command,query}=fixture(t);
+  const cases=[
+    ['cloudformation list-stacks','cloudformation:ListStacks','worker.cfn.list','stack'],
+    ['cloudformation create-stack','cloudformation:CreateStack','worker.cfn.lifecycle','stack'],
+    ['cloudformation update-stack','cloudformation:UpdateStack','worker.cfn.lifecycle','stack'],
+    ['cloudformation delete-stack','cloudformation:DeleteStack','worker.cfn.lifecycle','stack'],
+    ['ecs describe-task-definition','ecs:DescribeTaskDefinition','worker.ecs.inspect','task-definition'],
+    ['route53 list-resource-record-sets','route53:ListResourceRecordSets','worker.dns.list','hosted-zone'],
+    ['route53 change-resource-record-sets','route53:ChangeResourceRecordSets','worker.dns.lifecycle','record-set'],
+    ['ecs create-service','ecs:CreateService','worker.ecs.service','service'],
+    ['ecs update-service','ecs:UpdateService','worker.ecs.service','service'],
+    ['ecs deregister-task-definition','ecs:DeregisterTaskDefinition','worker.ecs.retire','task-definition'],
+    ['lambda create-event-source-mapping','lambda:CreateEventSourceMapping','worker.lambda.mapping','event-source-mapping'],
+  ];
+  const items=cases.map(([cli,action])=>({type:'item.completed',item:{
+    type:'command_execution',id:action,status:'failed',exit_code:254,
+    command:'aws --region us-east-1 '+cli+' --private-token private-argument',
+    aggregated_output:'User private-person is not authorized to perform: '+action+' private-output',
+  }}));
+  items.push({type:'item.completed',item:{type:'command_execution',id:'history',status:'completed',exit_code:0,
+    command:'aws cloudformation describe-stack-events',aggregated_output:
+      'ResourceStatusReason: User private-person is not authorized to perform: ecs:CreateService'}});
+  await observeNativeTurn(stream(items),'',{},event=>command('activity.record',{turnId,...event}));
+  const {events}=await query({turnId});
+  for (const [cli,action,requirementId,targetClass] of cases) {
+    const pair=events.filter(e=>e.commandName==='aws '+cli);
+    assert.equal(pair.length,2,cli);
+    assert.equal(pair.find(e=>e.kind==='aws.denied').action,action);
+    assert.ok(pair.every(e=>e.accessPath==='worker-shell' && e.requirementId===requirementId && e.targetClass===targetClass),cli);
+  }
+  const history=events.filter(e=>e.commandName==='aws cloudformation describe-stack-events');
+  assert.equal(history.find(e=>e.kind==='aws.denied').requirementId,'worker.ecs.service');
+  assert.equal(history.find(e=>e.kind==='native.shell').requirementId,undefined);
+  assert.doesNotMatch(JSON.stringify(events),/private-|--region/);
+});
+
 test('an ECS API invocation can fail on a separate IAM permission without leaking role names',async t=>{
   const metadata=awsDenialDetails(new Error('User is not authorized to perform: iam:PassRole on resource: arn:aws:iam::111111111111:role/private-role'));
   const {query,command}=fixture(t,{projectEcs:async()=>{
@@ -307,6 +345,9 @@ test('an ECS API invocation can fail on a separate IAM permission without leakin
   const {events}=await query({turnId,kind:'aws.denied'});
   assert.equal(events.length,1);
   assert.equal(events[0].apiAction,'ecs:UpdateService');
+  assert.equal(events[0].requirementId,'worker.ecs.service');
+  assert.equal(events[0].accessPath,'employee-api');
+  assert.equal(events[0].targetClass,'service');
   assert.equal(events[0].actionSource,'iam');
   assert.equal(events[0].action,'iam:PassRole');
   assert.doesNotMatch(JSON.stringify(events),/private|111111111111/);

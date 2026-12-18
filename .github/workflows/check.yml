@@ -30,6 +30,12 @@ jobs:
           cache: npm
       - run: npm install --global npm@11.9.0
       - run: npm ci
+      - name: Employee AWS access contract
+        env:
+          EMPLOYEE_ACCESS_BASELINE_SHA256: ${{ vars.EMPLOYEE_ACCESS_BASELINE_SHA256 }}
+        run: |
+          node --test test/employee-access-gate.test.mjs
+          node scripts/employee-access-gate.mjs
       - run: npx --no-install playwright-core install --with-deps chromium
       - name: Start disposable versioned S3 emulator
         shell: bash

@@ -19,7 +19,7 @@ const digest = value => createHash('sha256').update(value).digest('hex').slice(0
 // Only platform IaC assigns namespaces. Resources with caller-chosen names must
 // match a reserved ARN even when tags are missing during a provider's rollback.
 // Never use a tag alone as a grant across arbitrary AWS services.
-export function projectDeploymentAccess({ account, region, scope, resourceNamePrefix, factoryScopedNames }) {
+export function projectDeploymentAccess({ account, region, scope, resourceNamePrefix, factoryScopedNames, projectDns }) {
   if (!/^\d{12}$/.test(account) || !/^[a-z]{2}-[a-z]+-\d+$/.test(region)) {
     throw new Error('Project deployment requires an AWS account and commercial region.');
   }
@@ -74,6 +74,14 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
   // Inspection and change sets have no dependency on a stack token. Keep them out of
   // the inline task grant so the resident's own capabilities can evolve.
   const inspection = [
+    // Resource-free actions need their own grant. Workload ARN wildcards
+    // alone cannot authorize these calls, even on an employee-owned stack.
+    allow([
+      'cloudformation:ListStacks','cloudformation:ValidateTemplate','cloudformation:ListExports',
+      'lambda:ListFunctions','lambda:ListLayers','dynamodb:ListTables','s3:ListAllMyBuckets',
+      'sqs:ListQueues','sns:ListTopics','states:ListStateMachines','ecr:DescribeRepositories',
+      'logs:DescribeLogGroups','cloudwatch:ListMetrics',
+    ], '*', regional),
     allow(namespaced('cloudformation', 'DescribeStacks DescribeStackEvents DescribeStackResource DescribeStackResources ' +
       'ListStackResources GetStackPolicy GetTemplate GetTemplateSummary DescribeChangeSet ExecuteChangeSet ' +
       'DeleteChangeSet ListChangeSets'), stack),
@@ -114,7 +122,7 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow(['logs:UntagResource', 'logs:UntagLogGroup'], logs, mutable),
     // CloudFormation queries group metadata to stabilize create and deletion.
     // DescribeLogGroups has no resource-level IAM support. Reads of events do.
-    allow('logs:DescribeLogGroups', '*', regional),
+
     allow(namespaced('logs', 'DeleteLogGroup DescribeLogStreams ListTagsForResource ListTagsLogGroup FilterLogEvents ' +
       'PutRetentionPolicy DeleteRetentionPolicy CreateLogStream'), logs),
     allow(namespaced('logs', 'GetLogEvents PutLogEvents DeleteLogStream'), logs + ':log-stream:*'),
@@ -157,7 +165,6 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
       'AttachVolume DetachVolume DetachNetworkInterface CreateFleet AttachClassicLinkVpc'), Resource:'*'},
 
     // Existence checks run before AWS has any resource tags to test.
-    allow('ecr:DescribeRepositories', registry),
     allow('secretsmanager:DescribeSecret', 'arn:aws:secretsmanager:'+region+':'+account+':secret:/factory/'+scope+'/projects/*'),
     allow(['secretsmanager:ListSecrets','cognito-idp:DescribeUserPoolDomain'], '*', regional),
     allow('iam:GetRole', [
@@ -179,8 +186,11 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     // These services have disjoint ARN namespaces and the same ownership test.
     allow(['lambda:*','dynamodb:*','logs:*','ecr:*','sqs:*','sns:*'],
       [fn,table,...groups,registry,queue,topic], owned),
-    allow(['cloudformation:DescribeStackResource*','cloudformation:DetectStackDrift',
-      'cloudformation:DetectStackResourceDrift'], stack, owned),
+    // Only owned stacks, under caller permissions. No globs on stack sets,
+    // account hooks, registries, or service role delegation.
+    allow('cloudformation:*', stack, { ...owned, ...noRole }),
+    deny('cloudformation:UntagResource',stack,
+      {'ForAnyValue:StringEqualsIgnoreCase':{'aws:TagKeys':Object.keys(tags)}}),
     // REST API child resources inherit the API tags. Exclude account, domain and
     // VPC link paths, which are not part of a project REST API.
     allow('apigateway:POST', rest, create),
@@ -198,9 +208,9 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     deny(['lambda:UntagResource','dynamodb:UntagResource','ecr:UntagResource','logs:UntagResource','logs:UntagLogGroup',
       'sqs:UntagQueue','sns:UntagResource','states:UntagResource','s3:UntagResource','elasticloadbalancing:RemoveTags'],
       '*',{'ForAnyValue:StringEqualsIgnoreCase':{'aws:TagKeys':Object.keys(tags)}}),
-    deny(['route53:Change*','route53:Delete*','route53:Create*','route53:Update*','route53domains:*','route53resolver:*'], '*'),
+    deny([...(projectDns?.nativeRecords ? [] : ['route53:Change*']),'route53:Delete*','route53:Create*','route53:Update*','route53domains:*','route53resolver:*'], '*'),
   ];
-  return { prefix, bucketPrefix, tags, runtimeStatements, workerStatements, inspection, storage, services, publicApi };
+  return { prefix, bucketPrefix, tags, runtimeData: [...ddbData, ...objects, ...messages], artifacts: objects, runtimeStatements, workerStatements, inspection, storage, services, publicApi };
 }
 
 // Merge only along one axis with every other field identical. Merging both

@@ -286,3 +286,33 @@ test('staging checks the bootstrap image policy naming mode before touching rele
   const result=await stageHostedTemplate(o,provider(o).request);
   assert.equal(result.stack,'factory-'+o.scope+'-r-company-runtime');
 });
+
+test('staging proves native DNS vacancy before IAM writes and verifies the previous release on retry',async t=>{
+  const projectDns={domain:'apps.co.example.org',zoneId:'ZEXAMPLE',nativeRecords:{createOnly:['game']}};
+  const o=await assembly(t,{factoryScopedNames:true,existingDeployment:true,mailDomain:'co.example.org',projectDns});
+  const s=provider(o);
+  const records=[{Name:projectDns.domain+'.',Type:'NS'},{Name:projectDns.domain+'.',Type:'SOA'}];
+  const existing={Name:'game.'+projectDns.domain+'.',Type:'CNAME'};
+  let previous={};
+  const request=async(service,op,...args)=>{
+    if(service==='cloudformation' && op==='list-stacks')return {StackSummaries:[]};
+    if(service==='cloudformation' && op==='get-template'){
+      assert.equal(args[args.indexOf('--stack-name')+1],'factory-'+o.scope+'-r-events');
+      return {TemplateBody:JSON.stringify(previous)};
+    }
+    if(service==='route53'){
+      if(op==='get-hosted-zone')return {HostedZone:{Name:projectDns.domain+'.',Id:projectDns.zoneId,Config:{PrivateZone:false}}};
+      assert.equal(op,'list-resource-record-sets');
+      return {ResourceRecordSets:records};
+    }
+    return s.request(service,op,...args);
+  };
+  records.push(existing);
+  await assert.rejects(stageHostedTemplate(o,request),/already in use/);
+  assert.ok(!s.calls.includes('create-policy') && !s.calls.includes('put-object'));
+  records.pop();
+  const receipt=await stageHostedTemplate(o,request);
+  previous=JSON.parse(o.content);
+  records.push(existing);
+  assert.deepEqual(await stageHostedTemplate(o,request),receipt);
+});

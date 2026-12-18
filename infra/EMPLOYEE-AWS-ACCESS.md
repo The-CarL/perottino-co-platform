@@ -2,7 +2,7 @@
 
 **Feature 12 · Implementation design · 18 December 2026**
 
-**Status** — The owner has decided the operating model. The permission changes and enforcement described below are pending. The deployed release fails the direct discovery requirements.
+**Status** — The platform implements the new discovery grants, delegated roles, scoped DNS and proof checks. See the [verification procedure](#verification-procedure-for-the-implementation) and the [feature tracker](../ENGINEERING.md#feature-backlog) for release status. The failure analysis below describes the original deployment.
 
 ## Decision
 
@@ -107,3 +107,34 @@ Change [employee instructions](../src/company-decisions.mjs#L208-L212), [tool he
 - [CloudFormation authorization](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscloudformation.html) · [ECS authorization](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticcontainerservice.html)
 - [Route 53 authorization](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonroute53.html) · [Lambda authorization](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html)
 - [Permissions boundaries](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html) · [Policy simulator limitations](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html)
+
+## Verification procedure for the implementation
+
+The [requirements](../test/employee-access-requirements.json) describe the eleven initial direct operations and protection tests. The broader [lifecycle reference](PROJECT-LIFECYCLE.md) also tests identity policies offline. Neither test file grants runtime permissions. Use the [worker boundary and discovery migration](WORKER-BOUNDARY.md) to review the two IAM layers independently. On a running installation the additive discovery template deliberately omits the new application roles, worker environment and write changes.
+
+Run the comparison against private exports of the previous and proposed releases. Each file contains the CloudFormation template, employee managed policies and obligations from that release. Review all added and removed permissions, conditions, protected requirements, inline grants and delegated identities. Review any new broad configuration read for sensitive literals before rollout, including ECS task definitions and Lambda configuration.
+
+```sh
+node scripts/compare-employee-access.mjs --before "$BEFORE" --after "$AFTER" --output "$REPORT"
+node --test test/employee-access-gate.test.mjs test/smoke-release-iam.test.mjs test/prove-native.test.mjs
+```
+
+### Trust and enforcement
+
+The operator retains a read-only copy of the reviewed verifier, its dependency and the files named in its `protectedPaths` outside the candidate workspace. Run `node scripts/employee-access-gate.mjs --mode digest` on that reviewed copy. Pin the accepted value as `EMPLOYEE_ACCESS_BASELINE_SHA256` in the separately controlled release environment and as a GitHub repository variable for the platform checks. An independent review must approve any replacement pin after comparing the files. Do not derive the accepted value from a candidate during its own check.
+
+The platform CI job, actual hosted staging entry point and policy-only CLI require the pin. In the independently maintained deployment runner, invoke the reviewed copy **before** handing deployment credentials to the candidate. The verifier reads candidate files as bytes. Invoke it again before promotion and before a fresh assessment, using the [operator-sealed proof bundle](EMPLOYEE-PROOF.md). Keep both digests and the evidence outside employee control. The deployer checks the account, branch, scope, release, worker revision, installation and evidence target against its own selected release. Require an unchanged checkout between verification and execution.
+
+```sh
+node "$REVIEWED/scripts/employee-access-gate.mjs" --candidate "$CHECKOUT"
+# Operator supplies EMPLOYEE_ACCESS_EVIDENCE_SHA256 for the exact private capture.
+node "$REVIEWED/scripts/employee-access-gate.mjs" --candidate "$CHECKOUT" --mode promote --evidence "$CAPTURE"
+```
+
+An individual deployment can use `--mode discovery` with the five read-only observations. Only the full check covers promotion. The checker rejects skipped, stale, unbound, contradictory or substituted evidence and requires independent cleanup verification. A live result may resolve a missing-context simulation of the very same call. A protected sentinel write cannot resolve a different protection test. A missing GitHub variable fails the workflow. Changing the platform repo cannot change factory code or make a GitHub check required by branch protection. Record independent enforcement separately until those controls are installed and tested.
+
+### Remaining limits
+
+The employee can use installation-provided workload roles directly. Existing APIs remain available for current consumers. Direct ECS service placement still lacks IAM conditions for all referenced groups and targets. Standalone task placement also lacks complete subnet controls. AWS authorizes revision deregistration on a global resource. Creating a Lambda event source mapping cannot be scoped to an exact source queue through its documented IAM conditions. The simulator keeps the native requirement visible in each case. No new mandatory infrastructure service was introduced.
+
+Native DNS writes are opt-in at installation after checking for existing records and legacy stacks. Reserve an unused delegated prefix and, optionally, vacant exact aliases for creation only. Do not take over an occupied alias during migration. The discovery migration changes no record. A protected account or an active company never gets reset as a response to a failed check.

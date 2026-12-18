@@ -6,7 +6,7 @@ import { resourceFromAttributes } from '@opentelemetry/resources';
 import { TracerProvider, BatchSpanProcessor, ParentBasedSampler, RandomIdGenerator, TraceIdRatioBasedSampler } from '@opentelemetry/sdk-trace';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { PutTraceSegmentsCommand, XRayClient } from '@aws-sdk/client-xray';
-import { isAwsAction, isAwsActionSource, isAwsReason, isResourceRef, isPrincipalType, isAwsRequestId } from './aws-denials.mjs';
+import { awsActivityLink, isAwsAction, isAwsActionSource, isAwsReason, isResourceRef, isPrincipalType, isAwsRequestId } from './aws-denials.mjs';
 import { isCommandName, isShellReason } from './command-observation.mjs';
 import { inferenceActivities, reasoningEfforts } from './inference-settings.mjs';
 import { validBedrockId } from './bedrock-models.mjs';
@@ -81,7 +81,7 @@ export const knownModelActivity = value => modelActivities.has(value);
 // Use the worker's ID grammar even for historical models no longer in the catalog.
 export const knownModel = validBedrockId;
 
-function safeAttributes(attributes) {
+function safeAttributes(attributes, operation) {
   const safe = {};
   for (const [key, value] of Object.entries(attributes ?? {})) {
     if (idKeys.has(key) && typeof value === 'string' && identifier.test(value)) safe[key] = value;
@@ -110,6 +110,8 @@ function safeAttributes(attributes) {
     else if (key === 'httpStatus' && Number.isInteger(value) && value >= 100 && value <= 599) safe.httpStatus = value;
     else if (key === 'model' && knownModel(value)) safe.model = value;
   }
+  Object.assign(safe,awsActivityLink(operation,{commandName:safe.commandName, shellStatus:safe.shellStatus,
+    action:safe.awsAction, apiAction:safe.awsApiAction}));
   return safe;
 }
 
@@ -193,7 +195,7 @@ export function createTelemetry({ mode = 'off', service = 'local', scope = '', r
     const record = { operation, service: name, scope: company, ...(version && { release: version }),
       ...(ctx && { traceId: ctx.traceId, spanId: ctx.spanId }),
       ...(current?.upstream && { upstreamTraceId: current.upstream.traceId, upstreamSpanId: current.upstream.spanId }),
-      ...safeAttributes(attributes) };
+      ...safeAttributes(attributes,operation) };
     if (elapsedMs !== undefined) {
       record.DurationMs = elapsedMs;
       record.Operations = 1;
@@ -259,7 +261,7 @@ export function createTelemetry({ mode = 'off', service = 'local', scope = '', r
     const enclosing=storage.getStore();
     const base=safeAttributes({agent_id:agentId,work_id:turnId,turnId,itemId,ecsTaskId:enclosing?.attributes?.ecsTaskId,
       status,exitCode,commandName,reasonCode,durationMs,fileCount,denialCount:denials.length,
-      helperAction:kind==='native.subagent' ? event.action : undefined});
+      helperAction:kind==='native.subagent' ? event.action : undefined},kind);
     if (status==='started') return emit(kind,base);
     const failed=status==='failed';
     const outcome=failed ? 'error' : status==='succeeded' ? 'success' : 'uncertain';

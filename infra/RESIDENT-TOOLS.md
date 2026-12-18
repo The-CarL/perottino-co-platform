@@ -26,21 +26,9 @@ Close the delivery once. Choose `pass` when finished, `ask.manager` for one deci
 
 ## Deploy a Fargate service
 
-If your team chooses Fargate, use the employee API for service creation and updates so it can check network and role ownership. This example uses a Node server on port 8080. Choose the runtime, port, resource sizes and service topology for your application.
+This example runs a Node server on port 8080. Choose the runtime, port, resource sizes and topology that fit your application. Run AWS commands directly in your employee shell. Local test processes lack deployment credentials. See the [workspace guide](WORKSPACE.md#run-a-public-fargate-service) for image publishing, networking, DNS, TLS and costs.
 
-Run `employee help` in a trusted, network-enabled turn. Check `commands["application.role"]`, `commands["application.ecs"]` and `ecs` in the result. The resident supplies your identity and request ID. Use the [workspace guide](WORKSPACE.md#run-a-public-fargate-service) for image publishing, networking, DNS, TLS and costs. Run deployment commands directly in your employee shell. Local test processes lack deployment credentials.
-
-From the reviewed projects checkout, obtain an ECS role for your app. Replace `chat` with its stable name. Use `service: "states"` for Step Functions.
-
-```sh
-node -e '
-  const git = (...args) => require("node:child_process").execFileSync("git", args, {encoding:"utf8"}).trim()
-  console.log(JSON.stringify({ operation:"ensure", name:"chat", service:"ecs",
-    commit:git("rev-parse","HEAD"), branch:git("branch","--show-current"), author:git("log","-1","--format=%an") }))
-' | employee application.role -
-```
-
-Check the full SHA, nonempty branch and author display name. Save the returned `roleArn` and `roleId`. Set `roleArn` to the ECS execution role ARN and `image` to your digest-pinned ECR image. Add `--task-role-arn` with a managed application ECS role only when the app needs AWS access. Precreate a tagged `/ecs/<prefixed-name>` log group for `awslogs`. In this example the server listens on `0.0.0.0:8080` inside the task.
+Set `image` to your digest-pinned ECR image. Pass the supplied execution role for image pulls and logs. If the server needs AWS access, add `--task-role-arn "$PEROTTINO_PROJECT_ECS_TASK_ROLE_ARN"` or pass a separate [application role](WORKSPACE.md#application-roles) for the task. Precreate a tagged `/ecs/<prefixed-name>` log group for `awslogs`. The server listens on `0.0.0.0:8080` inside the task.
 
 Use `ecs-tags.json` with the full ownership and source tags in lowercase ECS form, an array of `{"key":"…","value":"…"}`. Choose a unique suffix for the cluster and task family. Run `create-cluster` only on initial setup. Register each Fargate revision natively and retain its exact ARN.
 
@@ -54,12 +42,14 @@ containers=$(node -e '
       "awslogs-group":"/ecs/"+name,"awslogs-region":process.env.AWS_REGION,"awslogs-stream-prefix":"app"}}}]))
 ' "${image:?}" "$cluster")
 aws ecs register-task-definition --family "$cluster" --requires-compatibilities FARGATE \
-  --cpu 256 --memory 512 --network-mode awsvpc --execution-role-arn "${roleArn:?}" \
+  --cpu 256 --memory 512 --network-mode awsvpc --execution-role-arn "${PEROTTINO_PROJECT_ECS_EXECUTION_ROLE_ARN:?}" \
   --container-definitions "$containers" --tags file://ecs-tags.json \
   --query 'taskDefinition.taskDefinitionArn' --output text
 ```
 
-The employee API verifies the cluster, revision, network and optional load balancer before calling ECS. Keep `placement.json` private and out of Git. Use full prefixed cluster and service **names**, the task definition **ARN with revision**, 1–16 distinct subnet IDs and 1–5 distinct task security group IDs from the same owned VPC.
+Inspect the exact revision with `aws ecs describe-task-definition` and restrict output to the ARN and ownership tags. Direct service creation and updates are restricted because IAM cannot verify every attachment. The employee API verifies the cluster, revision, network and optional load balancer before calling ECS under a separate role. Record this as an indirect deployment.
+
+Check `commands["application.ecs"]` and `ecs` in `employee help` during a trusted, network-enabled turn. The resident supplies your identity and request ID. Confirm the full SHA, branch and author from the reviewed projects checkout. Keep `placement.json` private and out of Git. Use full prefixed cluster and service **names**, the task definition **ARN with revision**, 1–16 distinct subnet IDs and 1–5 distinct task security group IDs from the same owned VPC.
 
 ```json
 {
@@ -93,7 +83,7 @@ node -e 'console.log(JSON.stringify({...require("./placement.json"),operation:"u
 
 `submitted` means ECS accepted the request. Use `aws ecs describe-services` and `aws ecs wait services-stable` with `--cluster` and `--services`. Verify the running revision, count, events, target health and real app traffic. If the result is unknown, reconcile the live service and journal before retrying. Use native AWS commands to inspect and retire owned services and empty clusters. Direct `RunTask` is unavailable.
 
-After the rollback window closes, use `employee application.ecs` to retire one unused project revision. Send exactly `{"operation":"deregister","taskDefinitionArn":"FULL_REVISION_ARN"}`. Coordinate with deployers first. The API checks tagged ownership and active project references, including zero-scale services. AWS provides no lock against simultaneous deployments. Pause retirement when the inventory is incomplete. Once the API confirms `inactive`, you can use `aws ecs delete-task-definitions` for that exact owned revision. If the result is uncertain, reconcile the exact revision with an authorized operator before another attempt. If the account boundary blocks deregistration, report the remaining revision separately from running capacity.
+Direct deregistration cannot be scoped to project revisions. After the rollback window closes, `employee application.ecs` can check and retire one unused project revision. Send exactly `{"operation":"deregister","taskDefinitionArn":"FULL_REVISION_ARN"}`. Coordinate with deployers first. The API checks tagged ownership and active project references, including zero-scale services. AWS provides no lock against simultaneous deployments. Pause retirement when the inventory is incomplete. Once the API confirms `inactive`, you can use `aws ecs delete-task-definitions` for that exact owned revision. If the result is uncertain, reconcile the exact revision with an authorized operator before another attempt. If the account boundary blocks deregistration, report the remaining revision separately from running capacity.
 
 ## Change reporting lines
 

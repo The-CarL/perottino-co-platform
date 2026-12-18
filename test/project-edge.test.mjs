@@ -27,17 +27,19 @@ test('employee edge access requires an enrolled application domain and valid own
 });
 
 test('workers can inspect approved endpoints and invalidate caches without claiming certificates or aliases', () => {
-  assert.equal(grants.length, 2);
+  assert.equal(grants.length, 3);
   for (const [s, required] of [[grants[0], tagged], [grants[1], permanent]]) {
     const expected = Object.fromEntries(Object.entries(required).map(([k, v]) => ['aws:ResourceTag/' + k, v]));
     assert.equal(s.Effect, 'Allow');
     assert.deepEqual(s.Condition, { StringEquals: expected });
   }
-  const [distributions, certificates] = grants;
+  const [distributions, certificates, discovery] = grants;
   assert.equal(distributions.Resource, 'arn:aws:cloudfront::' + account + ':distribution/*');
   assert.ok(distributions.Action.includes('cloudfront:CreateInvalidation'));
   for (const a of distributions.Action) assert.match(a, /^cloudfront:(GetDistribution(Config)?|ListTagsForResource|CreateInvalidation|GetInvalidation|ListInvalidations)$/);
-  assert.deepEqual(projectEdgeStatements(certificateConfig), [distributions]);
+  assert.deepEqual(projectEdgeStatements(certificateConfig), [distributions, discovery]);
+  assert.deepEqual(discovery, { Effect:'Allow', Action:'acm:ListCertificates', Resource:'*',
+    Condition:{ StringEquals:{ 'aws:RequestedRegion':config.region } } });
   assert.equal(certificates.Resource, certificateArn);
   assert.deepEqual(certificates.Action, ['acm:DescribeCertificate', 'acm:ListTagsForCertificate']);
 });

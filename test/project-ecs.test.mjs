@@ -37,7 +37,7 @@ const newer = taskDefinitionArn.replace(/:3$/, ':4');
 const ecsTags = () => Object.entries(owner).map(([key, value]) => ({ key, value }));
 const tags = () => Object.entries(owner).map(([Key, Value]) => ({ Key, Value }));
 
-function fixture() {
+function fixture(overrides = {}) {
   const task = { taskDefinitionArn, family: service, revision: 3, status: 'ACTIVE', requiresCompatibilities: ['FARGATE'],
     networkMode: 'awsvpc', taskRoleArn: role, executionRoleArn: role, cpu: '256', memory: '512',
     containerDefinitions: [{ name: 'web', essential: true, portMappings: [{ containerPort: 8080, protocol: 'tcp' }],
@@ -70,9 +70,29 @@ function fixture() {
     if (typeof responses[op] === 'function') return responses[op](command.input);
     return responses[op];
   } };
-  const run = createProjectEcs(env, { ecs: client, ec2: client, elb: client });
+  const run = createProjectEcs({ ...env, ...overrides }, { ecs: client, ec2: client, elb: client });
   return { calls, responses, run };
 }
+
+test('installed ECS roles work directly and in checked placement without swapping their privileges', async () => {
+  const path = iam + 'role/factory/' + scope + '/work/';
+  const execution = path + 'launch', runtime = path + 'runtime';
+  const installed = { PEROTTINO_PROJECT_ECS_EXECUTION_ROLE_ARN: execution, PEROTTINO_PROJECT_ECS_TASK_ROLE_ARN: runtime };
+  for (const wrong of [undefined, execution, role, runtime.replace(account,'222222222222'), runtime + '/other', '*']) {
+    assert.throws(() => fixture({ ...installed, PEROTTINO_PROJECT_ECS_TASK_ROLE_ARN: wrong }), /installed ECS/);
+  }
+  for (const [executionRoleArn, taskRoleArn, allowed] of [
+    [execution, runtime, true], [execution, undefined, true], [role, role, true],
+    [runtime, execution, false], [execution, execution, false], [runtime, runtime, false],
+    [undefined, runtime, false], [execution, path + 'other', false],
+  ]) {
+    const { run, responses, calls } = fixture(installed);
+    Object.assign(responses.DescribeTaskDefinition.taskDefinition, { executionRoleArn, taskRoleArn });
+    if (allowed) await run(create);
+    else await assert.rejects(run(create), { code: 'ECS_TASK' });
+    assert.equal(calls.has('CreateService'), allowed);
+  }
+});
 
 test('create an owned Fargate service with an exact revision, verified routing and release tags', async () => {
   const { run, calls } = fixture();

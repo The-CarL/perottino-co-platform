@@ -25,10 +25,7 @@ export function projectBalancingStatements({ account, region, scope, prefix, tag
   const children = ['CreateListener', 'CreateRule'];
   return [
     // ELBv2 metadata and target health have no resource-level read permission.
-    allow(['DescribeAccountLimits', 'DescribeCapacityReservation', 'DescribeListenerAttributes',
-      'DescribeListenerCertificates', 'DescribeListeners', 'DescribeLoadBalancerAttributes', 'DescribeLoadBalancers',
-      'DescribeRules', 'DescribeSSLPolicies', 'DescribeTags', 'DescribeTargetGroupAttributes', 'DescribeTargetGroups',
-      'DescribeTargetHealth'], '*', { StringEquals: { 'aws:RequestedRegion': region } }),
+    allow(['Describe*'], '*', { StringEquals: { 'aws:RequestedRegion': region } }),
 
     allow(create, [...balancers, groups], { StringEquals: request }),
     // CreateListener is authorized on its load balancer, CreateRule on its
@@ -44,9 +41,11 @@ export function projectBalancingStatements({ account, region, scope, prefix, tag
 
     // IAM checks the ELB resource being changed. ELB does not evaluate owner
     // tags on subnet, security group, certificate or target references.
-    allow(['ModifyLoadBalancerAttributes', 'SetIpAddressType', 'SetSecurityGroups', 'SetSubnets', 'DeleteLoadBalancer',
-      'ModifyListener', 'ModifyListenerAttributes', 'AddListenerCertificates', 'RemoveListenerCertificates', 'DeleteListener',
-      'ModifyRule', 'SetRulePriorities', 'DeleteRule', 'ModifyTargetGroup', 'ModifyTargetGroupAttributes',
-      'RegisterTargets', 'DeregisterTargets', 'DeleteTargetGroup'], all, { StringEquals: owned }),
+    // A service wildcard here would bypass the child creation and immutable
+    // tag checks above. Keep Web ACL and IP pool changes outside this grant.
+    allow(['ModifyLoadBalancerAttributes', 'ModifyCapacityReservation', 'SetIpAddressType', 'SetSecurityGroups',
+      'SetSubnets', 'DeleteLoadBalancer', 'ModifyListener*', '*ListenerCertificates', 'DeleteListener', 'ModifyRule',
+      'SetRulePriorities', 'DeleteRule', 'ModifyTargetGroup*', 'RegisterTargets', 'DeregisterTargets', 'DeleteTargetGroup'],
+      all, { StringEquals: owned }),
   ];
 }

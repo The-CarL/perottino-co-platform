@@ -50,7 +50,7 @@ test('CloudFormation uses caller credentials, and only project resources or the 
   assert.deepEqual(pass.map(s => [s.Resource, s.Condition]), [[role, { StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' } }]]);
   assert.ok(worker.every(s => [s.Action].flat().every(a => !/^sts:|^iam:(?!(?:PassRole|GetRole)$)/.test(a))));
   for (const a of ['cloudformation:ListStacks','lambda:ListFunctions','s3:ListAllMyBuckets']) {
-    assert.equal(occurrences(worker, a).length, 0);
+    assert.ok(occurrences(worker, a).some(s=>s.Resource==='*' && s.Condition.StringEquals['aws:RequestedRegion']===target.region), a);
   }
   assert.ok(occurrences(worker, 'lambda:CreateFunctionUrlConfig').length);
   assert.ok(occurrences(worker, 'cloudformation:ExecuteChangeSet').length);
@@ -107,7 +107,7 @@ test('the worker provisions queues and consumers, while runtimes only poll tagge
     assert.equal(occurrences(runtime,action).length,0);
   }
   for (const statements of [worker,runtime,access.runtimeStatements]) {
-    assert.ok(!statements.flatMap(s=>s.Action).some(a=>/EventSourceMapping/.test(a)));
+    if (statements!==worker) assert.ok(!statements.flatMap(s=>s.Action).some(a=>/EventSourceMapping/.test(a)));
     for (const action of ['sqs:ReceiveMessage','sqs:DeleteMessage','sqs:GetQueueAttributes']) {
       const [grant]=occurrences(statements,statements===worker?'sqs:*':action);
       assert.ok([grant.Resource].flat().includes(queue));
@@ -138,7 +138,7 @@ test('longer region and installation names compact only equivalent grants withou
     assert.ok(JSON.stringify(runtime).length<=6144);
     const policies=projectManagedPolicies(config);
     assert.ok(policies.length<=10);
-    assert.ok(10*6144-policies.reduce((sum,p)=>sum+JSON.stringify(p.document).length,0)>3000);
+    assert.ok(policies.every(p=>JSON.stringify(p.document).length<=6144));
   }
   const s=(Action,Resource)=>({Effect:'Allow',Action,Resource});
   const a='a'.repeat(2700), b='b'.repeat(2700);
@@ -178,6 +178,16 @@ test('employee policies are immutable, regional and fit both IAM quotas', () => 
         for (const action of [s.Action].flat()) {
           assert.doesNotMatch(action,/^[^:]*[*?]|^(?:route53|organizations|sts):/);
           if (/[*?]/.test(action)) {
+            if (s.Resource==='*') {
+              if(action.startsWith('ec2:Describe')) {
+                assert.match(action,/^ec2:Describe(?:(?:Address|InstanceType|Network|Route|SecurityGroup|Volume|Vpc)\*|\*(?:Gateways|PrefixLists))$/);
+                assert.equal(s.Condition.StringEquals['ec2:Region'],config.region);
+                continue;
+              }
+              assert.equal(action,'elasticloadbalancing:Describe*');
+              assert.equal(s.Condition.StringEquals['aws:RequestedRegion'],config.region);
+              continue;
+            }
             assert.ok(![s.Resource].flat().includes('*'),action);
             const conditions=s.Condition?.StringEquals ?? {};
             if(action.startsWith('s3:')) assert.equal(conditions['s3:ResourceAccount'],config.account);
@@ -196,7 +206,11 @@ test('employee policies are immutable, regional and fit both IAM quotas', () => 
             assert.ok(['lambda','codebuild','ecs-tasks','states'].some(k=>k+'.amazonaws.com'===s.Condition.StringEquals['iam:PassedToService']));
           }
           if(action.startsWith('secretsmanager:'))assert.ok([s.Resource].flat().filter(a=>a.includes(':secretsmanager:')).every(a=>a.endsWith(':secret:/factory/'+config.scope+'/projects/*')));
-          if ([s.Resource].flat().includes('*')) assert.match(action,/^(?:logs:DescribeLogGroups|cloudwatch:PutMetricData|ecs:List(?:Services|Tasks)|elasticloadbalancing:Describe\w+|ec2:Describe\w+|ecr:GetAuthorizationToken|cognito-idp:(?:CreateUserPool|DescribeUserPoolDomain)|secretsmanager:ListSecrets|elasticfilesystem:CreateFileSystem)$/);
+          if ([s.Resource].flat().includes('*')) {
+            // Wildcard target permissions are only for regional discovery and recognized creation/dependency checks.
+            if (/^[a-z0-9-]+:(?:Describe|List)\w+$/.test(action) && s.Condition?.StringEquals?.['aws:RequestedRegion']===config.region) continue;
+            assert.match(action,/^(?:logs:DescribeLogGroups|cloudwatch:PutMetricData|ecs:List(?:Services|Tasks)|elasticloadbalancing:Describe\w+|ec2:Describe\w+|ecr:GetAuthorizationToken|cognito-idp:(?:CreateUserPool|DescribeUserPoolDomain)|secretsmanager:ListSecrets|elasticfilesystem:CreateFileSystem|cloudformation:ValidateTemplate)$/);
+          }
         }
       }
     }

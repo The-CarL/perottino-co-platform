@@ -6,6 +6,8 @@ The [lifecycle tests](../test/project-lifecycle.test.mjs) exercise representativ
 node --test test/project-{lifecycle,permissions,compute,ecs,data,events,services}.test.mjs
 ```
 
+The [employee access gate](EMPLOYEE-AWS-ACCESS.md) requires direct employee evidence. A lifecycle test covering the employee API or deployment role cannot satisfy the corresponding native requirement.
+
 ## What the tests cover
 
 | Path | Operations and dependencies covered |

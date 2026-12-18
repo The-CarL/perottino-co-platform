@@ -24,6 +24,7 @@ function allowed(statements, action, resource, context) {
       const actual = context[key];
       if (op === 'Null') return (actual === undefined || (Array.isArray(actual) && !actual.length)) === (expected === 'true');
       if (op === 'StringEqualsIfExists' && actual === undefined) return true;
+      if (op === 'ArnLike') return typeof actual === 'string' && matches(expected, actual);
       if (op === 'ForAllValues:ArnLike') return (actual ?? []).every(v => expected.some(p => matches(p, v)));
       assert.ok(['StringEquals', 'StringEqualsIfExists'].includes(op));
       return expected === actual;
@@ -59,7 +60,11 @@ test('custom buses and rules require both the project prefix and ownership tags'
   const connection = arn('events', 'connection/' + prefix + 'partner/generated');
   assert.ok(!allowed(worker, 'events:CreateConnection', connection, { ...owned, ...request }));
   // ListRules has no resource type. A bus ARN would simulate a false allow.
-  assert.ok(!allowed(worker, 'events:ListRules', '*', owned));
+  for (const action of ['events:ListRules', 'events:ListEventBuses', 'lambda:ListEventSourceMappings']) {
+    assert.ok(allowed(worker, action, '*', { 'aws:RequestedRegion': region }));
+    assert.ok(!allowed(worker, action, '*', { 'aws:RequestedRegion': 'us-west-2' }));
+    assert.ok(!allowed(runtime, action, '*', { 'aws:RequestedRegion': region }));
+  }
   for (const op of ['DescribeRule', 'ListTargetsByRule']) {
     assert.ok(allowed(worker, 'events:' + op, rule, owned));
     assert.ok(!allowed(worker, 'events:' + op, rule.replace(prefix, 'foreign-'), owned));
@@ -87,7 +92,28 @@ test('existing rules can change without tag replacement and each target must be 
   assert.ok(!allowed(worker, 'events:PutTargets', rule, { ...request, 'events:TargetArn': [queue] }));
 });
 
-test('only the employee API receives mapping authority, restricted by function, region and ownership', () => {
+test('workers can manage existing SQS mappings while other queues and functions stay isolated', () => {
+  const mapping = arn('lambda','event-source-mapping:example');
+  const fn = arn('lambda','function:'+prefix+'consumer');
+  const context = { ...owned, 'aws:ResourceTag/perottino:integration':'sqs-lambda', 'lambda:FunctionArn':fn };
+  assert.ok(allowed(worker,'lambda:ListTags',mapping,{...owned,'aws:ResourceTag/perottino:integration':'sqs-lambda'}));
+  assert.ok(!allowed(worker,'lambda:ListTags',mapping,owned));
+  for (const op of ['Get', 'Update', 'Delete']) {
+    const check = (resource, context) => allowed(worker, 'lambda:' + op + 'EventSourceMapping', resource, context);
+    assert.ok(check(mapping, context));
+    assert.ok(!check(mapping.replace(region, 'us-west-2'), context));
+    assert.ok(!check(mapping.replace(account, '222222222222'), context));
+    for (const key of Object.keys(context)) {
+      assert.ok(!check(mapping, { ...context, [key]: undefined }));
+      assert.ok(!check(mapping, { ...context, [key]: 'foreign' }));
+    }
+  }
+  const tags = { ...request, 'aws:RequestTag/perottino:integration':'sqs-lambda', 'lambda:FunctionArn':fn };
+  assert.ok(!allowed(worker, 'lambda:TagResource', mapping, tags));
+  assert.ok(!allowed(worker, 'lambda:CreateEventSourceMapping', '*', { ...tags, 'aws:RequestedRegion':region }));
+});
+
+test('the existing API creation path checks function, region and ownership separately', () => {
   const policy=projectMappingBrokerStatements(options);
   const mapping=arn('lambda','event-source-mapping:*'), target=arn('lambda','function:'+prefix+'*');
   const find=action=>policy.find(s=>[s.Action].flat().includes('lambda:'+action));

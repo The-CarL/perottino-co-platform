@@ -62,12 +62,18 @@ Filter Activity by `native.subagent` to see Codex helper operations under the pa
 
 Use `native.shell` for commands, `native.file` for edit counts and `aws.denied` for AWS diagnostics. The owner can filter `activity.timeline` by `turnId` and `itemId` together to see a command and its AWS observations. Follow the response cursor even when a filtered page has no rows.
 
+For operations covered by [employee access requirements](EMPLOYEE-AWS-ACCESS.md), search loaded Activity events by `requirementId`, such as `worker.cfn.list`, `worker.ecs.inspect` or `worker.dns.list`. Diagnostics show the target class and observation path. In CloudWatch, filter by the same fields.
+
+- `worker-shell` identifies a command or a denial observed in its output. A successful shell exit can include an earlier AWS failure. A command label alone cannot prove which principal called AWS.
+- `employee-api` identifies a rejection from the application API's separate AWS call. If a dependent permission failed, the requirement follows the original API operation while the denied permission stays visible.
+- Correlate the turn and command with the request ID and available provider records before inferring retry, recovery or customer impact. Each release still needs direct evidence under the worker role.
+
 The Codex SDK callback records a safe command label such as `aws ecs list-clusters`, shell outcome, exit code, observed denial count and a failure category when available. Complex commands may have only a tool name or the label `shell`. The elapsed time measures the interval between observed start and completion. An interrupted stream records an unknown outcome for an open item when possible. A start without a terminal record leaves the outcome unconfirmed. A recording outage emits a telemetry failure and the employee can continue working.
 
 The worker writes structured CloudWatch events for each observed SDK item and emits a child OpenTelemetry span on completion. A terminal shell event records the observed duration when the stream included a start. Join `agent_id`, `turnId` and `itemId` across the portal and CloudWatch. An `aws.denied` event includes the observed IAM action in `awsAction`, its source in `awsActionSource` and the API operation in `awsApiAction` when both are available and differ. The role, target and request fields are present only when the provider supplies enough information.
 
 ```text
-fields @timestamp, agent_id, commandName, status, exitCode, durationMs, awsApiAction, awsAction, awsActionSource, reasonCode, awsPrincipal, awsResource, awsRequestId, turnId, itemId, traceId
+fields @timestamp, agent_id, requirementId, accessPath, targetClass, commandName, status, exitCode, durationMs, awsApiAction, awsAction, awsActionSource, reasonCode, awsPrincipal, awsResource, awsRequestId, turnId, itemId, traceId
 | filter operation in ["native.shell", "aws.denied"]
 | sort @timestamp desc
 | limit 100

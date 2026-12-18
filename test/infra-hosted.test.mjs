@@ -157,14 +157,73 @@ test('existing installations preserve storage, cluster, IAM bindings and their s
   assert.equal(r.State.Properties.TableName, undefined);
   assert.equal(r.CorporateFiles.Properties.BucketName, undefined);
   assert.equal(r.Logs.Properties.LogGroupName, '/factory/' + scope + '/events');
-  for (const role of Object.values(r).filter(item => item.Type === 'AWS::IAM::Role')) {
+  for (const [id,role] of Object.entries(r).filter(([,item]) => item.Type === 'AWS::IAM::Role')) {
     assert.equal(role.Properties.RoleName, undefined);
-    assert.equal(role.Properties.Path, '/factory/' + scope + '/');
+    assert.equal(role.Properties.Path, '/factory/' + scope + (id.startsWith('Application') ? '/work/' : '/'));
   }
   assert.equal(r.FactoryFn.Properties.FunctionName, prefix + 'agent-factory');
   assert.equal(r.WebFn.Properties.FunctionName, prefix + 'owner-console');
   assert.equal(r.WorkerRole.Properties.Policies[0].PolicyDocument.Statement.find(s => s.Action === 'lambda:InvokeFunction').Resource,
     'arn:aws:lambda:us-east-1:111111111111:function:' + r.ManagerFn.Properties.FunctionName);
+});
+
+test('application uses exact preinstalled roles through native AWS calls with separate service trust', t => {
+  const c = sample();
+  const { Resources:r, Outputs } = render(t, c).template;
+  const worker = Object.fromEntries(props(r,'WorkerTask').ContainerDefinitions[0].Environment.map(({Name, Value}) => [Name, Value]));
+  const manager = props(r,'ManagerFn').Environment.Variables;
+  const serviceRoles = [
+    ['ApplicationEcsExecutionRole','ECS_EXECUTION','ecs-tasks','ecs','*'],
+    ['ApplicationEcsTaskRole','ECS_TASK','ecs-tasks','ecs','*'],
+    ['ApplicationCodeBuildRole','CODEBUILD','codebuild','codebuild','project/' + worker.PEROTTINO_PROJECT_AWS_PREFIX + '*'],
+    ['ApplicationStatesRole','STATES','states','states','stateMachine:' + worker.PEROTTINO_PROJECT_AWS_PREFIX + '*'],
+    ['ProjectRuntimeRole','RUNTIME','lambda'],
+  ];
+  for (const [id,label,service,type,source] of serviceRoles) {
+    const role = props(r,id), principal = service + '.amazonaws.com', ref = att(id,'Arn');
+    const key = 'PEROTTINO_PROJECT_' + label + '_ROLE_ARN';
+    assert.deepEqual(worker[key],ref);
+    assert.deepEqual(Outputs[id + 'Arn'].Value,ref);
+    assert.deepEqual(manager[key],['ecs-tasks','lambda'].includes(service) ? ref : undefined);
+    assert.equal(role.PermissionsBoundary,c.permissionsBoundaryArn);
+    assert.equal(role.Path,'/factory/' + worker.PEROTTINO_SCOPE + (service === 'lambda' ? '/' : '/work/'));
+    assert.deepEqual(role.AssumeRolePolicyDocument.Statement,[{
+      Effect:'Allow', Action:'sts:AssumeRole', Principal:{Service:principal},
+      ...(source && {Condition:{ StringEquals:{'aws:SourceAccount':c.account},
+        ArnLike:{'aws:SourceArn':'arn:aws:' + type + ':' + c.region + ':' + c.account + ':' + source} }}),
+    }]);
+    for (const actor of ['WorkerRole','ManagerRole','OwnerRole','FactoryRole']) {
+      const matches = grants(r,actor).filter(s => s.Action === 'iam:PassRole' &&
+        [s.Resource].flat().some(a => a['Fn::GetAtt']?.[0] === id));
+      const permitted = actor === 'WorkerRole' || (actor === 'ManagerRole' && service === 'ecs-tasks');
+      assert.deepEqual(matches.map(s => s.Condition),permitted ? [{StringEquals:{'iam:PassedToService':principal}}] : []);
+    }
+    assert.ok(!actions(r,id).some(a => /^(iam|sts|secretsmanager|cloudformation):/.test(a)));
+  }
+  assert.deepEqual(actions(r,'ApplicationEcsExecutionRole').sort(),[
+    'ecr:BatchCheckLayerAvailability','ecr:BatchGetImage','ecr:GetAuthorizationToken','ecr:GetDownloadUrlForLayer',
+    'logs:CreateLogStream','logs:PutLogEvents']);
+  for (const id of ['ApplicationEcsTaskRole','ApplicationStatesRole','ProjectRuntimeRole']) {
+    assert.ok(actions(r,id).includes('sqs:ReceiveMessage'));
+    assert.ok(!actions(r,id).some(a => a.startsWith('ecr:')));
+  }
+  const build = actions(r,'ApplicationCodeBuildRole');
+  assert.ok(build.includes('ecr:PutImage') && build.includes('s3:PutObject'));
+  assert.ok(build.every(a => /^(ecr|logs|s3):/.test(a)));
+  assert.ok(actions(r,'ApplicationStatesRole').includes('lambda:InvokeFunction'));
+});
+
+test('optional worker-specific boundary does not replace platform or app boundaries', t => {
+  const c = sample(), tags = fixture('example-provenance.json').tags;
+  const scoped = 'arn:aws:iam::' + c.account + ':policy/factory-boundaries/' + tags['factory:project-id'] +
+    '-example/perottino-co-example-employee-boundary-1234567890abcdef';
+  const r = render(t,{...c,workerPermissionsBoundaryArn:scoped}).template.Resources;
+  for (const [id, role] of Object.entries(r).filter(([,item]) => item.Type === 'AWS::IAM::Role'))
+    assert.equal(role.Properties.PermissionsBoundary,id === 'WorkerRole' ? scoped : c.permissionsBoundaryArn);
+  assert.equal(props(r,'ManagerFn').Environment.Variables.PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN,c.permissionsBoundaryArn);
+  for (const wrong of [null, '', '*', [scoped], scoped + '*', scoped + '/other', c.permissionsBoundaryArn,
+    scoped.replace(c.account,'222222222222'), scoped.replace('-example/', '-other/'), scoped.replace('factory-boundaries/', 'factory/')])
+    assert.throws(() => render(t,{...c,workerPermissionsBoundaryArn:wrong}),/workerPermissionsBoundaryArn/);
 });
 
 test('invalid AWS bindings, PAT reuse, mutable image tags and a namespace too long for Lambda are rejected', t => {

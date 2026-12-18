@@ -219,3 +219,38 @@ test('publisher and origin follow the same workload region while CloudFront keep
   assert.equal(writes[0].DistributionConfig.Origins.Items[0].DomainName,hostname);
   assert.equal(writes[0].DistributionConfig.ViewerCertificate.ACMCertificateArn,certificateArn);
 });
+
+test('native mapped publisher creates a CNAME once, refuses conflicts and never uses the legacy DNS role', async () => {
+  assert.throws(()=>projectDnsAccess({...installation,projectDns:{...projectDns,nativeRecords:{createOnly:[host]}}}),/createOnly/);
+  const native = projectDnsAccess({...installation,projectDns:{...projectDns,nativeRecords:{createOnly:[host,'board']}}});
+  const vars = {...worker,...native.env,PEROTTINO_PROJECT_DNS_ROLE_ARN:undefined,PEROTTINO_PROJECT_DNS_STACK_PREFIX:undefined};
+  const site = siteTarget(['publish',host],vars);
+  assert.equal(site.stack,undefined);
+  assert.throws(()=>siteTarget(['publish',host],{...worker,...native.env}));
+  assert.throws(()=>siteTarget(['publish',host],{...vars,PEROTTINO_PROJECT_DNS_CREATE_ONLY:'[]'}));
+  const fixtureData = fixture();
+  const changes = [];
+  const records = [{Name:domain+'.',Type:'NS'}];
+  const deps = {
+    invoke: event=>publish(event,env,fixtureData.aws),
+    resolve: async ()=>[target],
+    aws: async (service,op,input)=>{
+      if (service==='lambda' && op==='list-tags') return {Tags:{...provenance.tags,...tags}};
+      assert.equal(service,'route53');
+      assert.equal(input.HostedZoneId,projectDns.zoneId);
+      if (op==='list-resource-record-sets') return {ResourceRecordSets:records};
+      assert.equal(op,'change-resource-record-sets');
+      changes.push(...input.ChangeBatch.Changes);
+    },
+  };
+  assert.match((await publishSite(site,deps)).next,/propagation/);
+  assert.deepEqual(changes,[{Action:'CREATE',ResourceRecordSet:{
+    Name:alias+'.',Type:'CNAME',TTL:60,ResourceRecords:[{Value:target+'.'}],
+  }}]);
+  const expected=changes[0].ResourceRecordSet;
+  records.push({...expected,ResourceRecords:[{Value:'another.cloudfront.net.'}]});
+  await assert.rejects(publishSite(site,deps),/already in use/);
+  records[1]=expected;
+  assert.equal((await publishSite(site,deps)).enabled,true);
+  assert.equal(changes.length,1);
+});

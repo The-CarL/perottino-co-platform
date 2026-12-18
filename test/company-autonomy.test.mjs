@@ -114,7 +114,10 @@ function checkProductGuidance(guidance) {
   assert.match(guidance,/Shared services, templates and examples are optional.*provision your own resources/);
   assert.match(guidance,/optional PEROTTINO_PROJECT_CUSTOMER_AUTH client.*registered origin/);
   assert.match(guidance,/Choose authentication and hosting.*Protect existing accounts.*enforce authorization/);
+  assert.match(guidance,/AWS CLI, SDK or infrastructure as code directly.*PEROTTINO_PROJECT_BALANCER_PREFIX/);
   assert.match(guidance,/denied read of shared infrastructure.*authorized alternatives before escalating/);
+  assert.match(guidance,/Record any fallback separately from direct access/);
+  assert.doesNotMatch(guidance,/use (?:employee )?application\.(?:role|ecs|mapping)|use the DNS-only CloudFormation stack/i);
   assert.doesNotMatch(guidance,/For Cognito use|managed login|Lambda Function URLs with DynamoDB|distinct accountable leaders|hire to fill gaps before/);
 }
 
@@ -260,7 +263,6 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
     assert.match(guidance,/PEROTTINO_PROJECT_PRODUCTS.*verified handoff/);
     assert.match(guidance,/Every active employee can hire/);
     assert.match(guidance,/mandate, budget and explicit owner constraints.*standing authority.*public HTTPS/);
-    assert.match(guidance,/PEROTTINO_PROJECT_BALANCER_PREFIX.*application\.ecs.*create or update.*taskDefinitionArn/);
     assert.match(guidance,/without asking the founder to approve each resource/);
     assert.match(guidance,/Verify ownership.*Never adopt or retag.*shared DNS.*other projects untouched/);
     assert.match(guidance,/Authenticate protected actions.*authorization.*validate input.*private data/);

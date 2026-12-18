@@ -16,7 +16,7 @@ For a Marketplace-backed model, have a subscription-authorized account operator 
 
 Omit `projectDns` by default. To enable it, first [install and verify the child zone](project-dns/README.md) in the target account. Use the resulting receipt’s `projectDns` object with `domain` and `zoneId` in the private hosted configuration. The domain must equal `apps.` followed by the configured `mailDomain`. Confirm that the target boundary permits passing the dedicated role to CloudFormation. Retain the operator installation and its receipts across platform upgrades and employee resets. Never reuse another account’s zone ID. The automated DNS installer expects the parent and child zones in the same account. When moving only the application to a dedicated account, use its AWS endpoint until the parent-zone operator has arranged a separate delegation. CloudFront certificates remain in `us-east-1` even if the application runs elsewhere.
 
-Before handing the installation to employees, use the [operator deployment check](DELIVERY.md#operator-deployment-check) and repeat it with `scripts/prove-dns.mjs`, a fresh run identifier and no concurrency flag. The latter creates, resolves and removes a disposable TXT record with the worker identity. Verify that only the expected records remain. For a custom hostname, [provision the shared certificate](DELIVERY.md#shared-wildcard-certificate) once in the target account. After issuance, include its `certificateArn` in `projectDns`. An HTTPS endpoint with the matching alias is also required.
+Before handing the installation to employees, use the [native worker proof](EMPLOYEE-PROOF.md) to find the operator's DNS fixture and verify direct record changes under the reserved prefix. Check the zone after cleanup. `scripts/prove-dns.mjs` separately tests the legacy CloudFormation role. For a custom hostname, [provision the shared certificate](DELIVERY.md#shared-wildcard-certificate) once in the target account. After issuance, include its `certificateArn` in `projectDns`. An HTTPS endpoint with the matching alias is also required.
 
 ### Optional project-owned network
 
@@ -108,24 +108,30 @@ Verify the existing roster, owner login, deployed image digests and expected res
 
 ### Read-only IAM release check
 
-Use the [IAM release check](../scripts/smoke-release-iam.mjs) after a completed deployment, before commissioning a live assessment. Supply the actual hosted stack name, full 40-character release SHA and project scope. The approved assumed role needs `sts:GetCallerIdentity`, `cloudformation:DescribeStacks`, `cloudformation:ListStackResources`, `iam:GetRole` and `iam:SimulatePrincipalPolicy` in the target account. The check runs on Node 24 with AWS CLI v2 and requires no employee session. Save the report privately.
+Run the [IAM release check](../scripts/smoke-release-iam.mjs) from an approved operator session after deployment and before a live assessment. Use Node 24 and AWS CLI v2. Obtain the target, 40-character deployment SHA, expected permissions boundary ARNs and delegated zone ID from the approved installation records. Use the installation boundary as the worker boundary unless the employee has a dedicated one. Keep the report private.
+
+The operator needs `sts:GetCallerIdentity`, `cloudformation:DescribeStacks`, `cloudformation:ListStackResources`, `ecs:DescribeTaskDefinition`, `iam:GetRole`, `iam:ListAttachedRolePolicies`, `iam:ListRolePolicies`, `iam:GetRolePolicy`, `iam:GetPolicy`, `iam:GetPolicyVersion` and `iam:SimulatePrincipalPolicy`. All calls are read-only.
 
 ```sh
 umask 077
 node scripts/smoke-release-iam.mjs --account "$DESTINATION_ACCOUNT" --region "$AWS_REGION" \
   --scope "$PROJECT_SCOPE" --stack "$HOSTED_STACK" --release "$SOURCE_SHA" \
+  --boundary-arn "$INSTALLATION_BOUNDARY_ARN" --worker-boundary-arn "$WORKER_BOUNDARY_ARN" \
+  --zone-id "$CHILD_ZONE_ID" \
   > "$PRIVATE_RELEASE_DIR/iam-release.json"
 ```
 
-The check validates the stack, scope and release tags and reads the deployed `WorkerRole`, `ManagerRole` and `ProjectRuntimeRole` identities. It compares IAM paths, physical role names, scope, tags and boundary references, then checks the identities again after simulation. It derives the project namespace from the stack output in either naming mode. Keep the target stable throughout the check.
+Use `--worker-source` only for the full SHA of a separate worker policy update. The `--api-boundary-arn` and `--runtime-boundary-arn` options override the expected installation boundary for those principals only. Missing boundary or zone inputs leave affected cases unverified. Installations without a delegated zone cannot claim child-zone coverage.
 
-The command passes the verified role tags and the assumed role's account and transport context to IAM. The boundary checks the project ID, environment and scope together. The service requests also include the cluster ARN from the proposed service and its task definition. Omitting either context can produce an explicit denial even when the role has the required grants. Use the deployed commit as the release argument when the checkout contains newer operator scripts.
+The check binds the stack, scope, release tags, worker image digest, active task definition, runtime and execution roles, employee API, project Lambda role and installed service roles. It verifies the worker’s environment against those identities. It records hashes of identifiers, trust documents, inline policies, permissions boundaries and managed policies with their default version IDs. It repeats the inventory after simulation and discards the report on drift. Rerun with `--expected-evidence-digest` and the recorded `evidenceDigest` to compare the same deployment before and after the [native worker proof](EMPLOYEE-PROOF.md). A null digest cannot bind a proof.
 
-The simulator receives synthetic requests for logs, tables and indexes, Lambda, SQS, tagged queue mappings, Fargate registration and service placement. It also checks that direct worker placement and mapping, changes to an unrelated workload and direct parent DNS edits are denied. No simulated operation is executed and no test resources are provisioned.
+Requests include verified role tags, principal and transport context, the service’s endpoint region and relevant resource context. Supply one `--subnet-ids` argument per approved fixture subnet for ECS service probes. Without that input the service probe uses a synthetic subnet. The separate `RunTask` case omits that service-only condition.
+
+Inspect employee, API and application runtime paths independently. The employee checks include regional stack listing and task inspection, service-linked role reads, child DNS listing and lifecycle, CloudFormation recovery, ECS placement, mapping management and resource protections. API results cannot satisfy employee checks. An expected denial of unrestricted `ecs:DeregisterTaskDefinition` on `*` protects unrelated revisions. Direct retirement of an owned revision remains explicitly incomplete (`NoResourceScope`). Direct service placement and mapping creation remain positive requirements even where current shared-account isolation blocks them.
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | All returned decisions matched expectations. |
+| `0` | Every simulated requirement matched and had complete evidence. The open native retirement requirement prevents this result today. |
 | `1` | Target verification failed or at least one decision differed from expectations. |
 | `2` | A required read was unavailable or the simulator returned incomplete evidence. |
 
@@ -133,7 +139,7 @@ Inspect `results` for each action. `boundary` records the simulator’s permissi
 
 IAM can report missing keys for unrelated services on an implicit denial. Keep that result incomplete. Reconcile separately by listing every inline and attached policy on that deployed role, checking the live policy versions, and inspecting all applicable grants including wildcards and exceptions. Confirm that the action has no matching grant or that the resource falls outside every allowed ARN. Record the identity-policy finding separately from the simulation. Never supply invented condition values to force a pass.
 
-Simulation covers the current identity policies with supplied context. It cannot prove which keys a service supplies, service-linked role behavior, application checks inside the employee API, organization policies, endpoint or resource policies, quotas or live deployment success. The runtime sample uses the stack’s shared Lambda execution role. An application-specific Fargate role and its trust still need a separate live check. [IAM simulator limitations](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html)
+Simulation cannot establish the service's actual request context, service-linked role behavior, organization policies, network endpoints, resource policies, quotas or deployment success. Keep explicit denials and missing evidence visible. Require real employee operations and independent fixture verification for the claimed scope. [IAM simulator limitations](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html)
 
 ### Upgrade a hosted stack that already has resident employees
 

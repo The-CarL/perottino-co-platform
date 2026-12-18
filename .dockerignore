@@ -11,6 +11,7 @@ src/**
 !scripts/
 scripts/**
 !scripts/prove-project.mjs
+!scripts/prove-native.mjs
 !scripts/prove-dns.mjs
 !scripts/publish-site.mjs
 !scripts/workspace.mjs

@@ -40,7 +40,18 @@ test('data permissions reject malformed scope, account, region and attribution',
     assert.match(id,/^[a-z][a-z0-9-]*$/);
   }
   assert.notEqual(projectDatabasePrefix(config.scope+'1'),projectDatabasePrefix(config.scope+'2'));
-  assert.ok(statements.every(s=>[s.Action].flat().every(a=>(!a.includes('*')||a==='cognito-idp:*') && !a.startsWith('iam:'))));
+  assert.ok(statements.every(s=>[s.Action].flat().every(a=>(!a.includes('*')||['cognito-idp:*','elasticfilesystem:Describe*','rds:DescribeDB*'].includes(a)) && !a.startsWith('iam:'))));
+});
+
+test('regional discovery does not grant access to customer data or secrets', () => {
+  const regional = { 'aws:RequestedRegion':config.region };
+  for (const action of ['cognito-idp:ListUserPools','rds:DescribeDBEngineVersions','rds:DescribeOrderableDBInstanceOptions']) {
+    assert.ok(allowed(action,'*',regional));
+    assert.ok(!allowed(action,'*',{ 'aws:RequestedRegion':'us-west-2' }));
+  }
+  for (const action of ['cognito-idp:ListUsers', 'secretsmanager:GetSecretValue', 'rds:DescribeDBLogFiles']) {
+    assert.ok(!allowed(action,'*',regional));
+  }
 });
 
 test('both worker and runtime DynamoDB grants include indexes of namespaced tables', () => {

@@ -12,6 +12,7 @@
     "arn:${Partition}:appsync:${Region}:${Account}:apis/${GraphQLAPIId}": "CreateResolver DeleteResolver GetGraphqlApi GetSchemaCreationStatus StartSchemaCreation UpdateResolver"
   },
   "cloudformation": {
+    "*": "ListStacks",
     "arn:${Partition}:cloudformation:${Region}:${Account}:stack/${StackName}/${Id}": "ContinueUpdateRollback CreateStack DeleteStack DescribeStackEvents DescribeStacks GetTemplate ListStackResources TagResource UpdateStack"
   },
   "cloudfront": {
@@ -30,6 +31,7 @@
     "arn:${Partition}:cognito-idp:${Region}:${Account}:userpool/${UserPoolId}": "CreateUserPoolClient CreateUserPoolDomain DeleteUserPool DeleteUserPoolClient DeleteUserPoolDomain DescribeUserPool DescribeUserPoolClient TagResource UntagResource UpdateUserPool UpdateUserPoolClient"
   },
   "dynamodb": {
+    "*": "ListTables",
     "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}": "CreateBackup CreateTable DeleteItem DeleteTable DescribeTable GetItem PutItem Query TagResource UpdateItem UpdateTable UpdateTimeToLive",
     "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}/backup/${BackupName}": "DeleteBackup DescribeBackup",
     "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}/index/${IndexName}": "Query"
@@ -52,7 +54,7 @@
     "arn:${Partition}:ecr:${Region}:${Account}:repository/${RepositoryName}": "BatchCheckLayerAvailability BatchDeleteImage BatchGetImage CompleteLayerUpload CreateRepository DeleteRepository DescribeImages DescribeRepositories GetDownloadUrlForLayer InitiateLayerUpload PutImage TagResource UploadLayerPart"
   },
   "ecs": {
-    "*": "DeregisterTaskDefinition DescribeTaskDefinition ListClusters ListServices",
+    "*": "DeregisterTaskDefinition DescribeTaskDefinition ListClusters ListServices ListTaskDefinitionFamilies ListTaskDefinitions",
     "arn:${Partition}:ecs:${Region}:${Account}:cluster/${ClusterName}": "CreateCluster DeleteCluster DescribeClusters TagResource",
     "arn:${Partition}:ecs:${Region}:${Account}:container-instance/${ClusterName}/${ContainerInstanceId}": "ListTasks",
     "arn:${Partition}:ecs:${Region}:${Account}:service/${ClusterName}/${ServiceName}": "CreateService DeleteService DescribeServices TagResource UpdateService",
@@ -86,7 +88,7 @@
     "arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}": "AddTagsToStream CreateStream DeleteStream DescribeStreamSummary GetRecords GetShardIterator MergeShards PutRecord SplitShard"
   },
   "lambda": {
-    "*": "CreateEventSourceMapping ListEventSourceMappings",
+    "*": "CreateEventSourceMapping ListEventSourceMappings ListFunctions",
     "arn:${Partition}:lambda:${Region}:${Account}:event-source-mapping:${UUID}": "DeleteEventSourceMapping ListTags TagResource UpdateEventSourceMapping",
     "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}": "AddPermission CreateAlias CreateFunction CreateFunctionUrlConfig DeleteAlias DeleteFunction DeleteFunctionUrlConfig GetFunction GetFunctionConfiguration GetFunctionUrlConfig InvokeFunctionUrl ListTags PublishVersion RemovePermission TagResource UpdateAlias UpdateFunctionCode"
   },
@@ -106,6 +108,7 @@
     "arn:${Partition}:route53:::hostedzone/${Id}": "ChangeResourceRecordSets GetHostedZone ListResourceRecordSets"
   },
   "s3": {
+    "*": "ListAllMyBuckets",
     "arn:${Partition}:s3:::${BucketName}": "CreateBucket DeleteBucket GetBucketLocation ListBucketMultipartUploads ListBucketVersions PutBucketAcl PutBucketPolicy PutBucketPublicAccessBlock PutBucketVersioning PutLifecycleConfiguration TagResource",
     "arn:${Partition}:s3:::${BucketName}/${ObjectName}": "AbortMultipartUpload DeleteObject DeleteObjectVersion GetObject PutObject"
   },

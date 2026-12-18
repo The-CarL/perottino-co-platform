@@ -402,6 +402,7 @@ function eventDiagnostics(event) {
     ['Item ID',event.itemId],['Trace ID',event.traceId],['Event ID',event.id],
     ['Configuration revision',event.guidance?.ownerVersion],['SOUL revision',event.guidance?.soulVersion],
     ['Reason code',event.reasonCode],['Action fingerprint',event.actionId],
+    ['Access path',event.accessPath],['Target class',event.targetClass],
     ['Caller type',event.principalType],['Caller fingerprint',event.principalId],
     ['Duration (ms)',event.durationMs],
   ].filter(([,value])=>value!=null);
@@ -484,6 +485,7 @@ function eventList(events, audited = false, compact = false, links) {
           el('strong', {}, title),
           denial || (shell && event.commandName) ? el('code',{class:'event-action'},denial ? event.action : event.commandName) :
             event.action ? el('span',{class:'event-action'},label(event.action)) : null,
+          event.requirementId ? el('small',{},'Related requirement ',el('code',{},event.requirementId)) : null,
           denial ? denialSummary(event) : null,
           shell ? el('div',{class:'shell-result'},
             event.exitCode !== undefined ? el('small',{},'Exit code '+event.exitCode) : null,
@@ -551,6 +553,7 @@ function activityViews({kind,status,...scope}) {
 
 function matchesActivity(event,query) {
   return [event.kind,event.status,event.commandName,event.action,event.apiAction,event.reasonCode,event.principalType,
+    event.requirementId,event.accessPath,event.targetClass,
     label(event.kind),label(event.reasonCode),event.shellStatus,
     event.exitCode!==undefined ? 'exit code '+event.exitCode : undefined,
     event.actor,event.employeeId,summaryName(event.actor || event.employeeId),event.turnId,event.itemId,

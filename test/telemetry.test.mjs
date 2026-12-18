@@ -29,7 +29,12 @@ test('AWS denial telemetry exports only known actions, opaque targets and safe r
     write:raw=>logs.push(JSON.parse(raw)) });
   t.operationFailure('aws.denied',{agent_id:'e-'+'a'.repeat(24),work_id:opaque,awsAction:'logs:CreateLogGroup',
     awsResource:'aws-abcdef1234567890',reason:'no_identity_policy',status:'denied',output:secret});
-  t.operationFailure('aws.denied',{awsAction:'logs:PrivateText',awsResource:'arn:aws:logs:private',reason:secret});
+  t.operationFailure('aws.denied',{awsAction:'logs:PrivateText',awsResource:'arn:aws:logs:private',reason:secret,
+    requirementId:secret,targetClass:secret,accessPath:secret});
+  t.operationFailure('aws.denied',{awsApiAction:'ecs:UpdateService',awsAction:'iam:PassRole',requirementId:secret});
+  assert.equal(logs[1].requirementId,undefined);
+  assert.equal(logs[2].requirementId,'worker.ecs.service');
+  assert.equal(logs[2].accessPath,'employee-api');
   assert.equal(logs[0].Failures,1);
   assert.equal(logs[0].agent_id,'e-'+'a'.repeat(24));
   assert.equal(logs[0].work_id,opaque);
@@ -60,6 +65,11 @@ test('native receipts link a command to a denied dependency without exposing the
   assert.equal(start.Operations,undefined);
   assert.equal(command.Failures,0);
   assert.equal(command.commandName,'aws ecs create-service');
+  for (const row of [start,command,denial]) {
+    assert.equal(row.requirementId,'worker.ecs.service');
+    assert.equal(row.accessPath,'worker-shell');
+    assert.equal(row.targetClass,'service');
+  }
   assert.equal(command.DurationMs,243);
   assert.equal(command.exitCode,0);
   assert.equal(denial.shellStatus,'succeeded');
@@ -80,6 +90,8 @@ test('native receipts link a command to a denied dependency without exposing the
   const spans=exporter.getFinishedSpans().filter(s=>s.name==='native.shell');
   assert.equal(spans.length,3);
   assert.equal(spans[0].attributes.commandName,command.commandName);
+  assert.equal(spans[0].attributes.requirementId,command.requirementId);
+  assert.equal(spans[1].attributes.requirementId,undefined);
   assert.equal(spans[1].status.code,SpanStatusCode.ERROR);
   assert.ok(!JSON.stringify([logs,spans.map(s=>s.attributes)]).includes(secret));
   await t.shutdown();

@@ -109,9 +109,17 @@ export function createProjectEcs(env = process.env, { ecs, ec2, elb, now = Date.
     PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN: boundaryArn, PEROTTINO_PROJECT_ROLE_POLICY_ARN: policyArn } = env;
   const account = /^arn:aws:iam::(\d{12}):policy\//.exec(boundaryArn)?.[1];
   const tags = JSON.parse(env.PEROTTINO_PROJECT_AWS_TAGS);
-  const { base, suffixLength } = roleNamespace({ account, region, scope, prefix, tags });
+  const { base, path, suffixLength } = roleNamespace({ account, region, scope, prefix, tags });
   rolePolicies({ account, scope, boundaryArn, policyArn });
-  const execution = new RegExp('^' + base + roleServices.ecs.code + '[0-9a-f]{' + suffixLength + '}$');
+  const dynamic = new RegExp('^' + base + roleServices.ecs.code + '[0-9a-f]{' + suffixLength + '}$');
+  const launch = env.PEROTTINO_PROJECT_ECS_EXECUTION_ROLE_ARN;
+  const runtime = env.PEROTTINO_PROJECT_ECS_TASK_ROLE_ARN;
+  if (launch !== undefined || runtime !== undefined) {
+    const installed = new RegExp('^arn:aws:iam::' + account + ':role' + path + '[a-zA-Z0-9_+=,.@-]{1,64}$');
+    if (launch === runtime || ![launch, runtime].every(arn => valid(arn, installed) && !valid(arn, dynamic)))
+      throw new Error('Invalid installed ECS application roles.');
+  }
+  const allowedRole = (arn, installed) => valid(arn, dynamic) || (installed !== undefined && arn === installed);
   const ecsArn = 'arn:aws:ecs:' + region + ':' + account + ':';
   const definition = new RegExp('^' + ecsArn + 'task-definition/' + prefix +
     '[a-zA-Z0-9_-]{1,' + (255 - prefix.length) + '}:[1-9][0-9]{0,9}$');
@@ -178,8 +186,8 @@ export function createProjectEcs(env = process.env, { ecs, ec2, elb, now = Date.
         (task.status === 'ACTIVE' || (deregister && task.status === 'INACTIVE')) &&
         task.networkMode === 'awsvpc' && Array.isArray(task.requiresCompatibilities) &&
         task.requiresCompatibilities.length === 1 && task.requiresCompatibilities[0] === 'FARGATE' &&
-        valid(task.executionRoleArn, execution) &&
-        (task.taskRoleArn === undefined || valid(task.taskRoleArn, execution)), 'ECS_TASK');
+        allowedRole(task.executionRoleArn, launch) &&
+        (task.taskRoleArn === undefined || allowedRole(task.taskRoleArn, runtime)), 'ECS_TASK');
       return task;
     }
     if (deregister) {

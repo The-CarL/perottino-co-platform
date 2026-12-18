@@ -77,6 +77,13 @@ test('the reference rejects fabricated resource scopes even when the service wil
   ]) assert.throws(() => checkResourceType(action,target),/does not accept/);
 });
 
+test('the employee discovers native AWS resources using its own regional session', () => {
+  for (const [service, actions] of [
+    ['cloudformation','ListStacks'], ['lambda','ListFunctions'], ['s3','ListAllMyBuckets'],
+    ['dynamodb','ListTables'], ['ecs','ListClusters ListTaskDefinitions ListTaskDefinitionFamilies DescribeTaskDefinition'],
+  ]) check(service, actions, '*', {});
+});
+
 test('app IAM roles require the proper trust target and policy attachment before use, then detach before delete', () => {
   const boundary = { 'iam:PermissionsBoundary':boundaryArn };
   const attachment = { ...boundary, ...owned, 'iam:PolicyARN':application.arn };
@@ -108,7 +115,9 @@ test('worker creates log groups, correct runtime writes streams and worker reads
 
 test('image push, runtime pull, CodeBuild inspection, cancellation, project and image cleanup', () => {
   const repo = arn('ecr','repository/' + name), build = arn('codebuild','project/' + name);
-  check('ecr','DescribeRepositories',repo,{});
+  pair('ecr','DescribeRepositories',repo,{}, { 'aws:RequestedRegion':'eu-west-1' });
+  probe(true,'ecr','DescribeRepositories',arn('ecr','repository/unrelated'),{});
+  denied('ecr','BatchGetImage DeleteRepository',arn('ecr','repository/unrelated'),owned);
   check('ecr','CreateRepository TagResource',repo,create);
   for (const actor of ['worker','app']) check('ecr','GetAuthorizationToken','*',{},actor);
   check('ecr','BatchCheckLayerAvailability InitiateLayerUpload UploadLayerPart CompleteLayerUpload PutImage DescribeImages',repo);
@@ -392,7 +401,7 @@ test('workflow executions stop before retirement and EventBridge targets detach 
   check('events','DescribeEventBus UpdateEventBus',bus);
   check('events','PutRule TagResource',rule,create);
   check('events','DescribeRule ListTargetsByRule',rule);
-  denied('events','ListRules','*',{});
+  check('events','ListRules','*',{});
   const destination = arn('lambda','function:' + name);
   check('events','PutTargets',rule,{ ...owned, 'events:TargetArn':[destination] });
   denied('events','PutTargets',rule,{ ...owned, 'events:TargetArn':[destination, arn('sqs','unrelated')] });

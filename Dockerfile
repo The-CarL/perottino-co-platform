@@ -34,7 +34,7 @@ WORKDIR /app
 COPY package.json ./
 COPY infra/WORKSPACE.md infra/examples/public-https.json ./reference/
 COPY infra/RESIDENT-TOOLS.md ./reference/
-COPY scripts/prove-project.mjs scripts/prove-dns.mjs ./scripts/
+COPY scripts/prove-project.mjs scripts/prove-native.mjs scripts/prove-dns.mjs ./scripts/
 COPY scripts/workspace.mjs scripts/publish-site.mjs ./scripts/
 COPY --chmod=0755 scripts/employee-inbox.mjs scripts/employee.mjs ./scripts/
 RUN ln -s /app/scripts/employee-inbox.mjs /usr/local/bin/employee-inbox \
@@ -55,7 +55,7 @@ RUN chmod -R a+rX,go-w src scripts package.json reference \
 COPY --chmod=0755 src/employee-entrypoint.sh /usr/local/bin/employee-entrypoint
 USER 1000:1000
 # Check directory traversal and the bundled template as the deployed task user.
-RUN node --input-type=module -e "await import('./scripts/prove-project.mjs'); await import('./scripts/prove-dns.mjs'); await import('./src/workspace-runtime.mjs')" \
+RUN node --input-type=module -e "await import('./scripts/prove-project.mjs'); await import('./scripts/prove-native.mjs'); await import('./scripts/prove-dns.mjs'); await import('./src/workspace-runtime.mjs')" \
     && node scripts/workspace.mjs help >/dev/null && employee-inbox help >/dev/null && employee --help >/dev/null
 ENTRYPOINT ["/usr/local/bin/employee-entrypoint"]
 # Each resident employee checks its deliveries and personal agenda in its own task.

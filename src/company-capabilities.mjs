@@ -125,7 +125,8 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     const mappedHttps = available('HTTPS_PUBLISHER_ARN') && available('HTTPS_SITES');
     return {actions:ctx.allowed ?? capabilitiesFor(ctx),workspace,
       ...(workspace && {guide:'/app/reference/WORKSPACE.md',residentTools:'/app/reference/RESIDENT-TOOLS.md',
-        projectsWriter:Boolean(process.env.GH_TOKEN),dns:available('ZONE_ID') && available('DNS_ROLE_ARN'),
+        projectsWriter:Boolean(process.env.GH_TOKEN),
+        dns:available('ZONE_ID') && (available('DNS_RECORD_PREFIX') || available('DNS_ROLE_ARN')),
         products,mappedHttps,publicHttps:mappedHttps || products.length > 0,
         customerSignUp:available('CUSTOMER_AUTH') || products.some(p=>p.customerSignUp),
         note:'The product, sign-up and HTTPS fields describe optional configuration. A missing entry or false flag leaves you free to build your own solution within your permissions. Check AWS access for the specific action and resource, then verify the deployed customer journey.'})};

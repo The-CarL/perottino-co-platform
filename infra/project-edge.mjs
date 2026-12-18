@@ -92,6 +92,8 @@ export function projectEdgeStatements(options) {
     statements.push({ Effect: 'Allow', Resource: certificateArn, Condition: owned(certificateTags(tags)),
       Action: ['acm:DescribeCertificate', 'acm:ListTagsForCertificate'] });
   }
+  statements.push({ Effect: 'Allow', Action: 'acm:ListCertificates', Resource: '*',
+    Condition: { StringEquals: { 'aws:RequestedRegion': options.region } } });
   return statements;
 }
 

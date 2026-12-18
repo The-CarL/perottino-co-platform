@@ -17,7 +17,10 @@ class ProofError extends Error {}
 export function target(args, env) {
   const options = Object.fromEntries(['run', 'commit', 'account', 'region', 'role', 'repo', 'branch', 'author']
     .map(key => [key, { type: 'string' }]));
-  const { values: input } = parseArgs({ args, options: { ...options, concurrency: { type: 'boolean' } } });
+  const { values: input } = parseArgs({ args, options: { ...options, concurrency: { type: 'boolean' },
+    'native-proof': { type: 'boolean' }, 'discovery-only': { type: 'boolean' }, fixture: { type: 'string' } } });
+  check(input['native-proof'] ? Boolean(input.fixture) : input.fixture===undefined, 'Native proof requires a matching fixture');
+  check(!input['discovery-only'] || input['native-proof'], 'Discovery requires native proof');
   const { run, commit, account, region, role, repo, branch, author } = input;
   const { PEROTTINO_PROJECT_AWS_PREFIX: prefix, PEROTTINO_PROJECT_AWS_SCOPE: scope,
     PEROTTINO_PROJECT_RUNTIME_ROLE_ARN: runtime } = env;
@@ -54,7 +57,15 @@ export function target(args, env) {
 function handlerSource(release) {
   return `const {DynamoDBClient, PutItemCommand} = require('@aws-sdk/client-dynamodb');
 const db = new DynamoDBClient({});
-exports.handler = async ({rawPath, requestContext}, context) => {
+exports.handler = async ({rawPath, requestContext, Records}, context) => {
+  if (Array.isArray(Records)) {
+    for (const record of Records) {
+      if (record.eventSource !== 'aws:sqs' || !/^[a-f0-9-]{36}$/.test(record.body)) throw new Error('Unexpected receipt');
+      await db.send(new PutItemCommand({TableName:process.env.AWS_LAMBDA_FUNCTION_NAME,
+        Item:{pk:{S:'event'},receipt:{S:record.body},message:{S:record.messageId}}}));
+    }
+    return;
+  }
   if (rawPath !== '/' || requestContext.http.method !== 'GET') return { statusCode:404, body:'' };
   const receipt = context.awsRequestId;
   const release = ${JSON.stringify(release)};
@@ -91,13 +102,13 @@ export function template(config, release) {
 
 export function client(config, env) {
   // Child processes receive the ECS provider only. Keep the projects PAT, profiles and endpoint overrides out.
-  const cliEnv = { PATH: env.PATH, AWS_REGION: config.region, AWS_PAGER: '', AWS_MAX_ATTEMPTS: '2',
+  const cliEnv = { PATH: env.PATH, AWS_REGION: config.region, AWS_PAGER: '', AWS_MAX_ATTEMPTS: '1',
     AWS_RETRY_MODE:'standard', AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI };
   return async (service, operation, input = {}) => {
     try {
       const { stdout } = await execute('aws', [service, operation, '--region', config.region, '--output', 'json',
         '--cli-connect-timeout', '5', '--cli-read-timeout', '15', '--cli-input-json', JSON.stringify(input)],
-      { env: cliEnv, timeout: 50000 });
+      { env: cliEnv, timeout: 50000, maxBuffer: 8 * 1024 * 1024 });
       return stdout.trim() ? JSON.parse(stdout) : {};
     } catch (error) {
       // Never pass through provider responses or CLI arguments.
@@ -105,7 +116,8 @@ export function client(config, env) {
       if ((awsCode === 'ResourceNotFoundException' && ['get-function-configuration', 'get-function-url-config',
         'describe-table', 'describe-log-streams'].includes(operation)) ||
         (operation === 'describe-stacks' && awsCode === 'ValidationError' && /does not exist/.test(error.stderr))) return null;
-      throw new ProofError(service + ' ' + operation + ' ' + (awsCode ?? 'CLI failure'));
+      throw Object.assign(new ProofError(service + ' ' + operation + ' ' + (awsCode ?? 'CLI failure')),
+        { awsCode, service, operation });
     }
   };
 }
@@ -120,7 +132,7 @@ async function until(test, seconds, failure) {
   throw new ProofError(failure);
 }
 
-export async function prove(config, { aws, request = fetch, report, stopped = () => false }) {
+export async function prove(config, { aws, request = fetch, report, stopped = () => false, onPublished }) {
   const { account, region, name, role, group, id, tags, runtime } = config;
   const cf = (op, args) => aws('cloudformation', op, args);
   const stackArn = 'arn:aws:cloudformation:' + region + ':' + account + ':stack/' + name + '/';
@@ -225,6 +237,7 @@ export async function prove(config, { aws, request = fetch, report, stopped = ()
     const url = await publish('first', 'CREATE_COMPLETE');
     await verifyTags();
     await verifyRequest(url, 'first');
+    if (onPublished) await onPublished();
     check(await publish('second', 'UPDATE_COMPLETE') === url, 'Update changed URL');
     await verifyRequest(url, 'second');
     check(await publish('rejected', 'UPDATE_ROLLBACK_COMPLETE') === url, 'Rollback changed URL');
@@ -267,8 +280,13 @@ if (import.meta.main) {
   try {
     const config = target(process.argv.slice(2), process.env);
     const report = (stage, data) => console.log(JSON.stringify({ proof: config.run, stage, ...data }));
-    await prove(config, { aws: client(config, process.env), report, stopped: () => stopped });
-    report('passed');
+    const options = { aws: client(config, process.env), report, stopped: () => stopped };
+    if (config['native-proof']) {
+      const { proveNative, CheckFailure } = await import('./prove-native.mjs');
+      try { await proveNative(config, process.env, { ...options, prove }); }
+      catch (e) { if (e instanceof CheckFailure) throw new ProofError(e.message); throw e; }
+    } else await prove(config, options);
+    report(config['discovery-only'] ? 'discovery-passed' : 'passed');
   } catch (error) {
     console.error(JSON.stringify({ stage: 'failed', reason: error instanceof ProofError ? error.message : 'Invalid input or response' }));
     process.exitCode = 1;

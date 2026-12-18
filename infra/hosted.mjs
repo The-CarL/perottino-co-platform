@@ -3,7 +3,7 @@ import { employeeApiPolicies } from './employee-api-policies.mjs';
 import { projectBalancerPrefix } from '../src/project-balancer-prefix.mjs';
 import { App, CfnOutput, CfnResource, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import { projectDatabasePrefix } from './project-data.mjs';
-import { projectRoleStatements } from './project-roles.mjs';
+import { applicationRoleAccess, applicationRolePassGrants, applicationRoles, projectRoleStatements } from './project-roles.mjs';
 import { productEnvironment } from './project-auth.mjs';
 import { projectDnsAccess } from './project-dns.mjs';
 import { projectDeploymentAccess, projectManagedPolicies, applicationRolePolicy } from './project-permissions.mjs';
@@ -25,6 +25,7 @@ const components = {
   ExecutionRole: 'employee-task-launch', WorkerRole: 'employee-runtime', WebRole: 'owner-console',
   FactoryRole: 'company-operations', OwnerRole: 'owner-api', ManagerRole: 'employee-api',
   GitRole: 'github-review', ProjectRuntimeRole: 'project-runtime',
+  ...Object.fromEntries(Object.entries(applicationRoles).map(([id, { purpose }]) => [id, purpose])),
   StoppedWork: 'employee-task-stopped', RepairRule: 'employee-reconciliation', HttpApi: 'owner-portal',
   Stage: 'owner-portal-stage', Domain: 'owner-portal-domain',
   ResidentFailureAlarm: 'employee-failures',
@@ -91,6 +92,15 @@ export function synthHosted(config, provenance, outdir) {
   const tags = resourceTags({ ...provenance, overrides }, Object.keys(components));
   const scope = tags.Hosted['factory:s'];
   const names = infrastructureNames(scope, config);
+  if (config.workerPermissionsBoundaryArn !== undefined) {
+    // A ceiling must be outside the provisioner's editable IAM namespace.
+    const prefix = 'arn:aws:iam::' + config.account + ':policy/factory-boundaries/' + scope + '/' +
+      names.label('employee-boundary') + '-';
+    const boundary = config.workerPermissionsBoundaryArn;
+    requireField(typeof boundary === 'string' && boundary.startsWith(prefix) &&
+      /^[a-f0-9]{16}$/.test(boundary.slice(prefix.length)) &&
+      boundary !== config.permissionsBoundaryArn, 'workerPermissionsBoundaryArn');
+  }
   const existing = config.existingDeployment ?? false;
   requireField(typeof existing === 'boolean', 'boolean existingDeployment');
   const legacyPrefix = 'factory-' + scope + '-r-';
@@ -140,7 +150,7 @@ export function synthHosted(config, provenance, outdir) {
     DisableExecuteApiEndpoint: Boolean(config.customDomain) }, true);
   const publicOrigin = config.customDomain ? 'https://' + config.customDomain.hostname : api.getAtt('ApiEndpoint').toString();
 
-  function role(id, service, statements, sourceArn) {
+  function role(id, service, statements, sourceArn, path = '/factory/' + scope + '/') {
     const trust = { Effect: 'Allow', Action: 'sts:AssumeRole', Principal: { Service: service } };
     if (sourceArn) trust.Condition = { StringEquals: { 'aws:SourceAccount': account }, ArnLike: { 'aws:SourceArn': sourceArn } };
     // Factory role-name lookups run against its guarded namespace. On these installations
@@ -148,7 +158,8 @@ export function synthHosted(config, provenance, outdir) {
     const roleName = names.role(components[id],region);
     if (!existing && !config.factoryScopedNames) requireField(roleName.length <= 64, 'IAM role name exceeds 64 characters; shorten resourceNamePrefix');
     return resource(id, 'IAM::Role', { ...(!existing && !config.factoryScopedNames && { RoleName: roleName }),
-      Description: 'Runtime permissions for ' + names.label(components[id]), Path: '/factory/' + scope + '/', PermissionsBoundary: config.permissionsBoundaryArn,
+      Description: 'Runtime permissions for ' + names.label(components[id]), Path: path,
+      PermissionsBoundary: id === 'WorkerRole' ? config.workerPermissionsBoundaryArn ?? config.permissionsBoundaryArn : config.permissionsBoundaryArn,
       AssumeRolePolicyDocument: { Version: '2012-10-17', Statement: [trust] }, Policies: [{ PolicyName: 'Workload',
         PolicyDocument: { Version: '2012-10-17', Statement: statements } }] });
   }
@@ -197,7 +208,16 @@ export function synthHosted(config, provenance, outdir) {
     'factory:source-repo': projectsRepo, 'factory:repo-name': projectsRepo.split('/')[1], ...projects.tags,
   };
   const projectRuntime = role('ProjectRuntimeRole', lambda, projects.runtimeStatements);
+  const applications = applicationRoleAccess({...projectOptions, ...projects}).map(spec => {
+    const { id, principal, statements, sourceArn, path } = spec;
+    const value = arn(role(id, principal, statements, sourceArn, path));
+    new CfnOutput(stack, id + 'Arn', { value });
+    return { ...spec, arn:value };
+  });
+  const roleEnv = entries => Object.fromEntries(entries.map(entry => [entry.env,entry.arn]));
+  const applicationEcs = applications.filter(entry => entry.service === 'ecs');
   const workerRole = role('WorkerRole', ecs, [traceWrite, ...projects.workerStatements(arn(projectRuntime)),
+    ...applicationRolePassGrants(applications),
     allow('lambda:InvokeFunction', functionArn('ManagerFn')),
     ...bedrock.worker], ecsArn + '*');
   workerRole.addPropertyOverride('ManagedPolicyArns', projectManagedPolicies(projectOptions).map(p => p.arn));
@@ -221,6 +241,7 @@ export function synthHosted(config, provenance, outdir) {
         PEROTTINO_PROJECT_RDS_PREFIX: projectDatabasePrefix(scope),
         PEROTTINO_PROJECT_SECRET_PREFIX: '/factory/'+scope+'/projects/',
         PEROTTINO_PROJECT_RUNTIME_ROLE_ARN: arn(projectRuntime), PEROTTINO_PROJECT_AWS_TAGS: JSON.stringify(workloadTags),
+        ...roleEnv(applications),
         ...modelSettings, PEROTTINO_BROWSER_VIA_BROKER:'1' }).map(([Name, Value]) => ({ Name, Value })),
       LogConfiguration: { LogDriver: 'awslogs', Options: { 'awslogs-region': region, 'awslogs-group': logs.ref, 'awslogs-stream-prefix': 'employee' } },
     }] }));
@@ -290,7 +311,8 @@ export function synthHosted(config, provenance, outdir) {
     ...(config.bedrockCatalog ? [{...allow(['bedrock:ListFoundationModels','bedrock:ListInferenceProfiles'],'*'),
       Condition:{StringEquals:{'aws:RequestedRegion':region}}}] : []),
   ]);
-  const managerRole = role('ManagerRole',lambda,[...apiAccess,gate(false),...appRoles]);
+  const managerRole = role('ManagerRole',lambda,[...apiAccess,gate(false),...appRoles,
+    ...applicationRolePassGrants(applicationEcs)]);
   managerRole.addPropertyOverride('ManagedPolicyArns', employeeApiPolicies(projectOptions).map(p => p.arn));
   const employeeLimit = String(config.employeeLimit ?? maxCompanyEmployees);
   const groupId = sg.getAtt('GroupId').toString();
@@ -319,6 +341,7 @@ export function synthHosted(config, provenance, outdir) {
   const manager = fn('ManagerFn', 'src/factory.manager', managerRole, {
     ...factoryConfig, PEROTTINO_PROJECT_AWS_PREFIX:projects.prefix, PEROTTINO_PROJECT_AWS_TAGS:JSON.stringify(workloadTags),
     PEROTTINO_PROJECT_RUNTIME_ROLE_ARN:arn(projectRuntime),
+    ...roleEnv(applicationEcs),
     PEROTTINO_PROJECT_ROLE_POLICY_ARN:appPolicy.arn, PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:config.permissionsBoundaryArn,
   }, 60);
   const retry = { MaximumEventAgeInSeconds: 600, MaximumRetryAttempts: 3 };

@@ -1,3 +1,4 @@
+import { assertWorkerAccess } from './employee-access-gate.mjs';
 import { employeeApiPolicies } from '../infra/employee-api-policies.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -39,6 +40,7 @@ export async function stageProjectPolicies(target, worker, identity, request) {
     isDeepStrictEqual(worker.Properties.ManagedPolicyArns, policies.map(p => p.arn)) &&
     policies.every(p => p.path === path && p.arn === 'arn:aws:iam::' + account + ':policy' + path + p.name),
     'Employee policy references differ from the selected release.');
+  assertWorkerAccess(target,policies.flatMap(p=>p.document.Statement));
   const app = applicationRolePolicy(target);
   check(target.applicationRolePolicyArn === app.arn, 'Unexpected application runtime policy.');
   policies.push(app);

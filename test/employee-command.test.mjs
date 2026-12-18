@@ -104,8 +104,12 @@ test('employee application.ecs journals create and update submissions and identi
   const employeeSession={async run(ctx,signal,impl,{tool,employeeWorkspace,onParentThread,instructions}) {
     onParentThread('parent');
     const turn={binding:employeeWorkspace.companyTurn};
-    assert.match(instructions,/standing authority.*PEROTTINO_PROJECT_BALANCER_PREFIX.*application\.ecs/);
+    assert.match(instructions,/standing authority.*AWS CLI, SDK or infrastructure as code directly/);
+    assert.doesNotMatch(instructions,/application\.(?:ecs|role|mapping)/);
     const help=JSON.parse((await shell(turn,['help'])).stdout);
+    assert.match(help.role,/Pass the supplied service role directly/);
+    assert.match(help.ecs,/register revisions.*directly through AWS.*restricts direct service placement/);
+    assert.match(help.mapping,/Direct creation is restricted/);
     assert.equal(help.commands['application.ecs'].desiredCount,'integer');
     assert.equal(help.commands['application.mapping'].queue,'string');
     assert.match(help.mapping,/operation inspect/);

@@ -1,31 +1,52 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { smoke } from '../scripts/smoke-release-iam.mjs';
 
 const account = '111111111111', region = 'eu-west-1', release = 'b'.repeat(40);
 const project = '11111111-1111-4111-8111-111111111111';
 const scope = project + '-staging';
-const target = { account, region, scope, stack: 'example-company-runtime', release };
-const purpose = { WorkerRole:'employee-runtime', ManagerRole:'employee-api', ProjectRuntimeRole:'project-runtime' };
+const boundaryArn='arn:aws:iam::'+account+':policy/release-boundary';
+const target = { account, region, scope, stack: 'example-company-runtime', release, zoneId:'ZEXAMPLE',boundaryArn };
+const purpose = { WorkerRole:'employee-runtime', ManagerRole:'employee-api', ProjectRuntimeRole:'project-runtime',
+  ExecutionRole:'employee-task-launch', ApplicationEcsExecutionRole:'app-ecs-launch', ApplicationEcsTaskRole:'app-ecs-runtime',
+  ApplicationCodeBuildRole:'app-build', ApplicationStatesRole:'app-workflow' };
+const appRoles={ ApplicationEcsExecutionRole:'ECS_EXECUTION', ApplicationEcsTaskRole:'ECS_TASK',
+  ApplicationCodeBuildRole:'CODEBUILD', ApplicationStatesRole:'STATES' };
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const domain='apps.example.test';
+const dnsPrefix='app-'+hash(JSON.stringify([account,region,scope,target.zoneId,domain])).slice(0,12)+'-';
+const mockPolicy={Version:'2012-10-17',Statement:[{Effect:'Allow',Action:'s3:ListBucket',Resource:'private-policy-fixture'}]};
 
 function fixture(guarded = false) {
   const calls = [], simulations = [];
   const prefix = guarded ? 'factory-' + scope + '-r-work-' : 'org-staging-app-';
-  const path = '/factory/' + scope + '/';
   const stackId = 'arn:aws:cloudformation:' + region + ':' + account + ':stack/' + target.stack + '/unique';
   const toTags = values => Object.entries(values).map(([Key,Value])=>({Key,Value}));
   const tags = { 'factory:s':scope,'factory:last-source-commit':release,'factory:managed-by':'engineering-factory',
     'factory:project-id':project,'factory:environment':'staging','perottino:assessment':scope };
   const roles = Object.fromEntries(Object.entries(purpose).map(([id,label],i)=>{
     const name = 'physical-' + id;
+    const path='/factory/'+scope+'/'+(id in appRoles?'work/':'');
     return [id,{ RoleName:name, Path:path, Arn:'arn:aws:iam::'+account+':role'+path+name,
       RoleId:'AROA' + String(i).repeat(17), Tags:toTags({...tags,Name:'org-staging-'+label}),
-      PermissionsBoundary:{PermissionsBoundaryArn:'arn:aws:iam::'+account+':policy/release-boundary'} }];
+      AssumeRolePolicyDocument:mockPolicy, PermissionsBoundary:{PermissionsBoundaryArn:boundaryArn} }];
   }));
+  const appOutputs=Object.fromEntries(Object.keys(appRoles).map(id=>[id+'Arn',roles[id].Arn]));
+  const appEnv=Object.fromEntries(Object.entries(appRoles).map(([id,key])=>['PEROTTINO_PROJECT_'+key+'_ROLE_ARN',roles[id].Arn]));
+  const worker='arn:aws:ecs:'+region+':'+account+':task-definition/private-worker:18';
+  const env={PEROTTINO_SCOPE:scope,PEROTTINO_PROJECT_AWS_SCOPE:scope, PEROTTINO_PROJECT_AWS_PREFIX:prefix, PEROTTINO_RELEASE:release,
+    PEROTTINO_PROJECT_RUNTIME_ROLE_ARN:roles.ProjectRuntimeRole.Arn,PEROTTINO_PROJECT_ZONE_ID:target.zoneId,
+    PEROTTINO_PROJECT_DOMAIN:domain,PEROTTINO_PROJECT_DNS_RECORD_PREFIX:dnsPrefix,
+    PEROTTINO_PROJECT_DNS_CREATE_ONLY:'["reserved"]',...appEnv};
+  const task={taskDefinitionArn:worker,status:'ACTIVE',taskRoleArn:roles.WorkerRole.Arn,
+    executionRoleArn:roles.ExecutionRole.Arn,containerDefinitions:[{name:'worker',
+      image:account+'.dkr.ecr.'+region+'.amazonaws.com/private-image@sha256:'+'c'.repeat(64),
+      environment:Object.entries(env).map(([name,value])=>({name,value}))}]};
   const stack = { StackId:stackId, StackName:target.stack, StackStatus:'UPDATE_COMPLETE', Tags:toTags(tags),
     Outputs:Object.entries({ProjectResourcePrefix:prefix, ClusterName:'private-employees', StateTableName:'private-state',
       HostedBrokerRoleArn:roles.ManagerRole.Arn,
-      ProjectRuntimeRoleArn:roles.ProjectRuntimeRole.Arn}).map(([OutputKey,OutputValue])=>({OutputKey,OutputValue})) };
+      ProjectRuntimeRoleArn:roles.ProjectRuntimeRole.Arn,...appOutputs}).map(([OutputKey,OutputValue])=>({OutputKey,OutputValue})) };
   async function aws(service, operation, input, requested) {
     assert.equal(requested,region);
     calls.push(operation);
@@ -37,10 +58,24 @@ function fixture(guarded = false) {
         return {Stacks:[stack]};
       case 'cloudformation:list-stack-resources':
         assert.deepEqual(input,{ StackName:stackId });
-        return {StackResourceSummaries:Object.entries(roles).map(([LogicalResourceId,r])=>({
-          LogicalResourceId,ResourceType:'AWS::IAM::Role',PhysicalResourceId:r.RoleName }))};
+        return {StackResourceSummaries:[{LogicalResourceId:'WorkerTask',ResourceType:'AWS::ECS::TaskDefinition',PhysicalResourceId:worker},
+          ...Object.entries(roles).map(([LogicalResourceId,r])=>({
+            LogicalResourceId,ResourceType:'AWS::IAM::Role',PhysicalResourceId:r.RoleName }))]};
+      case 'ecs:describe-task-definition':
+        assert.deepEqual(input,{taskDefinition:worker});
+        return {taskDefinition:task};
       case 'iam:get-role':
         return {Role:Object.values(roles).find(r=>r.RoleName===input.RoleName)};
+      case 'iam:list-attached-role-policies':
+        return {AttachedPolicies:[{PolicyArn:'arn:aws:iam::'+account+':policy/private-policy'}]};
+      case 'iam:get-policy':
+        return {Policy:{Arn:input.PolicyArn,DefaultVersionId:'v3'}};
+      case 'iam:get-policy-version':
+        return {PolicyVersion:{VersionId:input.VersionId,IsDefaultVersion:true,Document:mockPolicy}};
+      case 'iam:list-role-policies':
+        return {PolicyNames:['private-inline']};
+      case 'iam:get-role-policy':
+        return {...input,PolicyDocument:encodeURIComponent(JSON.stringify(mockPolicy))};
       case 'iam:simulate-principal-policy': break;
       default: assert.fail('Unexpected operation ' + operation);
     }
@@ -50,7 +85,8 @@ function fixture(guarded = false) {
     assert.ok(role);
     const context = Object.fromEntries(input.ContextEntries.map(c=>[c.ContextKeyName,c.ContextKeyValues]));
     const [resource] = input.ResourceArns;
-    assert.deepEqual(context['aws:RequestedRegion'],[region]);
+    const global=input.ActionNames.every(a=>a.startsWith('route53:') || a==='iam:GetRole');
+    assert.deepEqual(context['aws:RequestedRegion'],[global?'us-east-1':region]);
     assert.deepEqual(context['aws:PrincipalArn'],[roles[role].Arn]);
     for (const tag of roles[role].Tags) assert.deepEqual(context['aws:PrincipalTag/'+tag.Key],[tag.Value]);
     assert.deepEqual(context['aws:PrincipalAccount'],[account]);
@@ -61,17 +97,22 @@ function fixture(guarded = false) {
       const cluster=resource.split(':service/')[1].split('/')[0];
       assert.deepEqual(context['ecs:cluster'],['arn:aws:ecs:'+region+':'+account+':cluster/'+cluster]);
     }
-    if (input.ActionNames.includes('route53:ChangeResourceRecordSets')) {
-      assert.deepEqual(context['route53:ChangeResourceRecordSetsActions'],['UPSERT']);
-    }
+    const recordNames=context['route53:ChangeResourceRecordSetsNormalizedRecordNames'];
+    const dnsType=context['route53:ChangeResourceRecordSetsRecordTypes']?.[0];
+    const dnsAllowed=resource.endsWith('/'+target.zoneId) && (
+      recordNames?.every(n=>n===dnsPrefix+'x.'+domain) && dnsType==='TXT' ||
+      recordNames?.every(n=>n==='reserved.'+domain) && dnsType==='CNAME' &&
+        context['route53:ChangeResourceRecordSetsActions'][0]==='CREATE');
     return {EvaluationResults:input.ActionNames.map(action=>{
-      const deny = action==='route53:ChangeResourceRecordSets' || resource.includes('unrelated-smoke') || resource.includes('/private-') ||
+      const deny = action==='route53:ChangeResourceRecordSets' && !dnsAllowed || resource.includes('unrelated-smoke') || resource.includes('/private-') ||
         context['aws:RequestTag/perottino:purpose']?.[0]==='unrelated' || context['aws:ResourceTag/factory:s']?.[0]==='unrelated' ||
         action==='cognito-idp:TagResource' && !resource.endsWith('userpool/*') && !context['aws:ResourceTag/factory:s'] ||
         action==='ecs:DeregisterTaskDefinition' && role!=='ManagerRole' ||
         action==='cognito-idp:DeleteUserPool' || action==='lambda:UntagResource' ||
         context['lambda:FunctionArn']?.[0].includes('unrelated-smoke') ||
-        role==='WorkerRole' && ['ecs:CreateService','lambda:CreateEventSourceMapping'].includes(action);
+        context['ecs:task-definition']?.[0].includes('unrelated-smoke') ||
+        action==='iam:PassRole' && (resource===roles.WorkerRole.Arn ||
+          resource.includes('Application') && context['iam:PassedToService'][0]==='lambda.amazonaws.com');
       const decision = deny ? 'implicitDeny':'allowed';
       return { EvalActionName:action,EvalDecision:decision,MatchedStatements:['private-policy'],
         EvalResourceName:resource==='*'?'*':'arn-template',
@@ -80,14 +121,15 @@ function fixture(guarded = false) {
           PermissionsBoundaryDecisionDetail:{AllowedByPermissionsBoundary:true}}]}) };
     })};
   }
-  return {aws, roles, stack, calls, simulations, prefix};
+  return {aws, roles, stack, task, calls, simulations, prefix};
 }
 
-test('only read operations simulate scoped workflows on the three deployed identities in both naming modes',async ()=>{
+test('only read operations simulate native worker workflows separately from API checks in both naming modes',async ()=>{
   for (const guarded of [false,true]) {
     const f=fixture(guarded);
     const report=await smoke(target,f.aws);
-    assert.equal(report.incomplete,0);
+    assert.equal(report.incomplete,1);
+    assert.equal(report.results.find(r=>r.outcome==='incomplete').unavailable,'NoResourceScope');
     assert.equal(report.mismatch,0);
     assert.equal(report.workerSource,release);
     assert.ok(report.pass>=67);
@@ -113,13 +155,22 @@ test('only read operations simulate scoped workflows on the three deployed ident
       assert.ok(one(action).ContextEntries.some(c=>c.ContextKeyName==='aws:ResourceTag/factory:s' && c.ContextKeyValues[0]===scope));
     }
     assert.ok(one('ecs:DeleteCluster').ResourceArns[0].endsWith('/private-employees'));
-    for (const role of Object.keys(purpose))
+    for (const role of ['WorkerRole','ManagerRole','ProjectRuntimeRole'])
       assert.deepEqual(one('ecs:DeregisterTaskDefinition',role).ResourceArns,['*']);
     assert.deepEqual(one('ecs:DeleteTaskDefinitions').ResourceArns,one('ecs:RegisterTaskDefinition').ResourceArns);
     assert.ok(one('dynamodb:DeleteTable').ResourceArns[0].endsWith('/private-state'));
     assert.deepEqual(one('secretsmanager:ListSecrets').ResourceArns,['*']);
     assert.deepEqual(one('cognito-idp:DescribeUserPoolDomain').ResourceArns,['*']);
-    assert.equal(one('route53:ListResourceRecordSets'),undefined);
+    assert.deepEqual(one('route53:ListResourceRecordSets').ResourceArns,['arn:aws:route53:::hostedzone/'+target.zoneId]);
+    for (const action of ['cloudformation:ListStacks','cloudformation:CreateStack','cloudformation:UpdateStack',
+      'cloudformation:RollbackStack','cloudformation:DeleteStack','ecs:DescribeTaskDefinition','ecs:CreateService','ecs:UpdateService',
+      'ecs:RunTask','lambda:CreateEventSourceMapping','lambda:UpdateEventSourceMapping','lambda:DeleteEventSourceMapping']) {
+      assert.ok(report.results.some(r=>r.action===action && r.role==='WorkerRole' && r.path==='worker' &&
+        r.expect==='allow' && r.decision==='allowed' && r.outcome==='pass'),action);
+    }
+    assert.deepEqual(one('cloudformation:ListStacks').ResourceArns,['*']);
+    assert.deepEqual(one('ecs:DescribeTaskDefinition').ResourceArns,['*']);
+    assert.ok(one('ecs:CreateService').ContextEntries.some(c=>c.ContextKeyName==='ecs:subnet' && c.ContextKeyType==='stringList'));
     assert.ok(one('dynamodb:Query').ResourceArns[0].endsWith(f.prefix+'test/index/status'));
     for (const [role,createAction] of [['WorkerRole','CreateCluster'],['ManagerRole','CreateService']]) {
       const probes=f.simulations.filter(s=>s.PolicySourceArn===f.roles[role].Arn);
@@ -135,7 +186,7 @@ test('only read operations simulate scoped workflows on the three deployed ident
     assert.ok(one('lambda:CreateEventSourceMapping','ManagerRole').ContextEntries.some(c=>
       c.ContextKeyName==='aws:RequestTag/perottino:integration' && c.ContextKeyValues[0]==='sqs-lambda'));
     assert.ok(one('sqs:ReceiveMessage','ProjectRuntimeRole'));
-    assert.equal(f.calls.filter(c=>c==='get-role').length,6);
+    assert.equal(f.calls.filter(c=>c==='get-role').length,2*Object.keys(f.roles).length);
   }
 });
 
@@ -151,7 +202,7 @@ test('an explicit boundary denial blocks readiness even if registration and dele
     return data;
   });
   assert.equal(report.mismatch,1);
-  assert.deepEqual(report.results.filter(r=>r.outcome==='mismatch'),[{role:'ManagerRole',check:'revision retirement',
+  assert.deepEqual(report.results.filter(r=>r.outcome==='mismatch'),[{role:'ManagerRole',path:'api',check:'revision retirement',
     action:'ecs:DeregisterTaskDefinition',expect:'allow',decision:'explicitDeny',outcome:'mismatch',boundary:false}]);
 });
 
@@ -219,7 +270,8 @@ test('incomplete simulator evidence and missing context are separate from confir
       r.ResourceSpecificResults[0].PermissionsBoundaryDecisionDetail.AllowedByPermissionsBoundary=false;
     }
     if(r.EvalActionName==='ecs:CreateCluster') r.ResourceSpecificResults[0].MissingContextValues=['aws:PrincipalOrgID'];
-    if(r.EvalActionName==='lambda:ListEventSourceMappings') r.MissingContextValues=['aws:SourceVpc'];
+    if(r.EvalActionName==='lambda:ListEventSourceMappings' && args[2].PolicySourceArn===f.roles.WorkerRole.Arn)
+      r.MissingContextValues=['aws:SourceVpc'];
     if(r.EvalActionName==='ecs:DescribeTaskDefinition') data.IsTruncated=true;
     if(r.EvalActionName==='ecs:RegisterTaskDefinition') r.ResourceSpecificResults[0].EvalResourceName='different';
     if(r.EvalActionName==='ecs:TagResource' && r.ResourceSpecificResults[0]?.EvalResourceName.includes('task-definition/')) throw Object.assign(new Error('private details'),{code:'InvalidInput'});
@@ -227,7 +279,7 @@ test('incomplete simulator evidence and missing context are separate from confir
   });
   assert.equal(report.mismatch,1);
   assert.equal(report.results.find(r=>r.outcome==='mismatch').boundary,false);
-  assert.equal(report.incomplete,5);
+  assert.equal(report.incomplete,7);
   assert.deepEqual(report.results.flatMap(r=>r.missing??[]).sort(),['aws:PrincipalOrgID','aws:SourceVpc']);
   assert.doesNotMatch(JSON.stringify(report), /private/);
 });
@@ -245,5 +297,209 @@ test('a positive result requires consistent evidence from the attached permissio
   });
   assert.equal(report.mismatch,0);
   assert.deepEqual(report.results.filter(r=>r.outcome==='incomplete').map(r=>r.action),
-    ['ecs:RegisterTaskDefinition','ecs:DeregisterTaskDefinition']);
+    ['ecs:RegisterTaskDefinition','ecs:DeregisterTaskDefinition','ecs:DeregisterTaskDefinition']);
+});
+
+test('worker and API boundaries are checked independently against external inputs',async()=>{
+  const f=fixture();
+  const workerBoundaryArn=boundaryArn+'-worker';
+  f.roles.WorkerRole.PermissionsBoundary.PermissionsBoundaryArn=workerBoundaryArn;
+  await assert.rejects(smoke(target,f.aws),/WorkerRole unexpected permissions boundary/);
+  await assert.rejects(smoke({...target,workerBoundaryArn,apiBoundaryArn:workerBoundaryArn},f.aws),/ManagerRole unexpected/);
+  await assert.rejects(smoke({...target,workerBoundaryArn,runtimeBoundaryArn:workerBoundaryArn},f.aws),/ProjectRuntimeRole unexpected/);
+  assert.equal(f.simulations.length,0);
+  const options={...target,workerBoundaryArn};
+  const report=await smoke(options,f.aws);
+  assert.equal(report.kind,'iam-simulation');
+  assert.match(report.evidenceDigest,/^[a-f0-9]{64}$/);
+  assert.deepEqual(report.worker,{taskArnHash:hash(f.task.taskDefinitionArn),imageDigest:'c'.repeat(64),zoneIdHash:hash(target.zoneId)});
+  for(const [name,snap] of Object.entries(report.roles)) {
+    assert.equal(snap.roleIdHash,hash(f.roles[name].RoleId));
+    assert.equal(snap.arnHash,hash(f.roles[name].Arn));
+    assert.deepEqual(snap.boundary,{arnHash:hash(name==='WorkerRole'?workerBoundaryArn:boundaryArn),
+      versionId:'v3',sha256:snap.trustHash});
+    assert.deepEqual(snap.attached,[{arnHash:hash('arn:aws:iam::'+account+':policy/private-policy'),
+      versionId:'v3',sha256:snap.trustHash}]);
+    assert.deepEqual(snap.inline,[{nameHash:hash('private-inline'),sha256:snap.trustHash}]);
+  }
+  const rerun=await smoke({...options,expectedEvidenceDigest:report.evidenceDigest},async(...args)=>{
+    const data=await f.aws(...args);
+    if(args[1]==='get-role-policy') data.PolicyDocument={Statement:mockPolicy.Statement,Version:mockPolicy.Version};
+    return data;
+  });
+  assert.equal(rerun.evidenceDigest,report.evidenceDigest);
+  const noExpected=await smoke({...target,boundaryArn:undefined},f.aws);
+  assert.equal(noExpected.evidenceDigest,null);
+  assert.equal(noExpected.results.filter(r=>r.unavailable==='MissingExpectedBoundary').length,Object.keys(purpose).length);
+});
+
+test('policy, trust, image and role drift invalidates a bound proof, including same-ARN changes',async()=>{
+  const baseline=await smoke(target,fixture().aws);
+  const changed={Statement:[{Effect:'Deny',Action:'s3:ListBucket',Resource:'*'}]};
+  const changes=[
+    (f,op,data,params)=>{if(op==='get-policy' && params.PolicyArn===boundaryArn) data.Policy.DefaultVersionId='v4';},
+    (f,op,data,params)=>{if(op==='get-policy' && params.PolicyArn!==boundaryArn) data.Policy.DefaultVersionId='v4';},
+    (f,op,data)=>{if(op==='get-policy-version') data.PolicyVersion.Document=changed;},
+    (f,op,data)=>{if(op==='get-role-policy') data.PolicyDocument=changed;},
+    f=>{f.roles.ExecutionRole.AssumeRolePolicyDocument=changed;},
+    f=>{f.roles.WorkerRole.RoleId='AROA'+'Y'.repeat(17);},
+    f=>{f.task.containerDefinitions[0].image=f.task.containerDefinitions[0].image.replace(/c{64}$/, 'f'.repeat(64));},
+  ];
+  for (const change of changes) {
+    for (const postflight of [false,true]) {
+      const f=fixture();
+      await assert.rejects(smoke({...target,expectedEvidenceDigest:baseline.evidenceDigest},async(...args)=>{
+        const data=await f.aws(...args);
+        if(!postflight || f.simulations.length) change(f,args[1],data,args[2]);
+        return data;
+      }),postflight?/changed during/:/expected digest/);
+      assert.equal(f.simulations.length>0,postflight);
+    }
+  }
+});
+
+test('unreadable IAM evidence stays incomplete and never authorizes a live proof',async()=>{
+  for(const [operation,label] of [['get-policy','boundary policy'],['list-attached-role-policies','attached policies'],
+    ['list-role-policies','inline policies']]) {
+    const f=fixture();
+    const report=await smoke(target,async(...args)=>{
+      if(args[1]===operation && (operation!=='get-policy'||args[2].PolicyArn===boundaryArn))
+        throw Object.assign(new Error('private debugging data'),{code:'AccessDenied'});
+      return f.aws(...args);
+    });
+    assert.equal(report.evidenceDigest,null);
+    assert.ok(report.results.some(r=>r.role==='WorkerRole' && r.path==='inventory' &&
+      r.check===label && r.outcome==='incomplete' && r.unavailable==='AccessDenied'));
+    assert.doesNotMatch(JSON.stringify(report),/private/);
+  }
+  for (const invalidate of [
+    row=>{if(row.PolicyNames) row.IsTruncated=true;},
+    row=>{if(row.AttachedPolicies) row.Marker='more';},
+    row=>{if(row.PolicyVersion) row.PolicyVersion.IsDefaultVersion=false;},
+    row=>{if(row.PolicyDocument) row.PolicyDocument='not a policy';},
+    row=>{if(row.PolicyDocument) row.PolicyDocument={Statement:'invalid'};},
+  ]) {
+    const f=fixture();
+    await assert.rejects(smoke(target,async(...args)=>{
+      const data=await f.aws(...args);
+      invalidate(data);
+      return data;
+    }),/policy|inventory/i);
+    assert.equal(f.simulations.length,0);
+  }
+});
+
+test('worker task and service roles must match the active revision and exact pass targets',async()=>{
+  for(const mutate of [
+    f=>{f.task.taskRoleArn=f.roles.ManagerRole.Arn;},
+    f=>{f.task.executionRoleArn=f.roles.WorkerRole.Arn;},
+    f=>{f.task.status='INACTIVE';},
+    f=>{f.task.containerDefinitions[0].image='not-a-digest';},
+    f=>{f.task.containerDefinitions[0].environment.push({name:'PEROTTINO_RELEASE',value:release});},
+    f=>{f.task.containerDefinitions[0].environment.find(v=>v.name==='PEROTTINO_PROJECT_ECS_EXECUTION_ROLE_ARN').value=f.roles.WorkerRole.Arn;},
+    f=>{f.roles.ApplicationCodeBuildRole.Path='/factory/'+scope+'/';},
+  ]) {
+    const f=fixture();
+    mutate(f);
+    await assert.rejects(smoke(target,f.aws),/mismatch/);
+    assert.equal(f.simulations.length,0);
+  }
+  const f=fixture();
+  const report=await smoke(target,f.aws);
+  for(const [name,service] of Object.entries({ ApplicationEcsExecutionRole:'ecs-tasks',ApplicationEcsTaskRole:'ecs-tasks',
+    ApplicationCodeBuildRole:'codebuild',ApplicationStatesRole:'states' })) {
+    const requests=f.simulations.filter(s=>s.PolicySourceArn===f.roles.WorkerRole.Arn &&
+      s.ActionNames.includes('iam:PassRole') && s.ResourceArns[0]===f.roles[name].Arn);
+    assert.deepEqual(requests.map(r=>r.ContextEntries.find(c=>c.ContextKeyName==='iam:PassedToService').ContextKeyValues[0]),
+      [service+'.amazonaws.com','lambda.amazonaws.com']);
+    assert.ok(report.results.some(r=>r.check==='wrong service for '+purpose[name] && r.expect==='deny' && r.outcome==='pass'));
+  }
+});
+
+test('DNS evidence requires an explicit, matching zone and a verified native namespace',async()=>{
+  const absent=await smoke({...target,zoneId:undefined},fixture().aws);
+  assert.equal(absent.evidenceDigest,null);
+  assert.deepEqual(absent.results.filter(r=>r.unavailable==='MissingZone').map(r=>r.check),
+    ['application zone discovery','application record create','application record update','application record delete']);
+  const unconfigured=fixture();
+  const worker=unconfigured.task.containerDefinitions[0];
+  worker.environment=worker.environment.filter(v=>v.name!=='PEROTTINO_PROJECT_ZONE_ID');
+  const missingZone=await smoke(target,unconfigured.aws);
+  assert.equal(missingZone.worker.zoneIdHash,null);
+  assert.equal(missingZone.evidenceDigest,null);
+  assert.equal(missingZone.results.filter(r=>r.unavailable==='MissingZone').length,4);
+  assert.ok(!unconfigured.simulations.some(s=>s.ActionNames.includes('route53:ListResourceRecordSets')));
+  await assert.rejects(smoke({...target,zoneId:'ZDIFFERENT'},fixture().aws),/application zone/);
+  const f=fixture();
+  const env=f.task.containerDefinitions[0].environment;
+  const prefix=env.find(v=>v.name==='PEROTTINO_PROJECT_DNS_RECORD_PREFIX');
+  prefix.value='app-000000000000-';
+  await assert.rejects(smoke(target,f.aws),/DNS record namespace/);
+  env.splice(env.indexOf(prefix),1);
+  const missingRecords=await smoke(target,f.aws);
+  assert.equal(missingRecords.results.filter(r=>r.unavailable==='MissingNativeRecords').length,3);
+  assert.ok(missingRecords.results.some(r=>r.check==='application zone discovery' && r.outcome==='pass'));
+  const report=await smoke(target,fixture().aws);
+  for(const phase of ['create','update','delete']) {
+    assert.ok(report.results.some(r=>r.check==='application record '+phase && r.expect==='allow' && r.outcome==='pass'));
+    assert.ok(report.results.some(r=>r.check==='reserved alias 1 '+phase && r.expect===(phase==='create'?'allow':'deny') && r.outcome==='pass'));
+  }
+  for(const check of ['certificate validation','child delegation','nested child record','mixed record batch','unrelated child record','parent DNS'])
+    assert.ok(report.results.some(r=>r.role==='WorkerRole' && r.check===check && r.expect==='deny' && r.outcome==='pass'));
+  assert.ok(!JSON.stringify(report).includes(domain));
+});
+
+test('successful API or fallback checks cannot hide employee denials or prove safe native retirement',async()=>{
+  const f=fixture();
+  const actions=['cloudformation:ListStacks','ecs:DescribeTaskDefinition','ecs:CreateService','ecs:UpdateService',
+    'ecs:RunTask','lambda:CreateEventSourceMapping','lambda:UpdateEventSourceMapping','lambda:DeleteEventSourceMapping',
+    'route53:ListResourceRecordSets'];
+  const report=await smoke(target,async(...args)=>{
+    const data=await f.aws(...args);
+    if (args[2].PolicySourceArn!==f.roles.WorkerRole.Arn) return data;
+    for(const row of data.EvaluationResults) {
+      if(!actions.includes(row.EvalActionName) || row.EvalDecision!=='allowed') continue;
+      row.EvalDecision='explicitDeny';
+      if(row.ResourceSpecificResults) row.ResourceSpecificResults[0].EvalResourceDecision='explicitDeny';
+      (row.ResourceSpecificResults?.[0]??row).PermissionsBoundaryDecisionDetail.AllowedByPermissionsBoundary=false;
+    }
+    return data;
+  });
+  assert.deepEqual(report.results.filter(r=>r.path==='worker' && r.outcome==='mismatch' && r.boundary===false)
+    .map(r=>r.action).sort(),actions.sort());
+  for (const action of ['ecs:CreateService','ecs:DescribeTaskDefinition','lambda:CreateEventSourceMapping','ecs:DeregisterTaskDefinition'])
+    assert.ok(report.results.some(r=>r.path==='api' && r.action===action && r.expect==='allow' && r.outcome==='pass'));
+  assert.ok(report.results.some(r=>r.path==='worker' && r.action==='ecs:DeregisterTaskDefinition' && r.expect==='deny' && r.outcome==='pass'));
+  assert.ok(report.results.some(r=>r.path==='worker' && r.action==='ecs:DeregisterTaskDefinition' && r.expect==='allow' &&
+    r.outcome==='incomplete' && r.unavailable==='NoResourceScope'));
+});
+
+test('service placement binds the selected subnets without fabricating RunTask conditions',async()=>{
+  const f=fixture(), subnetIds=['subnet-abcde321','subnet-11223344'];
+  await assert.rejects(smoke({...target,subnetIds:['*']},f.aws),/subnet/);
+  await assert.rejects(smoke({...target,subnetIds:[subnetIds[0],subnetIds[0]]},f.aws),/subnet/);
+  assert.equal(f.calls.length,0);
+  const report=await smoke({...target,subnetIds},f.aws);
+  for (const probe of f.simulations.filter(s=>s.PolicySourceArn===f.roles.WorkerRole.Arn)) {
+    const subnets=probe.ContextEntries.find(e=>e.ContextKeyName==='ecs:subnet');
+    if(probe.ActionNames.includes('ecs:RunTask')) assert.equal(subnets,undefined);
+    if(probe.ActionNames.some(a=>['ecs:CreateService','ecs:UpdateService'].includes(a)))
+      assert.deepEqual(subnets.ContextKeyValues,subnetIds);
+  }
+  assert.doesNotMatch(JSON.stringify(report),/subnet-/);
+  await assert.rejects(smoke({...target,expectedEvidenceDigest:report.evidenceDigest},f.aws),/expected digest/);
+});
+
+test('an older stack with no pre-installed application roles cannot pass their checks',async()=>{
+  const f=fixture();
+  const appEnv=Object.values(appRoles).map(k=>'PEROTTINO_PROJECT_'+k+'_ROLE_ARN');
+  const worker=f.task.containerDefinitions[0];
+  worker.environment=worker.environment.filter(v=>!appEnv.includes(v.name));
+  for(const id of Object.keys(appRoles)) {
+    delete f.roles[id];
+    f.stack.Outputs=f.stack.Outputs.filter(r=>r.OutputKey!==id+'Arn');
+  }
+  const report=await smoke(target,f.aws);
+  assert.equal(report.results.filter(r=>r.unavailable==='MissingApplicationRole' &&
+    r.role==='WorkerRole' && r.action==='iam:PassRole' && r.outcome==='incomplete').length,4);
 });

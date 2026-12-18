@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { allows as evaluate } from './project-lifecycle-iam.mjs';
 import { projectNetworkStatements, projectNetworkDiscovery } from '../infra/project-network.mjs';
 
 const account = '111111111111', region = 'us-east-1';
@@ -16,17 +17,24 @@ for (const [k,v] of Object.entries(target.tags)) {
 // Check every applicable grant on one EC2 resource. RunInstances and network
 // requests must admit all new resources AND all of their existing dependencies.
 function allowed(action, type, context) {
-  const pattern = 'arn:aws:ec2:' + region + ':' + (type === 'image' ? '' : account) + ':' + type + '/*';
-  return statements.some(s => [s.Action].flat().includes('ec2:' + action) &&
-    [s.Resource].flat().some(r => r === pattern || r === '*') &&
-    Object.entries(s.Condition).every(([op, checks]) => Object.entries(checks).every(([key, expected]) => {
-      if (op === 'Null') return (context[key] === undefined) === (expected === 'true');
-      if (op.endsWith('IfExists') && context[key] === undefined) return true;
-      if (op.startsWith('NumericLessThanEquals')) return context[key] <= expected;
-      assert.ok(['StringEquals', 'StringEqualsIfExists', 'Bool'].includes(op));
-      return [expected].flat().includes(context[key]);
-    })));
+  const arn = 'arn:aws:ec2:' + region + ':' + (type === 'image' ? '' : account) + ':' + type + '/example';
+  return evaluate(statements, 'ec2:' + action, arn, context);
 }
+
+test('network discovery covers the regional metadata families without opening user data or VPN credentials', () => {
+  const policy = [projectNetworkDiscovery(target)];
+  for (const op of ['DescribeRegions', 'DescribeAccountAttributes', 'DescribeVpcAttribute', 'DescribeSecurityGroupRules',
+    'DescribeNetworkInterfaces', 'DescribeNatGateways', 'DescribeRouteTables', 'DescribeInstanceTypes',
+    'DescribeInstanceTypeOfferings', 'DescribeAddresses', 'DescribeAvailabilityZones', 'DescribeTags']) {
+    assert.ok(evaluate(policy, 'ec2:' + op, '*', { 'ec2:Region': region }), op);
+    assert.ok(!evaluate(policy, 'ec2:' + op, '*', { 'ec2:Region': 'eu-west-1' }), op);
+    assert.ok(!evaluate(policy, 'ec2:' + op, '*', {}), op);
+  }
+  for (const op of ['DescribeInstanceAttribute', 'DescribeLaunchTemplateVersions', 'DescribeVpnConnections',
+    'DescribeSpotInstanceRequests', 'GetPasswordData']) {
+    assert.ok(!evaluate(policy, 'ec2:' + op, '*', { 'ec2:Region': region }), op);
+  }
+});
 
 test('the isolated EC2 policy fits one managed document and uses regional metadata reads only', () => {
   const full = projectNetworkStatements({ account, region: 'ap-southeast-7', tags: tags(project + 'a'.repeat(32)) });
@@ -38,7 +46,7 @@ test('the isolated EC2 policy fits one managed document and uses regional metada
   assert.throws(() => projectNetworkDiscovery({ region:'*' }));
   for (const s of [...statements, projectNetworkDiscovery(target)]) {
     assert.equal(s.Effect, 'Allow');
-    for (const action of [s.Action].flat()) assert.match(action, /^ec2:[A-Za-z]+$/);
+    for (const action of [s.Action].flat()) assert.match(action, /^ec2:[A-Za-z*]+$/);
     for (const resource of [s.Resource].flat()) {
       if (resource === '*') {
         assert.ok(s.Action.every(a => a.startsWith('ec2:Describe')));
@@ -69,11 +77,13 @@ test('each new VPC resource needs the full ownership tuple and cannot be adopted
 
 test('network dependencies, traffic rules, teardown and instance controls require existing ownership', () => {
   for (const [type, operations] of Object.entries({
-    vpc: ['CreateSubnet', 'CreateRouteTable', 'CreateSecurityGroup', 'AttachInternetGateway', 'DetachInternetGateway', 'DeleteVpc'],
+    vpc: ['ModifyVpcAttribute', 'CreateSubnet', 'CreateRouteTable', 'CreateSecurityGroup', 'AttachInternetGateway', 'DetachInternetGateway', 'DeleteVpc'],
     'internet-gateway': ['AttachInternetGateway', 'DetachInternetGateway', 'DeleteInternetGateway'],
-    subnet: ['RunInstances', 'AssociateRouteTable', 'DisassociateRouteTable', 'DeleteSubnet'],
-    'route-table': ['CreateRoute', 'DeleteRoute', 'AssociateRouteTable', 'DisassociateRouteTable', 'DeleteRouteTable'],
-    'security-group': ['RunInstances', 'AuthorizeSecurityGroupIngress', 'RevokeSecurityGroupIngress',
+    subnet: ['ModifySubnetAttribute', 'RunInstances', 'AssociateRouteTable', 'DisassociateRouteTable', 'DeleteSubnet'],
+    'route-table': ['ReplaceRoute', 'CreateRoute', 'DeleteRoute', 'AssociateRouteTable', 'DisassociateRouteTable', 'DeleteRouteTable'],
+    'security-group-rule': ['ModifySecurityGroupRules'],
+    'security-group': ['ModifySecurityGroupRules', 'UpdateSecurityGroupRuleDescriptionsIngress',
+      'UpdateSecurityGroupRuleDescriptionsEgress', 'RunInstances', 'AuthorizeSecurityGroupIngress', 'RevokeSecurityGroupIngress',
       'AuthorizeSecurityGroupEgress', 'RevokeSecurityGroupEgress', 'DeleteSecurityGroup'],
     instance: ['StartInstances', 'StopInstances', 'TerminateInstances'],
     'network-interface': ['DeleteNetworkInterface'], volume: ['DeleteVolume'],
@@ -86,7 +96,7 @@ test('network dependencies, traffic rules, teardown and instance controls requir
       }
     }
   }
-  for (const action of ['ModifyVpcAttribute', 'CreateVpcPeeringConnection', 'ReplaceRouteTableAssociation',
+  for (const action of ['CreateVpcPeeringConnection', 'ReplaceRouteTableAssociation',
     'CreateNetworkInterface', 'ModifyInstanceAttribute', 'AllocateAddress', 'CreateNatGateway', 'CreateKeyPair']) {
     assert.ok(!statements.some(s => [s.Action].flat().includes('ec2:' + action)));
   }

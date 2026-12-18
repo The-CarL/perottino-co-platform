@@ -35,6 +35,8 @@ export function projectDataStatements({ account, region, scope, tags }) {
   const postgres = { 'rds:DatabaseEngine': 'aurora-postgresql' };
 
   return [
+    allow(['cognito-idp:ListUserPools', 'rds:DescribeDBEngineVersions', 'rds:DescribeOrderableDBInstanceOptions'], '*',
+      { StringEquals: { 'aws:RequestedRegion': region } }),
     // These two create operations have no resource-level authorization. All
     // subsequent writes require stored ownership. No claiming a generated ID.
     allow('cognito-idp:CreateUserPool', '*', { StringEquals: creation }),
@@ -88,11 +90,11 @@ export function projectDataStatements({ account, region, scope, tags }) {
     // EFS Endpoints only. No mount-target ENIs in an existing VPC. Data access
     // requires IAM + TLS with a compatible regional mount helper.
     allow([
-      ...actions('elasticfilesystem','CreateMountSession ClientMount ClientWrite DescribeFileSystems DeleteFileSystem ' +
-        'DescribeAccessPoints DeleteAccessPoint ListTagsForResource DescribeLifecycleConfiguration PutLifecycleConfiguration'),
+      ...actions('elasticfilesystem','CreateMountSession ClientMount ClientWrite Describe* DeleteFileSystem ' +
+        'DeleteAccessPoint ListTagsForResource PutLifecycleConfiguration'),
       ...actions('elasticfilesystem-endpoint','ClientMount ClientWrite'),
       ...actions('secretsmanager','DescribeSecret PutSecretValue GetSecretValue ListSecretVersionIds UpdateSecretVersionStage DeleteSecret RestoreSecret'),
-      ...actions('rds','DescribeDBClusters DescribeDBInstances DeleteDBCluster DeleteDBInstance ListTagsForResource'),
+      ...actions('rds','DescribeDB* DeleteDBCluster DeleteDBInstance ListTagsForResource'),
       'rds-db:connect',
     ], [fs, point, secret, cluster, writer, arn('rds-db','dbuser:cluster-*/postgres')], owned),
   ];

@@ -1,3 +1,4 @@
+import { checkBaseline } from './employee-access-gate.mjs';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -23,6 +24,7 @@ async function cli(service, operation, ...args) {
 }
 export async function stageHostedTemplate({assembly,account,region,scope,source,bootstrapStack,
   resourceNamePrefix,factoryScopedNames,existingDeployment = false},aws=cli) {
+  if(aws===cli) checkBaseline();
   requireValue(/^[0-9]{12}$/.test(account??'') && /^[a-z]{2}-[a-z]+-[1-9][0-9]*$/.test(region??'') &&
     /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,31}$/.test(scope??'') &&
     /^[0-9a-f]{40}$/.test(source??''),'Select the release account, commercial region, project scope and full source SHA.');
@@ -82,6 +84,20 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
       PEROTTINO_PROJECT_CERTIFICATE_ARN:certificateArn}=vars;
     const projectDns=domain===undefined && zoneId===undefined && certificateArn===undefined
       ? undefined : {domain,zoneId,certificateArn};
+    const {PEROTTINO_PROJECT_DNS_RECORD_PREFIX:recordPrefix, PEROTTINO_PROJECT_DNS_CREATE_ONLY:createOnly}=vars;
+    if (recordPrefix !== undefined || createOnly !== undefined) {
+      requireValue(projectDns && typeof createOnly === 'string','Missing native application DNS bindings.');
+      projectDns.nativeRecords={createOnly:JSON.parse(createOnly)};
+      const {nativeDnsAccess,verifyNativeDns}=await import('../infra/project-dns/native.mjs');
+      const options={account,region,scope,projectDns};
+      const {env}=nativeDnsAccess(options);
+      requireValue(recordPrefix===env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX && createOnly===env.PEROTTINO_PROJECT_DNS_CREATE_ONLY,
+        'Native DNS bindings do not match the installation.');
+      await verifyNativeDns(options,request,async()=>{
+        const {TemplateBody}=await request('cloudformation','get-template','--stack-name',hostedStack,'--template-stage','Original');
+        return typeof TemplateBody==='string'?JSON.parse(TemplateBody):TemplateBody;
+      });
+    }
     const {PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN:publisher, PEROTTINO_PROJECT_HTTPS_SITES:sites}=vars;
     if (sites !== undefined || publisher !== undefined) {
       requireValue(projectDns && typeof sites === 'string','Missing application HTTPS bindings.');

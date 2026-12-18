@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { allows as evaluate } from './project-lifecycle-iam.mjs';
 import { projectBalancerPrefix, projectBalancingStatements } from '../infra/project-balancing.mjs';
 
 const account = '111111111111', region = 'us-east-1', scope = '11111111-1111-4111-8111-111111111111-dev';
@@ -14,19 +15,7 @@ const ownership = kind => Object.fromEntries(Object.entries(tags).map(([k, v]) =
 const request = ownership('Request'), owned = ownership('Resource');
 const both = { ...owned, ...request };
 
-// Model only the IAM conditions emitted by the balancing policy. ELB chooses
-// the applicable ARN, including the parent resource for listeners and rules.
-function allows(action, resource, context) {
-  return statements.some(s => s.Action.includes('elasticloadbalancing:' + action) &&
-    [s.Resource].flat().some(r => new RegExp('^' + r.split('*').map(RegExp.escape).join('.*') + '$').test(resource)) &&
-    Object.entries(s.Condition).every(([op, checks]) => Object.entries(checks).every(([key, expected]) => {
-      const actual = context[key];
-      if (op === 'StringEquals') return [expected].flat().includes(actual);
-      if (op === 'Null') return (actual === undefined) === (expected === 'true');
-      assert.equal(op, 'ForAllValues:StringNotEqualsIgnoreCase');
-      return (actual ?? []).every(k => !expected.some(e => e.toLowerCase() === k.toLowerCase()));
-    })));
-}
+const allows = (action, resource, context) => evaluate(statements, 'elasticloadbalancing:' + action, resource, context);
 
 test('ELB names fit 32 characters and distinguish installations, account, region and the app namespace', () => {
   assert.equal(name, 'app-a5d03abf7c30-');
@@ -43,18 +32,18 @@ test('ELB names fit 32 characters and distinguish installations, account, region
   assert.ok(JSON.stringify({ Version: '2012-10-17', Statement: full }).length <= 5500);
 });
 
-test('only explicit regional ELB metadata reads allow unscoped resources', () => {
+test('only regional ELB metadata reads allow unscoped resources', () => {
   for (const { Effect, Action, Resource } of statements) {
     assert.equal(Effect, 'Allow');
     for (const op of Action) {
-      assert.match(op, /^elasticloadbalancing:[A-Za-z]+$/);
+      assert.match(op, /^elasticloadbalancing:[A-Za-z*]+$/);
       if (Resource === '*') assert.match(op, /^elasticloadbalancing:Describe/);
     }
     if (Resource !== '*') for (const pattern of Resource) {
       assert.ok(pattern.startsWith(arn) && pattern.endsWith('/' + name + '*/*'));
     }
   }
-  for (const op of ['DescribeLoadBalancers', 'DescribeLoadBalancerAttributes', 'DescribeListeners', 'DescribeListenerCertificates',
+  for (const op of ['DescribeTrustStores', 'DescribeLoadBalancers', 'DescribeLoadBalancerAttributes', 'DescribeListeners', 'DescribeListenerCertificates',
     'DescribeListenerAttributes', 'DescribeRules', 'DescribeTags', 'DescribeTargetGroups', 'DescribeTargetHealth']) {
     assert.ok(allows(op, '*', { 'aws:RequestedRegion': region }));
     assert.ok(!allows(op, '*', { 'aws:RequestedRegion': 'us-west-2' }));
@@ -88,7 +77,7 @@ for (const type of ['app', 'net']) {
 
   test(type + ' changes and rollback are limited to owned resources and preserve the ownership tags', () => {
     for (const [resource, operations] of [
-      [lb, ['ModifyLoadBalancerAttributes', 'SetSecurityGroups', 'SetSubnets', 'SetIpAddressType', 'DeleteLoadBalancer']],
+      [lb, ['ModifyCapacityReservation', 'ModifyLoadBalancerAttributes', 'SetSecurityGroups', 'SetSubnets', 'SetIpAddressType', 'DeleteLoadBalancer']],
       [listener, ['ModifyListener', 'ModifyListenerAttributes', 'AddListenerCertificates', 'RemoveListenerCertificates', 'DeleteListener']],
       [rule, ['ModifyRule', 'SetRulePriorities', 'DeleteRule']],
       [group, ['RegisterTargets', 'DeregisterTargets', 'ModifyTargetGroup', 'ModifyTargetGroupAttributes', 'DeleteTargetGroup']],

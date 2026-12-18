@@ -105,6 +105,13 @@ test('Activity separates shell exits from observed AWS requests and opens the em
   assert.match(await rows.innerText(),/IAM action from the error message/);
   assert.match(await rows.innerText(),/blocking policy is unknown/);
   assert.match(await rows.innerText(),/Request fingerprint aws-/);
+  await search.fill('worker.ecs.service');
+  assert.equal(await rows.count(),1);
+  assert.match(await rows.innerText(),/Related requirement worker\.ecs\.service/);
+  await rows.getByText('Diagnostics').click();
+  assert.match(await rows.innerText(),/Access path\s+employee-api/);
+  await search.fill('employee-api');
+  assert.equal(await rows.count(),1);
   assert.equal(await rows.getByRole('link',{name:'View command'}).count(),0);
   await search.fill(requestId.toUpperCase());
   assert.equal(await rows.count(),2);

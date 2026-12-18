@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { traceCarrier } from './telemetry.mjs';
 import { isCommandName } from './command-observation.mjs';
-import { isAwsAction, isAwsActionSource, isAwsRequestId, isPrincipalType, isResourceRef } from './aws-denials.mjs';
+import { awsActivityLink, isAwsAction, isAwsActionSource, isAwsRequestId, isPrincipalType, isResourceRef } from './aws-denials.mjs';
 
 const turnContext = new AsyncLocalStorage();
 export function withEmployeeTurn(employeeId,turnId,fn) {
@@ -53,6 +53,7 @@ export function eventRows(kind, attributes, eventId, timestamp = Date.now()) {
     if (attributes.resourceScope==='*') value.resourceScope='*';
     if (['succeeded','failed','unknown'].includes(attributes.shellStatus)) value.shellStatus=attributes.shellStatus;
   }
+  Object.assign(value,awsActivityLink(kind,value));
   const traceId = traceCarrier()?.traceparent?.split('-')[1];
   if (traceId && /^[a-f0-9]{32}$/.test(traceId)) value.traceId = traceId;
   const sk = String(9999999999999 - timestamp).padStart(13, '0') + '#' + id;
