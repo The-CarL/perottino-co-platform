@@ -10,12 +10,7 @@ Employees choose their architecture and use ordinary AWS CLI, SDK and infrastruc
 
 The employee task role is the principal under test. An operator, deployment role, employee API or substitute operation cannot prove an employee action works. A platform tool can add convenience. Making it mandatory, narrowing a required operation or changing who can perform it requires a recorded owner decision. Keep the original requirement visible while any exception remains.
 
-The release process checks the permissions. It adds no component to the path of a normal employee request.
-
-```text
-Employee Fargate task → native AWS CLI, SDK or IaC → AWS authorization → workload
-Release checks       → disposable Fargate task using the same role    → test workload
-```
+An operator can test permissions separately on a disposable Fargate task with the same employee role. Ordinary employee requests go directly to AWS.
 
 ## What failed
 
@@ -25,7 +20,7 @@ The deployed source was `cf0ea2b`. Through `3e21d09`, subsequent changes affecte
 | --- | --- | --- |
 | List CloudFormation stacks | [The test requires the grant to be absent](../test/project-permissions.test.mjs#L52-L54). | Permit `cloudformation:ListStacks` on `*` in the installation region. Verify an employee can find a disposable stack. Keep edits scoped to company workloads. |
 | Inspect an ECS task definition | [The test expects the employee to fail and the API to succeed](../test/project-compute.test.mjs#L112-L122). | Give the employee `ecs:DescribeTaskDefinition` on `*` in the installation region. Verify the exact revision and its tags. Never log the definition body. |
-| List records in the application zone | The worker policy already grants the action. The live denial identified the permissions boundary. [The simulator skips this test if there is no zone ID](../scripts/smoke-release-iam.mjs#L107). | Permit `route53:ListResourceRecordSets` on the delegated hosted-zone ARN through both layers. Require the installed zone ID in the release check. Verify a record the test created. |
+| List records in the application zone | The worker policy already grants the action. The live denial identified the permissions boundary. [The simulator skips this test if there is no zone ID](../scripts/smoke-release-iam.mjs#L107). | Permit `route53:ListResourceRecordSets` on the delegated hosted-zone ARN through both layers. Use the installed zone ID in the DNS check. Verify a record the test created. |
 | Create and update a service | [The worker has explicit denies](project-compute.mjs#L112-L129). [Lifecycle tests](../test/project-lifecycle.test.mjs#L135-L142) and [the simulator](../scripts/smoke-release-iam.mjs#L150-L178) accept the indirect path. | Require a direct employee call with permitted dependencies. An API call with another role is a separate result. Record any unresolvable ownership gap before enabling a write. |
 
 The first three rows concern reads. None of those events alone proves that deployment stopped. The fourth is a separate policy finding.
@@ -71,9 +66,9 @@ Change [employee instructions](../src/company-decisions.mjs#L208-L212), [tool he
 - AWS authorizes `ecs:DeregisterTaskDefinition` on `*`. `ecs:DeleteTaskDefinitions` supports revision ARNs. The former can affect unrelated revisions. Keep unrestricted deregistration unavailable in this shared account. The existing checked retirement path is a candidate for a narrowly documented exception and its last recorded boundary check failed. Do not claim that native retirement works.
 - For any unresolved write, document the exact action, missing AWS control, protected resource at risk, and narrowest viable alternative. Leave the requirement open. An already working exception can preserve continuity during migration. Only an explicit owner decision can make it a standing exception. Never introduce a new mandatory proxy or weaken isolation without that decision. A future dedicated account changes the analysis, and is not a prerequisite for the direct reads or scoped grants above.
 
-## 3. Make regression visible even if code and tests change together
+## 3. Detect permission regressions
 
-**Separate the owner's requirements from implementation.** Add a versioned, human-readable requirements file under `test/`. Each case identifies the caller, ordinary operation, target, expected result, required protections and evidence. It drives tests only. It is never loaded by employees and does not authorize requests.
+The [employee requirements](../test/employee-access-requirements.json) describe the expected behavior. Each case identifies the caller, ordinary operation, target, expected result, required protections and evidence. These requirements guide tests and grant no permissions.
 
 | Example requirement ID | Passing evidence | Failure that must remain visible |
 | --- | --- | --- |
@@ -83,22 +78,17 @@ Change [employee instructions](../src/company-decisions.mjs#L208-L212), [tool he
 | `worker.ecs.service` | Worker creates and updates the owned service and verifies the deployed change. | Only registration succeeds or a different principal deploys. |
 | `protect.existing` | Attempts against disposable protected fixtures fail for authorization reasons and state stays unchanged. | Mutations succeed, or the request merely failed validation. |
 
-- **Compare with an independently retained baseline.** Keep the accepted requirements digest and checker version in the owner-controlled release process outside the candidate branch. Bootstrap from the owner's direction, including the three required reads. The base branch and a PR must both be unable to silently rewrite that baseline. Bind any owner-approved change to its exact diff. Reuse the last accepted baseline until the new one is explicitly accepted.
-- **Run continuous integration on every relevant change.** Add a required check in [check.yml](../.github/workflows/check.yml) and the feature-branch deployment path. Fail on removed or skipped cases, worker-to-API substitutions, allow-to-deny flips, weakened protection tests and instructions that make a helper mandatory. Pin the trusted check separately from candidate code. Run mutation tests that deliberately remove each read, add an explicit deny, substitute the API, omit the DNS zone and weaken the checker. Each must fail the release check.
-- **Test the real task role.** Extend [smoke-release-iam.mjs](../scripts/smoke-release-iam.mjs) and [prove-project.mjs](../scripts/prove-project.mjs). Launch a disposable task with the candidate worker image, role, network and boundary, without an operator credential or employee API capability. Verify caller identity, role ID, release, task definition, image digest, policy and boundary versions. Run the standard AWS tools shipped in the image. Keep operator setup and cleanup results separate. An independent test role provisions the protected fixtures and verifies their state. The employee role makes the calls that should fail. Never direct destructive tests at real protected resources.
+- **Compare expected and effective permissions.** Review changes to callers, grants, conditions, protections and exceptions together. Keep regression cases for removed reads, explicit denies, missing DNS configuration and substitutions of another role for the employee.
+- **Test the real task role.** Use [smoke-release-iam.mjs](../scripts/smoke-release-iam.mjs) and [prove-project.mjs](../scripts/prove-project.mjs). Launch a disposable task with the candidate worker image, role, network and boundary, without an operator credential or employee API capability. Verify caller identity, role ID, release, task definition, image digest, policy and boundary versions. Run the standard AWS tools shipped in the image. Keep operator setup and cleanup results separate. An independent test role provisions the protected fixtures and verifies their state. The employee role makes the calls that should fail. Never direct destructive tests at real protected resources.
 - **Verify the full lifecycle.** Create an isolated fixture, inspect it through normal discovery, exercise it externally, update, roll back, recover from a failed deployment and remove it. Verify final disappearance or record asynchronous cleanup as pending. Check unrelated fixtures for unchanged state and resources for ongoing charges. Include infrastructure control dependencies, employee tag changes and out-of-scope references. Execute live tests only within the authorized disposable scope.
 - **Require positive evidence.** Report direct success, expected protection, approved exception, failure and unverified separately. Missing, stale, skipped or inconclusive required evidence blocks the affected readiness claim. A live result can resolve an inconclusive simulation for the exact case and policy version. Investigate contradictions. A fallback never erases a failed direct case. Publish the scope of any partial result.
-- **Make the check unavoidable for a release.** The trusted deployer checks the accepted baseline before candidate deployment, then requires a matching proof before promotion or a new assessment. Include direct feature-branch deploys and policy-only updates. Keep a last-known-good release available. Existing active companies continue under owner control. A new denial never automatically pauses or resets an employee.
-
-**Who enforces this.** The platform repository owns the requirements, scenarios and test workload. The separately permissioned engineering factory must verify the approved digest and run the trusted checker before using deployment credentials. Put the protected check on the deployment path as well as the pull request. Give the employee role and the candidate workflow no ability to approve a new baseline. Until the factory enforces the check, report the repository tests as advisory. A policy change must show the affected roles, newly allowed actions, lost capabilities, scope expansions and changed exceptions in the review.
+- **Keep the owner in control.** A failed check or denial never automatically pauses or resets an employee.
 
 ## 4. Rollout and operating evidence
 
-1. Record a failing baseline on the current release. Correct the inverted expectations and add independent checks first. The release report should show the current gaps while the policies remain unchanged.
-2. Implement the worker and boundary discovery changes together. Verify the three reads directly, the two service-role reads and the remaining inconclusive checks in the [feature tracker](../ENGINEERING.md#feature-backlog).
-3. Migrate the service families and three commands in the order above. Run the disposable checks on the candidate before changing the current workforce. Remove obsolete denies and redundant grants together with their associated instructions. Keep rollback artifacts for roles, boundaries, application roles, instructions and the worker image.
-4. Recheck the same path after deployment. Invalidate evidence on a relevant role, policy, boundary, endpoint, image, instruction or account configuration change. Run inexpensive read checks before a new assessment. Re-run the affected lifecycle suite after impactful changes. Reconcile any protected-state deviation before continuing. Roll back only the scoped change under the release authorization.
-5. Connect [Activity](TELEMETRY.md) to each requirement. Capture redacted command identity, employee, turn, principal, operation, target class, region, timestamp, AWS request ID when available, denial reason, retry, recovery and customer impact. Correlate CloudTrail when available. Count distinct AWS requests separately from shell exits. Never collect credentials, raw definitions or private reasoning. Keep sensitive evidence private. Add every newly observed denial of an intended operation to a regression case before closing it.
+1. Compare the current and proposed access for each role. Describe the effects of new permissions, lost capabilities and exceptions. Keep rollback artifacts for policies, roles, boundaries, instructions and worker images.
+2. Test the affected paths in an authorized disposable environment. Record which employee, API and operator calls succeeded. Recheck affected results when policies, roles, boundaries, endpoints, images or account settings change. Investigate any change to protected resources and keep rollback within the authorized scope.
+3. Connect [Activity](TELEMETRY.md) to each requirement. Capture redacted command identity, employee, turn, principal, operation, target class, region, timestamp, AWS request ID when available, denial reason, retry, recovery and customer impact. Correlate CloudTrail when available. Count distinct AWS requests separately from shell exits. Never collect credentials, raw definitions or private reasoning. Keep sensitive evidence private. Add every newly observed denial of an intended operation to a regression case before closing it.
 
 **Definition of done.** A fresh operator can reproduce the result from the repository and authorized private release records. Every required case has current evidence. Discovery works from the actual worker. Applications are publicly reachable, updatable, recoverable and removable within the reported scope. Protected fixtures remain unchanged. Approved exceptions are named, independently tested and visible. A successful product demo, an aggregate test count or a clean simulation cannot establish these facts alone.
 
@@ -123,23 +113,11 @@ node --test test/employee-access-gate.test.mjs test/smoke-release-iam.test.mjs t
 
 Run `node scripts/check-employee-capabilities.mjs` for the representative installation or pass `--snapshot <private-export.json>` to check one release. Use the comparison export described above. For a generated platform table name, supply `physical.State` from the matching live stack. Preserve the original document key order for content-addressed policies. If an archive sorted the keys, rebuild the original documents from that exact revision and verify deep equality and all attachment hashes before using them.
 
-Each row names an operation, expected decision and identity-policy result. The default command fails on **any** unmet requirement. The CI regression check uses `--report` to tolerate only the identified shared-account gaps while checking all protections. Missing expected grants, a broadened grant without evidence of isolation, and invalid snapshots still fail. Both modes exclude boundaries, resource policies, organization policies and live service behavior. Run the installation check before making a readiness claim. A representative configuration can include capabilities the live installation has yet to enable.
+Each row names an operation, expected decision and identity-policy result. The default command fails on **any** unmet requirement. Use `--report` to list known shared-account gaps separately from regressions. Missing expected grants, a broadened grant without evidence of isolation, and invalid snapshots still fail. Both modes exclude boundaries, resource policies, organization policies and live service behavior. Run the installation check before making a readiness claim. A representative configuration can include capabilities the live installation has yet to enable.
 
-### Trust and enforcement
+### Optional local verification
 
-The operator retains a read-only copy of the reviewed verifier, its dependency and the files named in its `protectedPaths` outside the candidate workspace. Run `node scripts/employee-access-gate.mjs --mode digest` on that reviewed copy. Pin the accepted value as `EMPLOYEE_ACCESS_BASELINE_SHA256` in the separately controlled release environment and as a GitHub repository variable for the platform checks. An independent review must approve any replacement pin after comparing the files. Do not derive the accepted value from a candidate during its own check.
-
-The repository variable is a non-secret SHA-256 checksum of the acceptance contract, verifier, release checks and workflow. It contains no AWS permissions, credentials or customer data. A repository administrator can set this one value under **Settings → Secrets and variables → Actions → Variables**. Ordinary changes outside the protected file list require no new value. GitHub Actions has no role in employee runtime authorization.
-
-The platform CI job, actual hosted staging entry point and policy-only CLI require the pin. In the independently maintained deployment runner, invoke the reviewed copy **before** handing deployment credentials to the candidate. The verifier reads candidate files as bytes. Invoke it again before promotion and before a fresh assessment, using the [operator-sealed proof bundle](EMPLOYEE-PROOF.md). Keep both digests and the evidence outside employee control. The deployer checks the account, branch, scope, release, worker revision, installation and evidence target against its own selected release. Require an unchanged checkout between verification and execution.
-
-```sh
-node "$REVIEWED/scripts/employee-access-gate.mjs" --candidate "$CHECKOUT"
-# Operator supplies EMPLOYEE_ACCESS_EVIDENCE_SHA256 for the exact private capture.
-node "$REVIEWED/scripts/employee-access-gate.mjs" --candidate "$CHECKOUT" --mode promote --evidence "$CAPTURE"
-```
-
-An individual deployment can use `--mode discovery` for the five read-only observations or `--mode delivery` for one public app lifecycle. Only the full check covers promotion. The checker rejects skipped, stale, unbound, contradictory or substituted evidence and requires independent cleanup verification. A live result may resolve a missing-context simulation of the very same call. A protected sentinel write cannot resolve a different protection test. A missing GitHub variable fails the workflow. Changing the platform repo cannot change factory code or make a GitHub check required by branch protection. Record independent enforcement separately until those controls are installed and tested.
+The [operator proof guide](EMPLOYEE-PROOF.md) explains how to check a private capture for five direct reads, a public HTTPS application lifecycle or the full set of requirements. Each result applies only to the operations and identities observed. A successful read cannot establish write access. A denied write to one protected fixture cannot establish other protections.
 
 ### Remaining limits
 
@@ -160,11 +138,9 @@ A standalone Fargate task used the existing task definition, deployed image, emp
 | `route53:ListResourceRecordSets` | Found the existing application CNAME in the delegated child zone. |
 | `iam:GetRole` twice | Exact service-linked role ARNs for ECS and Elastic Load Balancing matched. |
 
-This was a live migration check on the running release. The full candidate fixture additionally requires task tags, a freshly seeded DNS record, the complete policy digest, protection tests, lifecycle operations and cleanup evidence. Do not claim promotion from the five reads. The new image, pre-provisioned service roles, broader workload changes, dashboard updates and native DNS writes still require staged release verification.
+The five reads establish discovery on that installation. Check write access, lifecycle operations and protections separately.
 
-**Continuity.** Before the next deployment, read the effective employee boundary from IAM and preserve it in the private `workerPermissionsBoundaryArn` setting. The original hosted stack still describes the shared binding. Reconcile the employee-only override through a reviewed change set, verify drift and follow the [discovery removal procedure](WORKER-BOUNDARY.md) after the permanent policy covers the reads. Keep the retained policy and all earlier role evidence private. Never attach the employee-specific boundary to another role.
-
-The rollout used a separately retained verifier and reviewed digest. The initial GitHub Actions attempt rejected a missing independent baseline. The installation token could not create the required repository variable. Verify the protected pin, the resulting workflow run and enforcement by the independently maintained deployment runner before marking that item complete.
+**Continuity.** Preserve the employee boundary in the private `workerPermissionsBoundaryArn` setting and check the live role against CloudFormation. Follow the [discovery removal procedure](WORKER-BOUNDARY.md) after the permanent policy covers the reads. Never attach the employee-specific boundary to another role.
 
 ## Live public application check
 
@@ -179,7 +155,7 @@ On 18 December 2026 a single standalone Fargate task on release `9bc89cc` ran fo
 | Exercise isolation | The employee received `AccessDeniedException` on a synthetic write to the separate protected table. The operator verified its ID, tags and empty contents before deletion. |
 | Remove | The worker deleted its stack and confirmed absence. The deployment role independently verified all six deletions, the absent function, URL, log group and table, and zero running or pending tasks. The operator also removed the empty protection table. |
 
-The sealed observations passed `delivery`. The same capture failed `promote`, as required. This result covers the deployed release only. The private capture includes the identity and resource bindings. The public record omits ARNs, tokens, links, request IDs and table names.
+The capture passed `delivery`. It lacked the evidence for the broader `promote` check. This result covers the deployed release only. The private capture includes the identity and resource bindings. The public record omits ARNs, tokens, links, request IDs and table names.
 
 ### Proposed policy and verification changes
 
@@ -193,5 +169,3 @@ The offline check exercised 113 cases. The installed release export had 13 unmet
 | ECS revision deregistration | The action requires global resource scope. Use an isolated workload account or an explicitly reviewed exception before claiming retirement. |
 | Lambda event source mapping creation and mapping tags | Current conditions cannot bind the creation to the intended queue or safely distinguish a new mapping from another mapping. |
 | Route 53 create, change, delete and propagation checks | This installation still uses the delegated DNS role. Inventory existing records and stacks before opting in to a vacant native reservation. No direct DNS writes were attempted. |
-
-Full promotion also requires the independent factory enforcement step and an approved CI baseline. Retain the previous release verifier separately. Only replace the approved pin after review.

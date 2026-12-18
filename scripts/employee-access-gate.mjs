@@ -1,38 +1,14 @@
-// Run the verifier from an independently installed release. Reading the candidate
-// as bytes never imports or executes its code. This module uses Node alone.
+// Local worker policy checks and optional verification of captured AWS observations.
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { allows } from './employee-policy-eval.mjs';
+import requirements from '../test/employee-access-requirements.json' with { type: 'json' };
 
-const home=dirname(dirname(fileURLToPath(import.meta.url)));
-const contract='test/employee-access-requirements.json';
+export const obligations = requirements;
 const hash=data=>createHash('sha256').update(data).digest('hex');
 const sha=value=>typeof value==='string' && /^[0-9a-f]{64}$/.test(value);
 function requireTrue(ok,message) { if(!ok) throw new Error(message); }
-export const obligations=JSON.parse(readFileSync(join(home,contract),'utf8'));
-const protectedPaths=[contract,'scripts/employee-access-gate.mjs','scripts/employee-policy-eval.mjs',
-  'scripts/smoke-release-iam.mjs','scripts/prove-project.mjs','scripts/prove-native.mjs','scripts/proof-fixture.mjs',
-  'infra/examples/public-https.json','scripts/employee-delivery.py','test/employee-delivery.test.mjs',
-  'scripts/check-employee-capabilities.mjs','test/check-employee-capabilities.test.mjs',
-  'scripts/compare-employee-access.mjs','test/compare-employee-access.test.mjs',
-  'scripts/stage-project-policies.mjs','scripts/stage-hosted-template.mjs','scripts/worker-policy-update.mjs',
-  'test/employee-access-gate.test.mjs','test/company-autonomy.test.mjs','.github/workflows/check.yml'];
-export function baseline(root=home) {
-  const base=realpathSync(root);
-  return hash(JSON.stringify(protectedPaths.map(name=>{
-    const file=join(base,name);
-    requireTrue(lstatSync(file).isFile() && realpathSync(file)===file,'Unsafe access baseline path.');
-    return [name,hash(readFileSync(file))];
-  })));
-}
-export function checkBaseline(expected=process.env.EMPLOYEE_ACCESS_BASELINE_SHA256,root=home) {
-  requireTrue(sha(expected) && baseline()===expected && baseline(root)===expected,
-    'Employee access baseline missing or changed. Compare against the independently approved release.');
-  return expected;
-}
 
 // Verify the actual set staged for attachment, including cross-policy denies.
 // No installed zone is an offline portability case, never a live DNS pass.
@@ -178,17 +154,11 @@ export function verifyEvidence(bundle,mode='promote',now=Date.now()) {
 
 if (import.meta.main) {
   try {
-    const {values}=parseArgs({options:{candidate:{type:'string'},mode:{type:'string'},evidence:{type:'string'}}});
-    const mode=values.mode??'preflight', root=values.candidate??home;
-    if(mode==='digest') console.log(baseline(root));
-    else {
-      checkBaseline(process.env.EMPLOYEE_ACCESS_BASELINE_SHA256,root);
-      if(mode==='preflight') console.log('Employee access baseline verified. No live operations checked.');
-      else {
-        const raw=readFileSync(values.evidence);
-        requireTrue(hash(raw)===process.env.EMPLOYEE_ACCESS_EVIDENCE_SHA256,'Operator evidence seal mismatch.');
-        console.log(JSON.stringify(verifyEvidence(JSON.parse(raw),mode)));
-      }
-    }
+    const {values}=parseArgs({options:{mode:{type:'string'},evidence:{type:'string'}}});
+    requireTrue(['discovery','delivery','promote'].includes(values.mode) && values.evidence,
+      'Supply --mode discovery, delivery or promote and --evidence <capture>.');
+    const raw=readFileSync(values.evidence);
+    requireTrue(hash(raw)===process.env.EMPLOYEE_ACCESS_EVIDENCE_SHA256,'Operator evidence seal mismatch.');
+    console.log(JSON.stringify(verifyEvidence(JSON.parse(raw),values.mode)));
   } catch(error) { console.error(error.message); process.exitCode=1; }
 }

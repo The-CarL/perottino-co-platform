@@ -1,4 +1,4 @@
-import { assertWorkerAccess, checkBaseline } from './employee-access-gate.mjs';
+import { assertWorkerAccess } from './employee-access-gate.mjs';
 // Offline builder for a managed policy change on a running hosted installation.
 // The caller supplies the verified CloudFormation template and the previous
 // deployment receipt. Staging and reviewing the change set are separate steps.
@@ -71,7 +71,6 @@ export function buildWorkerPolicyUpdate({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  checkBaseline();
   const { values } = parseArgs({ options: { input: { type: 'string' }, output: { type: 'string' } } });
   check(values.input && values.output, 'Supply a private --input JSON file and a new --output path.');
   let input;

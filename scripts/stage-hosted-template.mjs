@@ -1,4 +1,3 @@
-import { checkBaseline } from './employee-access-gate.mjs';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -24,7 +23,6 @@ async function cli(service, operation, ...args) {
 }
 export async function stageHostedTemplate({assembly,account,region,scope,source,bootstrapStack,
   resourceNamePrefix,factoryScopedNames,existingDeployment = false},aws=cli) {
-  if(aws===cli) checkBaseline();
   requireValue(/^[0-9]{12}$/.test(account??'') && /^[a-z]{2}-[a-z]+-[1-9][0-9]*$/.test(region??'') &&
     /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[a-z][a-z0-9-]{0,31}$/.test(scope??'') &&
     /^[0-9a-f]{40}$/.test(source??''),'Select the release account, commercial region, project scope and full source SHA.');

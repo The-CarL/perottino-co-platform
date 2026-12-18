@@ -47,7 +47,7 @@ npm run check
 
 The check runs the Node tests, synthesizes both CloudFormation stacks and drives Chromium against the real local server. The desktop and mobile smoke covers ordinary conversation, hiring, group membership, audited access, employee agendas, lifecycle controls and recovery after restart. It uses temporary data and fixture web pages. To capture screenshots, set `PEROTTINO_SCREENSHOT_DIR` when running `npm run test:smoke`. [Browser smoke](scripts/company-smoke.mjs)
 
-For the DynamoDB integration suites, set `PEROTTINO_DDB_TEST_ENDPOINT` to an explicitly local emulator, such as `http://127.0.0.1:8000`, before running `npm run check`. The workflow pins DynamoDB Local and builds both single-architecture images. First-time dependency and browser installs require network access. [CI workflow](.github/workflows/check.yml) · [Work tests](test/company-work.test.mjs) · [Conversation tests](test/conversations.test.mjs) · [Worker tests](test/company-worker.test.mjs)
+For the DynamoDB integration suites, set `PEROTTINO_DDB_TEST_ENDPOINT` to an explicitly local emulator, such as `http://127.0.0.1:8000`, before running `npm run check`. First-time dependency and browser installs require network access. [Local verification](ENGINEERING.md#local-verification-and-recovery) · [Work tests](test/company-work.test.mjs) · [Conversation tests](test/conversations.test.mjs) · [Worker tests](test/company-worker.test.mjs)
 
 ## Persistence and configuration
 

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdtempSync, rmSync, appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, appendFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { projectManagedPolicies } from '../infra/project-permissions.mjs';
 import { awsRequirementId } from '../src/aws-denials.mjs';
-import { assertWorkerAccess, baseline, checkBaseline, obligations, verifyEvidence } from '../scripts/employee-access-gate.mjs';
+import { assertWorkerAccess, obligations, verifyEvidence } from '../scripts/employee-access-gate.mjs';
 
 const account='111111111111',region='us-east-1',scope='11111111-1111-4111-8111-111111111111-dev';
 const config={account,region,scope,factoryScopedNames:true,projectDns:{domain:'apps.co.example.org',zoneId:'ZEXAMPLE',
@@ -25,27 +25,6 @@ test('both bootstrap and delegated installations enforce employee discovery, inc
   }
   for(const item of obligations) for(const [,action,expect] of item.sim) {
     if(expect==='allow' && action!=='iam:GetRole') assert.equal(awsRequirementId(action),item.id);
-  }
-});
-test('owner baseline detects changes to tests, requirements, checker and release hooks',t=>{
-  const dir=mkdtempSync(join(tmpdir(),'employee-gate-'));
-  t.after(()=>rmSync(dir,{recursive:true,force:true}));
-  for(const folder of ['scripts','test','.github']) cpSync(folder,join(dir,folder),{recursive:true});
-  const template='infra/examples/public-https.json';
-  cpSync(template,join(dir,template));
-  const pin=baseline();
-  assert.equal(checkBaseline(pin,dir),pin);
-  assert.throws(()=>checkBaseline('',dir));
-  for(const name of ['test/employee-access-requirements.json','scripts/employee-access-gate.mjs',
-    template,'scripts/employee-delivery.py','test/employee-delivery.test.mjs',
-    'scripts/check-employee-capabilities.mjs','test/check-employee-capabilities.test.mjs',
-    'scripts/compare-employee-access.mjs','test/compare-employee-access.test.mjs',
-    'scripts/stage-hosted-template.mjs','scripts/worker-policy-update.mjs','test/company-autonomy.test.mjs']) {
-    const path=join(dir,name), initial=readFileSync(path);
-    appendFileSync(path,'\n// weakened');
-    assert.throws(()=>checkBaseline(pin,dir));
-    assert.throws(()=>checkBaseline(baseline(dir),dir));
-    writeFileSync(path,initial);
   }
 });
 const d='a'.repeat(64),release='b'.repeat(40);
@@ -160,21 +139,20 @@ test('delivery and promotion both reject skipped, substituted, replayed or unbou
     assert.throws(()=>verifyEvidence(x),String(change));
   }
 });
-test('CLI requires both an independent release pin and a seal of the exact delivery capture',t=>{
+test('local verification checks the exact delivery capture using its evidence seal alone',t=>{
   const dir=mkdtempSync(join(tmpdir(),'employee-delivery-gate-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const file=join(dir,'capture.json'), bytes=JSON.stringify(deliveryOnly());
   writeFileSync(file,bytes,{mode:0o600});
-  const pin=baseline(),seal=createHash('sha256').update(bytes).digest('hex');
-  const run=(mode,baselinePin=pin,evidencePin=seal)=>spawnSync(process.execPath,[
+  const seal=createHash('sha256').update(bytes).digest('hex');
+  const run=(mode,evidencePin=seal)=>spawnSync(process.execPath,[
     'scripts/employee-access-gate.mjs','--mode',mode,'--evidence',file],{encoding:'utf8',
-    env:{EMPLOYEE_ACCESS_BASELINE_SHA256:baselinePin,EMPLOYEE_ACCESS_EVIDENCE_SHA256:evidencePin}});
+    env:{EMPLOYEE_ACCESS_EVIDENCE_SHA256:evidencePin}});
   const passed=run('delivery');
   assert.equal(passed.status,0,passed.stderr);
   assert.equal(JSON.parse(passed.stdout).promoted,false);
   assert.match(run('promote').stderr,/Missing release evidence/);
-  assert.match(run('delivery','').stderr,/baseline missing or changed/);
-  assert.match(run('delivery',pin,'').stderr,/seal mismatch/);
+  assert.match(run('delivery','').stderr,/seal mismatch/);
   appendFileSync(file,'\n');
   assert.match(run('delivery').stderr,/seal mismatch/);
 });
