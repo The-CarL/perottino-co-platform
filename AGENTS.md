@@ -13,8 +13,8 @@ Read `ENGINEERING.md` before implementation. These shared rules apply to any sel
 Check the [owner’s standing design](ENGINEERING.md#product-architecture-decisions) at the start of every update and again before committing, deploying or declaring readiness. Use these six decisions for design, implementation, instructions, testing and reporting.
 
 1. Employees choose their tools, architecture and operating methods. Each active employee owns its work and runs in a dedicated Fargate task.
-2. Grant broad native AWS CLI, SDK and IaC access by default, including public deployment. Prefer service-wide actions on owned workloads.
-3. Protect existing and unrelated resources, the platform, credentials and account controls with narrowly scoped restrictions. Check the effective boundary as well as role grants.
+2. Give employees broad native AWS CLI, SDK and IaC access by default, including public deployment. Start with service wildcards on employee workloads and broad discovery. When a dependency fails, review the whole service lifecycle.
+3. Protect existing resources, DNS, the platform, credentials and account controls with focused restrictions. Check all [four policy families](infra/EMPLOYEE-AWS-ACCESS.md#employee-policy-families), the installation’s protected inventory and the effective permissions boundary on each change.
 4. Project provisioning belongs to the employee task role. Use native AWS CLI, SDK or IaC calls for application roles, ECS and Lambda integrations. Keep these permissions off the employee API. Never add a fallback or a new infrastructure intermediary without Carlo’s explicit agreement.
 5. Surface genuine AWS conflicts with the affected action, ownership risk and decisions needed. Keep the direct requirement open when a helper succeeds or verification is unavailable.
 6. Keep changes within the requested architecture. Do not add a service, workflow, CI check or approval requirement without an explicit request.

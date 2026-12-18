@@ -28,8 +28,8 @@ const deploymentInputs = {
   PEROTTINO_PROJECT_CODEBUILD_ROLE_ARN:'fixture-build',
   PEROTTINO_PROJECT_STATES_ROLE_ARN:'fixture-states',
   PEROTTINO_PROJECT_ZONE_ID:'fixture-zone',
+  PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS:'["reserved.apps.example.test"]',
   PEROTTINO_PROJECT_DNS_RECORD_PREFIX:'app-0123456789ab-',
-  PEROTTINO_PROJECT_DNS_CREATE_ONLY:'["game"]',
 };
 
 function context(kind = 'pulse') {
@@ -42,7 +42,7 @@ test('an employee has the same checkout on timer, peer chat, and company mail pu
   const dir = await mkdtemp(path.join(tmpdir(),'co-shell-config-'));
   t.after(() => rm(dir,{recursive:true,force:true}));
   configure(t, {
-    ...deploymentInputs,
+    ...deploymentInputs, PEROTTINO_PROJECT_DNS_CREATE_ONLY:'',
     PEROTTINO_WORKSPACE:dir, AGENT_ID:'ada', GH_TOKEN:'fixture-writer',
     PEROTTINO_WORKSPACE_SOCKET:'/tmp/fixture.sock', PEROTTINO_PROJECT_DOMAIN:'apps.example.test',
     PEROTTINO_PROJECT_PRODUCTS:'[{"id":"support","origin":"https://help.apps.example.test"}]',
@@ -63,8 +63,8 @@ test('an employee has the same checkout on timer, peer chat, and company mail pu
         assert.equal(options.env.PEROTTINO_PROJECT_PRODUCTS, expected ? process.env.PEROTTINO_PROJECT_PRODUCTS : undefined);
         assert.equal(options.env.PEROTTINO_PROJECT_CUSTOMER_AUTH, expected ? '{"clientId":"public-test"}' : undefined);
         assert.equal(options.env.PEROTTINO_PROJECT_BALANCER_PREFIX,expected ? 'app-0123456789ab-' : undefined);
-        for (const [key,value] of Object.entries(deploymentInputs)) {
-          assert.equal(options.env[key],expected ? value : undefined,key);
+        for (const key of [...Object.keys(deploymentInputs),'PEROTTINO_PROJECT_DNS_CREATE_ONLY']) {
+          assert.equal(options.env[key],expected ? process.env[key] || undefined : undefined,key);
           if (expected) assert.ok(options.config.shell_environment_policy.include_only.includes(key),key);
         }
         assert.equal(options.env.PEROTTINO_EMPLOYEE_CAPABILITY, undefined);
@@ -102,6 +102,9 @@ test('an employee has the same checkout on timer, peer chat, and company mail pu
   const offline = context();
   offline.runtime.settings.networkAccess = false;
   await call(offline,false);
+  delete process.env.PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS;
+  process.env.PEROTTINO_PROJECT_DNS_CREATE_ONLY='["game"]';
+  await call(context(),true);
   assert.throws(() => companySdkDecision({...context(),agent:{id:'kai'}}), /workspace binding/);
   process.env.AGENT_ID = '../somebody';
   assert.throws(() => companySdkDecision({...context(),agent:{id:'../somebody'}}), /workspace binding/);
@@ -113,7 +116,14 @@ test('discovery recognizes native DNS without a stack role and preserves legacy 
   configure(t,{...deploymentInputs,PEROTTINO_PROJECT_DNS_ROLE_ARN:''});
   assert.equal(await dns(),true);
   delete process.env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX;
+  assert.equal(await dns(),true);
+  process.env.PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS='[]';
+  assert.equal(await dns(),true);
+  delete process.env.PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS;
   assert.equal(await dns(),false);
+  process.env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX=deploymentInputs.PEROTTINO_PROJECT_DNS_RECORD_PREFIX;
+  assert.equal(await dns(),true);
+  delete process.env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX;
   process.env.PEROTTINO_PROJECT_DNS_ROLE_ARN='fixture-legacy-role';
   assert.equal(await dns(),true);
   delete process.env.PEROTTINO_PROJECT_ZONE_ID;

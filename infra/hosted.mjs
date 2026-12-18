@@ -1,3 +1,4 @@
+import { existingGuards } from './employee-protection.mjs';
 import { bedrockAccess } from './bedrock.mjs';
 import { projectBalancerPrefix } from '../src/project-balancer-prefix.mjs';
 import { App, CfnOutput, CfnResource, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
@@ -191,6 +192,7 @@ export function synthHosted(config, provenance, outdir) {
   // X-Ray's ingestion API authorizes only Resource '*'. No app role needs trace read or administration.
   const traceWrite = allow('xray:PutTraceSegments', '*');
   const projectOptions = {account, region, scope, permissionsBoundaryArn:config.permissionsBoundaryArn, resourceNamePrefix: config.resourceNamePrefix,
+    protectedResourceArns:config.protectedResourceArns,
     factoryScopedNames: config.factoryScopedNames, projectDns: config.projectDns};
   const projects = projectDeploymentAccess(projectOptions);
   const dns = projectDnsAccess({...projectOptions, ...projects});
@@ -204,10 +206,11 @@ export function synthHosted(config, provenance, outdir) {
       .map(key => ['factory:' + key, tags.Hosted['factory:' + key]])),
     'factory:source-repo': projectsRepo, 'factory:repo-name': projectsRepo.split('/')[1], ...projects.tags,
   };
-  const projectRuntime = role('ProjectRuntimeRole', lambda, projects.runtimeStatements);
+  const guarded = grants => [...grants,...existingGuards(projectOptions,grants)];
+  const projectRuntime = role('ProjectRuntimeRole', lambda, guarded(projects.runtimeStatements));
   const applications = applicationRoleAccess({...projectOptions, ...projects}).map(spec => {
     const { id, principal, statements, sourceArn, path } = spec;
-    const value = arn(role(id, principal, statements, sourceArn, path));
+    const value = arn(role(id, principal, guarded(statements), sourceArn, path));
     new CfnOutput(stack, id + 'Arn', { value });
     return { ...spec, arn:value };
   });
@@ -224,6 +227,7 @@ export function synthHosted(config, provenance, outdir) {
     requireField(projected.length <= 10240, 'worker inline policy exceeds 10,240 characters');
   }
   const workerRole = role('WorkerRole', ecs, workerGrants, ecsArn + '*');
+  if (config.protectedResourceArns?.length) workerRole.cfnOptions.metadata = { ProtectedResourceArns:config.protectedResourceArns };
   workerRole.addPropertyOverride('ManagedPolicyArns', projectManagedPolicies(projectOptions).map(p => p.arn));
   const [cpu, memory] = workerSizes[config.workerSize ?? 'small'];
   // Preserve the deployed task's environment order for static installs.

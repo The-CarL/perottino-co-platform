@@ -95,18 +95,33 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
       PEROTTINO_PROJECT_CERTIFICATE_ARN:certificateArn}=vars;
     const projectDns=domain===undefined && zoneId===undefined && certificateArn===undefined
       ? undefined : {domain,zoneId,certificateArn};
-    const {PEROTTINO_PROJECT_DNS_RECORD_PREFIX:recordPrefix, PEROTTINO_PROJECT_DNS_CREATE_ONLY:createOnly}=vars;
-    if (recordPrefix !== undefined || createOnly !== undefined) {
-      requireValue(projectDns && typeof createOnly === 'string','Missing native application DNS bindings.');
-      projectDns.nativeRecords={createOnly:JSON.parse(createOnly)};
+    const {PEROTTINO_PROJECT_DNS_RECORD_PREFIX:recordPrefix, PEROTTINO_PROJECT_DNS_CREATE_ONLY:createOnly,
+      PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS:protectedRecords}=vars;
+    if (recordPrefix !== undefined || createOnly !== undefined || protectedRecords !== undefined) {
+      requireValue(projectDns && typeof recordPrefix === 'string' &&
+        (typeof createOnly === 'string') !== (typeof protectedRecords === 'string') &&
+        vars.PEROTTINO_PROJECT_DNS_ROLE_ARN===undefined && vars.PEROTTINO_PROJECT_DNS_STACK_PREFIX===undefined,
+        'Missing or conflicting native application DNS bindings.');
+      if (protectedRecords!==undefined) projectDns.protectedRecords=JSON.parse(protectedRecords);
+      else projectDns.nativeRecords={createOnly:JSON.parse(createOnly)};
       const {nativeDnsAccess,verifyNativeDns}=await import('../infra/project-dns/native.mjs');
       const options={account,region,scope,projectDns};
       const {env}=nativeDnsAccess(options);
-      requireValue(recordPrefix===env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX && createOnly===env.PEROTTINO_PROJECT_DNS_CREATE_ONLY,
+      requireValue(recordPrefix===env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX && createOnly===env.PEROTTINO_PROJECT_DNS_CREATE_ONLY &&
+        protectedRecords===env.PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS,
         'Native DNS bindings do not match the installation.');
-      await verifyNativeDns(options,request,async()=>{
+      await verifyNativeDns(options,request,async stacks=>{
+        // New installations have no earlier template. Only skip the lookup
+        // when the complete live stack inventory proves this is the first one.
+        if (stacks && !stacks.some(s=>s.StackName===hostedStack && s.StackStatus!=='DELETE_COMPLETE')) return;
         const {TemplateBody}=await request('cloudformation','get-template','--stack-name',hostedStack,'--template-stage','Original');
-        return typeof TemplateBody==='string'?JSON.parse(TemplateBody):TemplateBody;
+        const previous=typeof TemplateBody==='string'?JSON.parse(TemplateBody):TemplateBody;
+        requireValue(previous && typeof previous==='object','Missing previous DNS release template.');
+        const wasProtected=previous.Resources?.WorkerRole?.Metadata?.ProtectedResourceArns ?? [];
+        const retained=role.Metadata?.ProtectedResourceArns ?? [];
+        requireValue(Array.isArray(wasProtected) && Array.isArray(retained) &&
+          wasProtected.every(arn=>retained.includes(arn)), 'Existing resource protections cannot be silently removed.');
+        return previous;
       });
     }
     const {PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN:publisher, PEROTTINO_PROJECT_HTTPS_SITES:sites}=vars;
@@ -136,8 +151,12 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
       typeof permissionsBoundaryArn==='string' && permissionsBoundaryArn===api?.PermissionsBoundary &&
       permissionsBoundaryArn===resources.ProjectRuntimeRole?.Properties.PermissionsBoundary,
       'Unexpected employee role or workload permissions boundary.');
+    // Keep the private inventory in template metadata. The immutable worker
+    // and application policy hashes must both bind to the same exclusions.
+    const {ProtectedResourceArns:protectedResourceArns=[]}=role.Metadata ?? {};
+    requireValue(Array.isArray(protectedResourceArns),'Invalid protected resource inventory.');
     await stageProjectPolicies({account,region,scope,source,resourceNamePrefix,factoryScopedNames,projectDns,
-      permissionsBoundaryArn,applicationRolePolicyArn},role,identity,request);
+      permissionsBoundaryArn,applicationRolePolicyArn,protectedResourceArns},role,identity,request);
   }
   const checksum=createHash('sha256').update(bytes).digest(), sha256=checksum.toString('hex');
   const key='releases/'+source+'/'+sha256+'/Hosted.template.json';

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { allows } from '../scripts/employee-policy-eval.mjs';
 import { projectServiceStatements, projectServiceRuntimeStatements } from '../infra/project-services.mjs';
 import { projectDeploymentAccess, projectManagedPolicies } from '../infra/project-permissions.mjs';
 
@@ -21,25 +22,8 @@ const request = keys('Request'), owned = keys('Resource');
 const discovery = ['kinesis:ListStreams', 's3vectors:ListVectorBuckets', 'appsync:ListGraphqlApis',
   'appsync:ListApis', 'cloudwatch:ListDashboards'];
 
-function matches(pattern, value) {
-  return typeof value === 'string' && new RegExp('^' + pattern.split('*').map(RegExp.escape).join('.*') + '$').test(value);
-}
-
-// Evaluate action patterns too, so a newly broadened wildcard cannot hide a prohibited operation.
 function allowed(action, resource, context = {}, policy = worker) {
-  const applicable = policy.filter(s => [s.Action].flat().some(a => matches(a, action)) &&
-    [s.Resource].flat().some(r => matches(r, resource)) && Object.entries(s.Condition ?? {}).every(([op, checks]) =>
-      Object.entries(checks).every(([key, expected]) => {
-        const actual = context[key];
-        if (op === 'Null') return (actual === undefined) === (expected === 'true');
-        if (op === 'StringNotEquals') return ![expected].flat().includes(actual);
-        if (op === 'StringLike') return matches(expected, actual);
-        if (op === 'ForAllValues:StringLike') return (actual ?? []).every(a => matches(expected, a));
-        if (op === 'StringEqualsIfExists' && actual === undefined) return true;
-        assert.ok(['StringEquals', 'StringEqualsIfExists'].includes(op), op);
-        return actual === expected;
-      })));
-  return applicable.some(s => s.Effect === 'Allow') && !applicable.some(s => s.Effect === 'Deny');
+  return allows(policy,action,resource,context);
 }
 
 test('service policies reject malformed scopes and stay inside their share of IAM quotas', () => {

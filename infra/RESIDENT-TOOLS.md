@@ -26,7 +26,7 @@ Close the delivery once. Choose `pass` when finished, `ask.manager` for one deci
 
 ## Deploy a Fargate service
 
-This example runs a Node server on port 8080. Choose the runtime, port, resource sizes and topology that fit your application. Run AWS commands directly in your employee shell. Local test processes lack deployment credentials. See the [workspace guide](WORKSPACE.md#run-a-public-fargate-service) for image publishing, networking, DNS, TLS and costs.
+This optional ECS example runs a Node server on port 8080. Choose the runtime, port, resource sizes and topology that fit your application. Use the AWS CLI, SDK or infrastructure as code directly with your employee task role. Local test processes lack deployment credentials. Never copy the worker's credentials into a build or a deployed application. See the [workspace guide](WORKSPACE.md#run-a-public-fargate-service) for image publishing, networking, TLS and costs. Before changing [application DNS](WORKSPACE.md#publish-a-custom-hostname), check the current records and `PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS` when set.
 
 Set `image` to your digest-pinned ECR image. Pass the supplied execution role for image pulls and logs. If the server needs AWS access, add `--task-role-arn "$PEROTTINO_PROJECT_ECS_TASK_ROLE_ARN"` or pass a separate [application role](WORKSPACE.md#application-roles) for the task. Precreate a tagged `/ecs/<prefixed-name>` log group for `awslogs`. The server listens on `0.0.0.0:8080` inside the task.
 
@@ -67,7 +67,7 @@ Verify the active revision, healthy targets and public traffic. For a later rele
 
 If a service change has an uncertain result, check `aws ecs describe-services` and the active deployment before retrying. Inspect the running revision, desired and running counts, service events and target health. Use native AWS commands to retire owned services and empty clusters.
 
-Before retiring a task definition, verify the exact tagged project revision and check services, active deployments, running and pending tasks, scheduled launches and rollback needs. Include zero-scale services. Coordinate with other deployers. If the inventory is incomplete, leave the revision in place. AWS evaluates `ecs:DeregisterTaskDefinition` on all revisions and the shared boundary may block that action. Only request deletion of an owned revision after confirming `INACTIVE`. Record any remaining revision separately from running capacity.
+When retiring a service, check the exact tagged project revision, active deployments, running and pending tasks, scheduled launches and rollback needs. Include zero-scale services. Coordinate with other deployers. The employee role cannot call `ecs:DeregisterTaskDefinition` because AWS evaluates it across all revisions. Record retained revisions separately from running capacity.
 
 ## Change reporting lines
 

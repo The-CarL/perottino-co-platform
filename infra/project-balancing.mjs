@@ -9,43 +9,35 @@ export function projectBalancingStatements({ account, region, scope, prefix, tag
     throw new Error('Invalid project load balancer ownership');
   }
 
+  // Listener and rule ARNs embed the parent load balancer's name.
   const arn = path => 'arn:aws:elasticloadbalancing:' + region + ':' + account + ':' + path + '/' + name + '*/*';
-  const balancers = [arn('loadbalancer/app'), arn('loadbalancer/net')];
-  const listeners = [arn('listener/app'), arn('listener/net')];
+  const kinds = ['app', 'net', 'gwy'];
+  const balancers = kinds.map(type => arn('loadbalancer/' + type));
   const groups = arn('targetgroup');
-  // Both listener and listener-rule ARNs embed the parent load balancer's
-  // name. Keep the two permitted types and the full name prefix explicit.
-  const all = [...balancers, arn('listener*/app'), arn('listener*/net'), groups];
+  const all = [...balancers, ...kinds.map(type => arn('listener*/' + type)), groups];
   const keyed = kind => Object.fromEntries(Object.entries(tags).map(([k, v]) => ['aws:' + kind + 'Tag/' + k, v]));
   const request = keyed('Request'), owned = keyed('Resource');
-  const allow = (operations, Resource, Condition) => ({
-    Effect: 'Allow', Action: operations.map(op => 'elasticloadbalancing:' + op), Resource, Condition,
+  const grant = (Effect, operations, Resource, Condition) => ({
+    Effect, Action: operations.map(op => 'elasticloadbalancing:' + op), Resource, ...(Condition && { Condition }),
   });
-  const create = ['CreateLoadBalancer', 'CreateTargetGroup'];
-  const children = ['CreateListener', 'CreateRule'];
+  const create = ['CreateLoadBalancer', 'CreateTargetGroup', 'CreateListener', 'CreateRule'];
+  const ordinary = { 'elasticloadbalancing:CreateAction': 'true' };
   return [
-    // ELBv2 metadata and target health have no resource-level read permission.
-    allow(['Describe*'], '*', { StringEquals: { 'aws:RequestedRegion': region } }),
+    grant('Allow', ['Describe*'], '*', { StringEquals: { 'aws:RequestedRegion': region } }),
+    grant('Allow', ['CreateLoadBalancer', 'CreateTargetGroup'], [...balancers, groups],
+      { StringEquals: request, StringEqualsIfExists: owned }),
+    grant('Allow', ['AddTags'], all, { StringEquals: { 'elasticloadbalancing:CreateAction': create } }),
 
-    allow(create, [...balancers, groups], { StringEquals: request }),
-    // CreateListener is authorized on its load balancer, CreateRule on its
-    // listener. Require the parent's existing tags AND the child's new tags.
-    allow(children, [...balancers, ...listeners], { StringEquals: { ...owned, ...request } }),
-    // The creation actions above already require the request tags. The
-    // service supplies CreateAction only for the additional tagging check.
-    allow(['AddTags'], all, { StringEquals: { 'elasticloadbalancing:CreateAction': [...create, ...children] } }),
-    allow(['AddTags', 'RemoveTags'], all, {
-      StringEquals: owned, Null: { 'aws:TagKeys': 'false' },
-      'ForAllValues:StringNotEqualsIgnoreCase': { 'aws:TagKeys': Object.keys(tags) },
-    }),
-
-    // IAM checks the ELB resource being changed. ELB does not evaluate owner
-    // tags on subnet, security group, certificate or target references.
-    // A service wildcard here would bypass the child creation and immutable
-    // tag checks above. Keep Web ACL and IP pool changes outside this grant.
-    allow(['ModifyLoadBalancerAttributes', 'ModifyCapacityReservation', 'SetIpAddressType', 'SetSecurityGroups',
-      'SetSubnets', 'DeleteLoadBalancer', 'ModifyListener*', '*ListenerCertificates', 'DeleteListener', 'ModifyRule',
-      'SetRulePriorities', 'DeleteRule', 'ModifyTargetGroup*', 'RegisterTargets', 'DeregisterTargets', 'DeleteTargetGroup'],
-      all, { StringEquals: owned }),
+    // CreateListener and CreateRule authorize against their existing parent.
+    // Every create must supply all three ownership tags, even on a tagged parent.
+    grant('Allow', ['*'], all, { StringEquals: owned, StringEqualsIfExists: request }),
+    ...Object.entries(request).map(([key, value]) =>
+      grant('Deny', create, '*', { StringNotEquals: { [key]: value } })),
+    grant('Deny', ['AddTags', 'RemoveTags'], '*', { Null: { ...ordinary, 'aws:TagKeys': 'true' } }),
+    grant('Deny', ['AddTags', 'RemoveTags'], '*', { Null: ordinary,
+      'ForAnyValue:StringEqualsIgnoreCase': { 'aws:TagKeys': Object.keys(tags) } }),
+    // ELB cannot test ownership of every attachment. Protect shared Web ACLs
+    // and IP pools. Check subnet, target and certificate references separately.
+    grant('Deny', ['SetWebAcl', 'ModifyIpPools'], '*'),
   ];
 }

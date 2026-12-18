@@ -76,7 +76,7 @@ test('alternate commercial account and region fit Lambda, IAM and policy limits 
     const roles = Object.values(resources).filter(r=>r.Type==='AWS::IAM::Role');
     for(const {Properties:{RoleName,ManagedPolicyArns=[]}} of roles) {
       if (!factoryScopedNames) assert.ok(RoleName.length <= 64 && RoleName.endsWith('-'+region));
-      assert.ok(ManagedPolicyArns.length<=10);
+      assert.ok(ManagedPolicyArns.length<=20);
     }
   }
   for (const slot of ['pat','reviewer']) {

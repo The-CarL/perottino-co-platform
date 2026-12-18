@@ -55,7 +55,8 @@ export function workerBoundaryCandidate(config, hosted, source, sha256) {
   // Upgrade one previously reviewed discovery-only boundary. Both captures
   // describe actual role bindings. Never substitute a shared ARN on a live role.
   const current = config.workerPermissionsBoundaryArn;
-  requireSource(config.projectDns?.nativeRecords && current && current !== config.permissionsBoundaryArn &&
+  requireSource((config.projectDns?.nativeRecords || config.projectDns?.protectedRecords !== undefined) &&
+    current && current !== config.permissionsBoundaryArn &&
     hosted.Resources.WorkerRole.Properties.PermissionsBoundary === current &&
     Role?.Arn === Previous?.Role?.Arn && Role?.RoleId && Role.RoleId === Previous?.Role?.RoleId &&
     Role.PermissionsBoundary?.PermissionsBoundaryArn === current, 'unexpected installed worker or boundary');
@@ -69,6 +70,7 @@ export function workerBoundaryCandidate(config, hosted, source, sha256) {
   // Reconstruct the exact old ARN and document before adding native DNS.
   const discovery = { ...config.projectDns };
   delete discovery.nativeRecords;
+  delete discovery.protectedRecords;
   const previous = proposal({ ...config, projectDns: discovery }, hosted, Previous.Role, Previous, sha256);
   const expected = previous.Resources.WorkerBoundary.Properties;
   requireSource(isDeepStrictEqual(PolicyVersion.Document, expected.PolicyDocument),
@@ -140,7 +142,7 @@ function proposal(config, hosted, Role, shared, sha256, installed) {
   // deny also prevents passing either role to any service.
   namespace.NotResource.push(...serviceRoles);
   denies.push({Effect:'Deny',NotAction:'iam:GetRole',Resource:linked + '*'});
-  const child = dns.statements.filter(s => s.Effect === 'Allow' &&
+  const child = dns.statements.filter(s => (s.Effect === 'Allow' || s.Sid==='ProtectDNS') &&
     list(s.Action).every(a => a.startsWith('route53:')));
   document.Statement = [broad, ...child, ...denies];
   if (size(document) > maxSize) document.Statement = compactDenies(document.Statement, grants);

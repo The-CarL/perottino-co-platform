@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { allows } from './project-lifecycle-iam.mjs';
 import provenance from '../infra/example-provenance.json' with { type: 'json' };
 import { projectCertificateTemplate, projectEdgeStatements, projectEdgeTemplate } from '../infra/project-edge.mjs';
 
@@ -42,6 +43,29 @@ test('workers can inspect approved endpoints and invalidate caches without claim
     Condition:{ StringEquals:{ 'aws:RequestedRegion':config.region } } });
   assert.equal(certificates.Resource, certificateArn);
   assert.deepEqual(certificates.Action, ['acm:DescribeCertificate', 'acm:ListTagsForCertificate']);
+});
+
+test('workers cannot claim generated distribution or certificate IDs, replace aliases or export keys', () => {
+  const keys = (kind, values) => Object.fromEntries(Object.entries(values).map(([k, v]) => ['aws:' + kind + 'Tag/' + k, v]));
+  const request = keys('Request', tagged);
+  const context = { ...request, ...keys('Resource', tagged) };
+  const dist = 'arn:aws:cloudfront::' + account + ':distribution/E123456';
+  const cert = keys('Resource', permanent);
+  assert.ok(allows(grants, 'cloudfront:CreateInvalidation', dist, context));
+  assert.ok(!allows(grants, 'cloudfront:CreateInvalidation', dist, request));
+  assert.ok(!allows(grants, 'cloudfront:CreateInvalidation', dist, { ...context, 'aws:ResourceTag/perottino:edge-domain':'other.test' }));
+  assert.ok(allows(grants, 'acm:DescribeCertificate', certificateArn, cert));
+  assert.ok(!allows(grants, 'acm:DescribeCertificate', certificateArn.replace('aaaa', 'bbbb'), cert));
+  for (const [resource, operations] of [
+    [dist, ['cloudfront:CreateDistributionWithTags','cloudfront:TagResource','cloudfront:UpdateDistribution',
+      'cloudfront:AssociateAlias','cloudfront:DeleteDistribution']],
+    [certificateArn, ['acm:RequestCertificate','acm:AddTagsToCertificate','acm:ExportCertificate','acm:DeleteCertificate']],
+  ]) {
+    for (const op of operations) for (const grant of [request, context, cert]) {
+      assert.ok(!allows(grants, op, resource, grant));
+      assert.ok(!allows(grants, op, '*', grant));
+    }
+  }
 });
 
 test('standalone wildcard is permanent, non-exportable and validated only in the delegated zone', () => {

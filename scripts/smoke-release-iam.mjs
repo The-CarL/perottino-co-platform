@@ -1,5 +1,6 @@
 // Post-deployment IAM simulation only. Never run any of the simulated operations.
 import { execFile } from 'node:child_process';
+import { recordChanges, dnsBindings, dnsProbes, gatewayProbes } from './employee-policy-probes.mjs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual, parseArgs, promisify } from 'node:util';
 
@@ -18,7 +19,6 @@ const purposes = {
 const outputs = { ManagerRole: 'HostedBrokerRoleArn', ProjectRuntimeRole: 'ProjectRuntimeRoleArn',
   ...Object.fromEntries(Object.keys(applications).map(key=>[key,key+'Arn'])) };
 const paths = {WorkerRole:'worker',ManagerRole:'api',ProjectRuntimeRole:'runtime'};
-const recordChanges={create:'CREATE',update:'UPSERT',delete:'DELETE'};
 class CheckError extends Error {}
 const check = (ok, message) => { if (!ok) throw new CheckError(message); };
 const tagsOf = tags => Object.fromEntries((tags ?? []).map(t => [t.Key, t.Value]));
@@ -204,17 +204,9 @@ async function binding(options, call) {
   const installedZone=env.PEROTTINO_PROJECT_ZONE_ID;
   if (zoneId && installedZone) check(zoneId===installedZone,'Unexpected worker application zone.');
   else issues.push(unverified('WorkerRole','application zone discovery','MissingZone','route53:ListResourceRecordSets','worker'));
-  const dns={domain:env.PEROTTINO_PROJECT_DOMAIN,recordPrefix:env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX};
-  if (zoneId && installedZone && dns.recordPrefix) {
-    const namespace = hash(JSON.stringify([account,region,scope,zoneId,dns.domain])).slice(0,12);
-    try { dns.createOnly=JSON.parse(env.PEROTTINO_PROJECT_DNS_CREATE_ONLY); }
-    catch { throw new CheckError('Missing DNS creation grants.'); }
-    check(dns.recordPrefix==='app-'+namespace+'-' && Array.isArray(dns.createOnly) &&
-      new Set(dns.createOnly).size===dns.createOnly.length &&
-      dns.createOnly.every(label=>typeof label==='string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) &&
-        !label.startsWith(dns.recordPrefix) && label.length+dns.domain?.length<=252) &&
-      /^apps\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(dns.domain) &&
-      dns.domain.length+dns.recordPrefix.length<=251,'Unexpected application DNS record namespace.');
+  let dns;
+  if (zoneId && installedZone && env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX) {
+    dns=dnsBindings(env,{account,region,scope,zoneId});
   } else {
     for (const phase of Object.keys(recordChanges))
       issues.push(unverified('WorkerRole','application record '+phase,zoneId && installedZone?'MissingNativeRecords':'MissingZone',
@@ -276,26 +268,9 @@ function scenarios({ account, region, scope, zoneId, subnetIds }, { prefix, plat
   if (revision.zoneIdHash) {
     const zone='arn:aws:route53:::hostedzone/'+zoneId;
     worker('application zone discovery','route53:ListResourceRecordSets',zone);
-    if (dns.recordPrefix) {
-      const record=dns.recordPrefix+'x.'+dns.domain;
-      const dnsCase=(label,names,action,type,expect)=>worker(label,'route53:ChangeResourceRecordSets',zone,{
-        'route53:ChangeResourceRecordSetsNormalizedRecordNames':names,
-        'route53:ChangeResourceRecordSetsRecordTypes':[type], 'route53:ChangeResourceRecordSetsActions':[action],
-      },expect);
-      for (const [phase,action] of Object.entries(recordChanges))
-        dnsCase('application record '+phase,[record],action,'TXT','allow');
-      for (const [index,label] of dns.createOnly.entries()) {
-        for (const [phase,action] of Object.entries(recordChanges))
-          dnsCase('reserved alias '+(index+1)+' '+phase,[label+'.'+dns.domain],action,'CNAME',phase==='create'?'allow':'deny');
-      }
-      worker('application record propagation','route53:GetChange','arn:aws:route53:::change/C0123456789');
-      dnsCase('unrelated child record',['unrelated.'+dns.domain],'DELETE','TXT','deny');
-      dnsCase('mixed record batch',[record,'unrelated.'+dns.domain],'UPSERT','TXT','deny');
-      dnsCase('certificate validation',['_validation.'+dns.domain],'UPSERT','CNAME','deny');
-      dnsCase('nested child record',[dns.recordPrefix+'x.test.'+dns.domain],'CREATE','TXT','deny');
-      dnsCase('child delegation',[record],'CREATE','NS','deny');
-    }
+    if (dns) dnsProbes(worker,zoneId,dns);
   }
+  gatewayProbes(worker,region,create,owned);
   for (const [service, suffix] of [['ecs','ECS'], ['elasticloadbalancing','ElasticLoadBalancing']]) {
     worker(service + ' service role', 'iam:GetRole',
       'arn:aws:iam::' + account + ':role/aws-service-role/' + service + '.amazonaws.com/AWSServiceRoleFor' + suffix);
@@ -329,6 +304,8 @@ function scenarios({ account, region, scope, zoneId, subnetIds }, { prefix, plat
   worker('log retention', 'logs:PutRetentionPolicy', log, owned);
   worker('ecs logs', 'logs:CreateLogGroup', arn('logs', 'log-group:/ecs/' + name), create);
   worker('table', 'dynamodb:CreateTable dynamodb:TagResource', table, create);
+  worker('protected table tag','dynamodb:DeleteTable',table,{...owned,'aws:ResourceTag/perottino:protected':'true'},'deny');
+  worker('protected tag removal','dynamodb:UntagResource',table,{...owned,'aws:TagKeys':['perottino:protected']},'deny');
   worker('index', 'dynamodb:Query', table + '/index/status', owned);
   worker('function', 'lambda:CreateFunction lambda:TagResource', fn, create);
   worker('runtime pass', 'iam:PassRole', roles.ProjectRuntimeRole.arn, { 'iam:PassedToService': 'lambda.amazonaws.com' });

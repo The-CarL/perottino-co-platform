@@ -53,7 +53,7 @@ test('CloudFormation uses caller credentials and service roles remain bound to t
   }
   const pass = occurrences(inline, 'iam:PassRole');
   assert.deepEqual(new Map(pass.flatMap(s=>[s.Resource].flat().map(r=>[r,s.Condition.StringEquals['iam:PassedToService']]))),paths);
-  assert.ok(worker.every(s => [s.Action].flat().every(a => !/^sts:|^iam:(?!(?:PassRole|GetRole)$)/.test(a))));
+  assert.ok(worker.filter(s=>s.Effect==='Allow').every(s => [s.Action].flat().every(a => !/^sts:|^iam:(?!(?:PassRole|GetRole)$)/.test(a))));
   for (const a of ['cloudformation:ListStacks','lambda:ListFunctions','s3:ListAllMyBuckets']) {
     assert.ok(occurrences(worker, a).some(s=>s.Resource==='*' && s.Condition.StringEquals['aws:RequestedRegion']===target.region), a);
   }
@@ -140,7 +140,7 @@ test('release packing uses spare document capacity and preserves statement condi
   assert.equal(Object.keys(pack).length,2);
   assert.deepEqual(new Set(Object.values(pack).flat()),new Set([...Object.values(groups).flat(),...extra]));
   assert.throws(()=>packWorkloadStatements({},[s(6200,'big')]),/6,144/);
-  assert.throws(()=>packWorkloadStatements({},Array.from({length:11},(_,i)=>s(4000,String(i)))),/attachments/);
+  assert.throws(()=>packWorkloadStatements({},Array.from({length:21},(_,i)=>s(4000,String(i)))),/attachments/);
   assert.throws(()=>managedPolicy(target,'invalid',[{Effect:'Allow',Resource:'*'}]),/Invalid managed policy/);
   assert.throws(()=>managedPolicy(target,'empty',[]),/Invalid IAM policy size/);
 });
@@ -195,7 +195,7 @@ test('longer region and installation names compact only equivalent grants withou
     const runtime=applicationRolePolicy(config).document;
     assert.ok(JSON.stringify(runtime).length<=6144);
     const policies=projectManagedPolicies(config);
-    assert.ok(policies.length<=10);
+    assert.ok(policies.length<=20);
     assert.ok(policies.every(p=>JSON.stringify(p.document).length<=6144));
   }
   const s=(Action,Resource)=>({Effect:'Allow',Action,Resource});
@@ -247,7 +247,7 @@ test('global S3 operations enforce the bucket owner; new buckets remain private 
 test('employee policies are immutable, regional and fit both IAM quotas', () => {
   for (const config of [target, { ...target, region:'eu-west-1' }, { ...target, factoryScopedNames:false }]) {
     const policies = projectManagedPolicies(config);
-    assert.ok(policies.length <= 10 && policies.length >= 1);
+    assert.ok(policies.length <= 20 && policies.length >= 1);
     assert.deepEqual(policies, projectManagedPolicies(config));
     assert.equal(new Set(policies.map(x=>x.arn)).size, policies.length);
     for (const p of policies) {
@@ -301,14 +301,21 @@ test('employee policies are immutable, regional and fit both IAM quotas', () => 
       }
     }
   }
-  assert.ok(projectManagedPolicies({...target,region:'eu-central-1'}).every(p=>!managed.some(m=>m.arn===p.arn)));
+  // Region-neutral guards can be shared only when their entire document is identical.
+  for (const p of projectManagedPolicies({...target,region:'eu-central-1'})) {
+    const same = managed.find(m=>m.arn===p.arn);
+    if (same) {
+      assert.deepEqual(p.document,same.document);
+      assert.doesNotMatch(JSON.stringify(p.document), /us-east-1/);
+    }
+  }
 });
 
 test('app log lifecycle, tagging and reserved capacity are independent of platform logs and Lambda', () => {
   const group = arnFor('logs','log-group:/aws/lambda/'+access.prefix+'*');
   for (const action of ['CreateLogGroup','DeleteLogGroup','ListTagsForResource','TagResource','FilterLogEvents','PutRetentionPolicy','DeleteRetentionPolicy']) {
     assert.deepEqual(occurrences(worker,'logs:'+action).flatMap(s=>s.Resource).sort(),[group,
-      ...['/aws/codebuild/','/ecs/'].map(path=>arnFor('logs','log-group:'+path+access.prefix+'*'))].sort());
+      ...['/aws/codebuild/','/ecs/',...(['CreateLogGroup','TagResource'].includes(action)?['']:[])].map(path=>arnFor('logs','log-group:'+path+access.prefix+'*'))].sort());
   }
   for(const action of ['PutFunctionConcurrency','DeleteFunctionConcurrency','GetFunctionConcurrency']) {
     const [s]=applicable('lambda:'+action,arnFor('lambda','function:'+access.prefix+'game')).filter(s=>typeof s.Resource==='string');
@@ -340,7 +347,7 @@ test('DNS, the platform, prior app namespace and unrelated infrastructure are ou
   const [dns]=applicable('route53:ChangeResourceRecordSets','arn:aws:route53:::hostedzone/ZEXAMPLE','Deny');
   assert.equal(dns.Effect,'Deny');
   const [rest]=occurrences(worker,'apigateway:*');
-  assert.equal(rest.Resource,'arn:aws:apigateway:us-east-1::/restapis/*');
+  assert.deepEqual(rest.Resource,['restapis','apis'].map(type=>'arn:aws:apigateway:us-east-1::/'+type+'/*'));
   assert.equal(rest.Condition.StringEquals['aws:ResourceTag/factory:s'],target.scope);
   assert.equal(rest.Condition.StringEquals['aws:ResourceTag/perottino:purpose'],'project-workload');
   const subscriptions=applicable('sns:Subscribe',arnFor('sns',access.prefix+'test'),'Deny').filter(s=>s.Action==='sns:Subscribe');

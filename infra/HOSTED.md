@@ -47,7 +47,10 @@ The default synth uses [synthetic target values](example-hosted.json) and [synth
 | `vpcId`, `publicSubnetIds` | Existing public subnets in this VPC with an internet-gateway route, functional VPC DNS and appropriate network ACLs. The factory assigns a public IP to each resident. The security group has outbound TCP 80/443 and no ingress rules. Multiple AZs give Fargate more placement options. |
 | `lambdaImage`, `workerImage` | Distinct, digest-pinned Linux x86_64 images in one private ECR repository in the target account and region. The runtime-bootstrap stack grants the scoped Lambda functions image retrieval. The Fargate execution role pulls the employee image and delivers logs. |
 | `ownerSecretArn` | Full ARN of the target's Secrets Manager secret containing `username` and a salted Argon2id `passwordHash`. The bootstrap uses service-managed encryption. For customer-managed encryption, review decrypt access on the exact key before use. |
-| `permissionsBoundaryArn` | Approved IAM boundary in the target account. Hosted roles use the project path `/factory/<scope>/` and this boundary. |
+| `permissionsBoundaryArn` | Approved IAM boundary in the target account. Hosted roles use the project path `/factory/<scope>/`. Keep this shared boundary unchanged. |
+| Optional `workerPermissionsBoundaryArn` | [Dedicated permissions boundary](WORKER-BOUNDARY.md) for the employee task role only. |
+| Optional `protectedResourceArns` | Private array of exact, unique ARNs for [protected infrastructure](EMPLOYEE-AWS-ACCESS.md#employee-policy-families), including platform resources. Match the configured region and account where applicable. No wildcards. |
+| Optional `projectDns` | Verified application child-zone settings. For [direct DNS](DELIVERY.md#optional-dns-and-https), add `protectedRecords` as an array of exact, lowercase child FQDNs reserved from writes. Omit `nativeRecords` in this mode. |
 | `bedrockModel` | Default Bedrock model or inference profile ID. Choose an active text model available in the installation's Region. |
 | Optional `bedrockCatalog` | Set to `true` for [live model discovery](#bedrock-model-access) and direct model ID entry. Omit or set to `false` to keep explicit profile grants. |
 | `bedrockResourceArns` | Required for explicit grants only. Supply the source inference profile ARN and all permitted destination model ARNs. |

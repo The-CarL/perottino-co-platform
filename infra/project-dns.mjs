@@ -10,7 +10,7 @@ export function projectDnsAccess({account, region, prefix, scope, tags, projectD
   if (!/^apps\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain) ||
       domain.length > 251 || !/^Z[A-Z0-9]{5,32}$/.test(zoneId) ||
       typeof zoneId !== 'string' || typeof domain !== 'string' ||
-      Object.keys(projectDns).some(k=>!['domain','zoneId','certificateArn','sites','nativeRecords'].includes(k))) {
+      Object.keys(projectDns).some(k=>!['domain','zoneId','certificateArn','sites','nativeRecords','protectedRecords'].includes(k))) {
     throw new Error('Supply the verified apps subdomain, its delegated hosted zone ID and an optional certificate ARN.');
   }
   if (certificateArn !== undefined) assertCertificateArn(account, certificateArn);
@@ -34,7 +34,7 @@ export function projectDnsAccess({account, region, prefix, scope, tags, projectD
     {Effect:'Allow',Action:['route53:GetHostedZone','route53:ListResourceRecordSets'],
       Resource:'arn:aws:route53:::hostedzone/'+zoneId},
   ];
-  if (projectDns.nativeRecords) {
+  if (projectDns.nativeRecords || projectDns.protectedRecords !== undefined) {
     // Never retain the wider pass-role grant on installations with direct
     // DNS. CloudFormation remembers a service role even when RoleARN is omitted.
     return {domain,env,statements:[...statements,...native.statements,

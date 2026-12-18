@@ -46,17 +46,21 @@ Choose the authoritative parent. If the company mail domain is itself delegated,
    node infra/project-dns/operator.mjs verify "$CONFIG" "$PROVENANCE" "$INVENTORY"
    ```
 
-   Require `INSYNC`, a matching parent record, public resolution and verified role permissions. The private `verified.json` contains the exact `projectDns` value to add to the factory-scoped [hosted release](../PORTABILITY.md) configuration. Leave this setting absent until verification passes. The worker must receive its DNS environment through a platform release. Keep all receipts.
+   Require `INSYNC`, a matching parent record, public resolution and verified role permissions. The private `verified.json` contains the base `projectDns` settings to add to the factory-scoped [hosted release](../PORTABILITY.md) configuration. Leave this setting absent until verification passes. The worker must receive its DNS environment through a platform release. Keep all receipts.
 
 ## What employees can change
 
+Use [direct DNS](../DELIVERY.md#optional-dns-and-https) on the employee task role for the delegated application zone. Before rollout, check the child-zone inventory, set `projectDns.protectedRecords` to all protected names and verify the [worker boundary](../WORKER-BOUNDARY.md). Protect the parent delegation, apex, validation records and existing names. Employees can select new names below the child zone and manage their own records. Neither direct mode grants permission to pass the legacy DNS role or change its stacks.
+
 For a custom HTTPS name backed by a team-owned public Lambda URL, see [Optional mapped application HTTPS](HTTPS.md). The DNS operator can install this after verifying the zone and wildcard certificate.
+
+### Legacy installations without either direct DNS setting
 
 The stack exposes `ZoneId`, `Domain` and `ServiceRoleArn`. The employee IAM policy constrains the role to CloudFormation and controls the DNS stack namespace, resource types and role ARN. Keep `iam:PassRole` for this role out of other workloads. [CloudFormation retains a passed role on its stack](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-iam-servicerole.html). Restrict updates, deletion and change sets on those stacks as carefully as creation.
 
 The role trusts only the CloudFormation service. The trust also checks the AWS account and DNS stack ARN when AWS supplies those fields. Ordinary stack calls do not guarantee the same source context as StackSets. The independent DNS-only permissions ceiling permits status checks, child-zone reads and changes to A, AAAA, CNAME, TXT and CAA records below the child apex. The apex, NS, SOA, DS, escaped wildcard records and names beginning with an underscore such as certificate validation records are excluded. Employees share this scope, so check project ownership before editing existing child records.
 
-Use `AWS::Route53::RecordSet` with the exact `HostedZoneId` in a dedicated stack named with `PEROTTINO_PROJECT_DNS_STACK_PREFIX`. Supply `PEROTTINO_PROJECT_DNS_ROLE_ARN`, the standard project tags and `--resource-types AWS::Route53::RecordSet` on create and update. Reserve direct access to the child zone for its operator. DNS alone does not provision HTTPS. Verify the TLS certificate, endpoint, expected content and private paths before advertising a hostname.
+Use `AWS::Route53::RecordSet` with the exact `HostedZoneId` in a dedicated stack named with `PEROTTINO_PROJECT_DNS_STACK_PREFIX`. Supply `PEROTTINO_PROJECT_DNS_ROLE_ARN`, the standard project tags and `--resource-types AWS::Route53::RecordSet` on create and update. Check for active DNS stacks before migrating. CloudFormation retains service-role access, so enabling direct mode requires reviewing and resolving these stacks first. DNS alone does not provision HTTPS. Verify the TLS certificate, endpoint, expected content and private paths before advertising a hostname.
 
 ## Interruptions and recovery
 

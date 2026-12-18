@@ -10,7 +10,7 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { resourceTags } from '../infra/foundation.mjs';
 import { synthHosted } from '../infra/hosted.mjs';
 import { infrastructureNames } from '../infra/naming.mjs';
-import { projectManagedPolicies } from '../infra/project-permissions.mjs';
+import { projectManagedPolicies, WORKER_POLICY_LIMIT } from '../infra/project-permissions.mjs';
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -24,10 +24,11 @@ export function buildWorkerPolicyUpdate({
   check(role?.Type === 'AWS::IAM::Role' && task?.Type === 'AWS::ECS::TaskDefinition',
     'Expected the hosted employee role and task.');
   const { account, region, resourceNamePrefix, factoryScopedNames, projectDns } = config;
-  const target = { account, region, resourceNamePrefix, factoryScopedNames, projectDns, scope, permissionsBoundaryArn:config.permissionsBoundaryArn };
+  const target = { account, region, resourceNamePrefix, factoryScopedNames, projectDns, scope,
+    permissionsBoundaryArn:config.permissionsBoundaryArn, protectedResourceArns:config.protectedResourceArns };
   const path = 'arn:aws:iam::' + account + ':policy/factory/' + scope + '/' +
     infrastructureNames(scope, config).label('employee') + '-';
-  check(Array.isArray(previousPolicyArns) && previousPolicyArns.length > 0 && previousPolicyArns.length <= 10 &&
+  check(Array.isArray(previousPolicyArns) && previousPolicyArns.length > 0 && previousPolicyArns.length <= WORKER_POLICY_LIMIT &&
     previousPolicyArns.every(arn => typeof arn === 'string' && arn.startsWith(path) &&
       /^[a-z0-9-]+-[a-f0-9]{16}$/.test(arn.slice(path.length))) &&
     new Set(previousPolicyArns).size === previousPolicyArns.length &&
@@ -58,6 +59,16 @@ export function buildWorkerPolicyUpdate({
       template.Resources.ManagerRole?.Properties.ManagedPolicyArns === undefined &&
       isDeepStrictEqual(template.Resources.ManagerFn?.Properties.Environment,expected.ManagerFn.Properties.Environment),
       'Employee API drift or obsolete provisioning grants. Use a full hosted rollout.');
+    for (const id of ['ProjectRuntimeRole','ApplicationEcsExecutionRole','ApplicationEcsTaskRole',
+      'ApplicationCodeBuildRole','ApplicationStatesRole']) {
+      const current=template.Resources[id]?.Properties;
+      const next=expected[id].Properties;
+      check(isDeepStrictEqual(current?.Policies,next.Policies) &&
+        isDeepStrictEqual(current?.ManagedPolicyArns,next.ManagedPolicyArns) &&
+        current?.PermissionsBoundary===next.PermissionsBoundary &&
+        isDeepStrictEqual(current?.AssumeRolePolicyDocument,next.AssumeRolePolicyDocument),
+      'Application role drift. Use a full hosted rollout to keep resource protections aligned.');
+    }
     check(isDeepStrictEqual(task, expected.WorkerTask), 'Employee task or configuration drifted.');
     check(isDeepStrictEqual(expected.WorkerRole.Properties.ManagedPolicyArns, policies.map(p => p.arn)),
       'Generated policies disagree with the hosted release.');

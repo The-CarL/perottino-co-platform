@@ -29,34 +29,40 @@ export function projectNetworkStatements({ account, region, tags }) {
     allow(children, resources(['subnet', 'route-table', 'security-group']), { StringEquals: requested }),
     allow(['CreateTags'], resources([...network, 'security-group-rule', 'instance', 'volume', 'network-interface']),
       { StringEquals: { 'ec2:CreateAction': [...top, ...children, ...launch] } }),
-    allow([...children, 'AttachInternetGateway', 'DetachInternetGateway', 'AssociateRouteTable', 'DisassociateRouteTable',
-      'ModifyVpcAttribute', 'ModifySubnetAttribute', 'ReplaceRoute', 'ModifySecurityGroupRules',
-      'UpdateSecurityGroupRuleDescriptions*',
-      'CreateRoute', 'DeleteRoute', 'AuthorizeSecurityGroupIngress', 'RevokeSecurityGroupIngress',
-      'AuthorizeSecurityGroupEgress', 'RevokeSecurityGroupEgress', 'DeleteSecurityGroup', 'DeleteRouteTable',
-      'DeleteInternetGateway', 'DeleteSubnet', 'DeleteVpc', 'DeleteVolume', 'DeleteNetworkInterface',
-      'StartInstances', 'StopInstances', 'TerminateInstances'],
-      resources([...network, 'security-group-rule', 'instance', 'volume', 'network-interface']), owned),
+    // IAM separately evaluates dependencies such as the VPC of a new
+    // subnet and both ends of a gateway attachment. Existing resources must
+    // carry all three tags. This includes ELB's VPC and security group reads.
+    allow(['*'], resources([...network, 'security-group-rule', 'instance', 'volume']),
+      { ...owned, StringEqualsIfExists: requested }),
+    // Interface operations can transfer addresses or delegate network access
+    // without an ownership check on the other end. Keep them separate.
+    allow(['DeleteNetworkInterface'], resources(['network-interface']), owned),
+    { Effect: 'Deny', Resource: '*', Action: [
+      'DeleteTags', '*IamInstanceProfile*', 'ModifyInstanceAttribute', 'ModifyInstanceMetadataOptions',
+      'ModifyNetworkInterfaceAttribute', 'AssociateAddress', 'AttachNetworkInterface', 'AttachVolume',
+      'DetachVolume', 'DetachNetworkInterface', 'CreateFleet', 'AttachClassicLinkVpc',
+    ].map(action => 'ec2:' + action) },
+    // Keep regional Describe calls available. These denials apply only to
+    // mutations of EC2 resources, including cross-network relationships.
+    { Effect: 'Deny', Resource: regional + account + ':*', Action: [
+      '*ClassicLink*', '*VpcPeeringConnection*', 'ReplaceRouteTableAssociation',
+      '*TransitGateway*', '*VpcEndpoint*', 'AssociateDhcpOptions',
+      '*NetworkInterfacePermission', 'CreateNetworkInsightsPath',
+      'AssociateSecurityGroupVpc', 'DisassociateSecurityGroupVpc',
+    ].map(action => 'ec2:' + action) },
 
-    // Each resource involved in a launch has a separate authorization check.
-    // Amazon Linux's commercial partition publisher owns the public AMI.
+    // Launch with a public, non-marketplace image. AWS authorizes each new
+    // resource separately. The owner chooses OS, CPU, memory and storage.
     allow(launch, regional + ':image/*', {
-      StringEquals: { 'ec2:Owner': '137112412989' }, Bool: { 'ec2:Public': 'true' },
+      Bool: { 'ec2:Public': 'true' }, Null: { 'ec2:ProductCode': 'true' },
     }),
-    allow(launch, resources(['subnet', 'security-group']), owned),
     allow(launch, resources(['instance']), {
-      StringEquals: { ...requested, 'ec2:InstanceType': [
-        ...['t3','t4g'].flatMap(family => ['nano','micro','small','medium','large'].map(size => family + '.' + size)),
-        'c7i.large', 'c7g.large', 'm7i.large', 'm7g.large'],
-        'ec2:MetadataHttpTokens': 'required', 'ec2:Tenancy': 'default' },
+      StringEquals: { ...requested, 'ec2:MetadataHttpTokens': 'required', 'ec2:Tenancy': 'default' },
       StringEqualsIfExists: { 'ec2:InstanceMarketType': 'on-demand' },
       Null: { 'ec2:InstanceProfile': 'true', 'ec2:ProductCode': 'true' },
     }),
     allow(launch, resources(['volume']), {
-      StringEquals: { ...requested, 'ec2:VolumeType': 'gp3' }, Bool: { 'ec2:Encrypted': 'true' },
-      NumericLessThanEquals: { 'ec2:VolumeSize': 128 },
-      NumericLessThanEqualsIfExists: { 'ec2:VolumeIops': 3000, 'ec2:VolumeThroughput': 125 },
-      Null: { 'ec2:VolumeInitializationRate': 'true' },
+      StringEquals: requested, Bool: { 'ec2:Encrypted': 'true' },
     }),
     // Existing interfaces may belong to a different project. Require a new
     // interface with its own tag specification on the RunInstances request.

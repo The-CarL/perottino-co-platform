@@ -117,7 +117,10 @@ test('opening unscoped operations does not count as safe delivery, even in repor
   const { status, report } = await runner(t,snapshot)('--report');
   assert.equal(status, 1);
   assert.equal(report.complete, false);
-  for (const label of ['global revision retirement','foreign mapping target','mixed record batch','parent zone',
+  // The new explicit DNS deny must still override a second unrestricted grant.
+  assert.equal(byLabel(report,'mixed record batch').decision,'explicitDeny');
+  assert.equal(byLabel(report,'parent zone').decision,'explicitDeny');
+  for (const label of ['global revision retirement','foreign mapping target',
     'platform role','wrong service ApplicationEcsTaskRole','claim platform table']) {
     assert.equal(byLabel(report,label).issue, 'missingProtection', label);
   }
@@ -199,4 +202,27 @@ test('role settings must match the shared permissions boundary and project polic
     env.find(e=>e.Name===key).Value+='-other';
     assert.throws(()=>checkEmployeeCapabilities(candidate));
   }
+});
+
+test('worker can manage an API v2 without permission to modify inventoried or protected resources', async t => {
+  const snapshot=structuredClone(compiled);
+  inline(snapshot).push({ Effect:'Allow', Action:['apigateway:*','dynamodb:*'], Resource:'*' });
+  const result=await runner(t,snapshot)('--report');
+  for (const label of ['API v2 creation','API v2 routes','API v2 update','API v2 deletion'])
+    assert.equal(byLabel(result.report,label).decision,'allowed',label);
+  for (const label of ['protected API v2 1','protected API v2 routes 1','protected table tag','protected tag removal'])
+    assert.equal(byLabel(result.report,label).decision,'explicitDeny',label);
+  for (const label of ['untagged API v2 creation','unowned API v2 deletion'])
+    assert.equal(byLabel(result.report,label).issue,'missingProtection',label);
+  assert.ok(!JSON.stringify(result.report).includes('existing01'));
+});
+
+test('direct DNS checks distinguish protected names and a residual legacy role grant', () => {
+  const snapshot=structuredClone(compiled);
+  const result=checkEmployeeCapabilities(snapshot);
+  for (const label of ['protected record 1 create','protected record 1 update','protected record 1 delete','mixed record batch'])
+    assert.equal(byLabel(result,label).decision,'explicitDeny',label);
+  assert.equal(byLabel(result,'nested child record').decision,'allowed');
+  inline(snapshot).push({ Effect:'Allow', Action:'iam:PassRole', Resource:'arn:aws:iam::*:role/factory/*/dns/*' });
+  assert.equal(byLabel(checkEmployeeCapabilities(snapshot),'legacy DNS pass role').issue,'missingProtection');
 });

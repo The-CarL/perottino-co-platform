@@ -28,11 +28,15 @@ export function projectDataStatements({ account, region, scope, tags }) {
   const fs = arn('elasticfilesystem', 'file-system/*');
   const point = arn('elasticfilesystem', 'access-point/*');
   const cluster = arn('rds', 'cluster:' + database + '*');
-  const writer = arn('rds', 'db:' + database + '*');
-  // Only for the two reserved name ranges. Tag-on-create can be authorized
-  // before resource tags exist, but conflicting ownership must fail closed.
+  const instance = arn('rds', 'db:' + database + '*');
+  const groups = ['subgrp', 'pg', 'cluster-pg', 'og'].map(type => arn('rds', type + ':' + database + '*'));
+  const databases = [cluster, instance, ...groups];
+  const defaults = ['pg:default.*', 'cluster-pg:default.*', 'og:default:*'].map(id => arn('rds', id));
   const tagCreation = { StringEquals: request, StringEqualsIfExists: existing };
-  const postgres = { 'rds:DatabaseEngine': 'aurora-postgresql' };
+  const changes = { StringEquals: existing, StringEqualsIfExists: request };
+  const deny = (Action, Condition) => ({ Effect:'Deny', Action, Resource:'*', ...(Condition && { Condition }) });
+  const databaseCreate = ['rds:CreateDBCluster', 'rds:CreateDBInstance'];
+  const groupCreate = actions('rds', 'CreateDBSubnetGroup CreateDBParameterGroup CreateDBClusterParameterGroup CreateOptionGroup');
 
   return [
     allow(['cognito-idp:ListUserPools', 'rds:DescribeDBEngineVersions', 'rds:DescribeOrderableDBInstanceOptions'], '*',
@@ -60,7 +64,12 @@ export function projectDataStatements({ account, region, scope, tags }) {
     allow('elasticfilesystem:TagResource', [fs, point], {
       StringEquals: { ...request, 'elasticfilesystem:CreateAction': ['CreateFileSystem','CreateAccessPoint'] },
     }),
-    allow('elasticfilesystem:CreateAccessPoint', fs, { StringEquals: { ...request, ...existing } }),
+    // The file system is the parent authorized for access-point creation.
+    // Keep root, policy, replication and VPC attachment changes outside the role.
+    allow('elasticfilesystem:*', [fs, point], changes),
+    deny(actions('elasticfilesystem', 'ClientRootAccess *FileSystemPolicy *Replication* *MountTarget* CreateTags DeleteTags UntagResource')),
+    deny('elasticfilesystem:TagResource', { Null: { 'elasticfilesystem:CreateAction': 'true' } }),
+    allow(actions('elasticfilesystem-endpoint', 'ClientMount ClientWrite'), [fs, point], owned),
 
     // No replicas, external source, key management, rotation roles or policy writes.
     allow('secretsmanager:CreateSecret', secret, {
@@ -69,33 +78,35 @@ export function projectDataStatements({ account, region, scope, tags }) {
     }),
     allow('secretsmanager:TagResource', secret, tagCreation),
 
-    // Restrict RDS to the VPC-free Aurora PostgreSQL Express path. Never allow
-    // selecting a subnet group, changing network settings or provisioning a
-    // standalone DB. The parameter/option group references are AWS defaults.
-    allow('rds:CreateDBCluster', [cluster, writer, arn('rds','cluster-pg:default.aurora-postgresql*'),
-      arn('rds','og:default:aurora-postgresql*')], {
-      StringEquals: { ...request, ...postgres },
-      Bool: { 'rds:VpcNetworkingEnabled': 'false', 'rds:StorageEncrypted': 'true' },
-    }),
-    allow('rds:CreateDBInstance', writer, {
-      StringEquals: { ...request, ...postgres, 'rds:DatabaseClass': 'db.serverless' },
-      BoolIfExists: { 'rds:Vpc': 'false', 'rds:PubliclyAccessible': 'false' },
-    }),
-    // The cluster dependency has no instance-class condition. Express creates
-    // its writer and enables its IAM-only gateway during cluster creation.
-    allow('rds:CreateDBInstance', cluster, tagCreation),
-    allow('rds:EnableInternetAccessGateway', cluster),
-    allow('rds:AddTagsToResource', [cluster,writer], tagCreation),
+    allow(actions('secretsmanager', 'DescribeSecret PutSecretValue GetSecretValue ListSecretVersionIds ' +
+      'UpdateSecretVersionStage DeleteSecret RestoreSecret'), secret, owned),
 
-    // EFS Endpoints only. No mount-target ENIs in an existing VPC. Data access
-    // requires IAM + TLS with a compatible regional mount helper.
-    allow([
-      ...actions('elasticfilesystem','CreateMountSession ClientMount ClientWrite Describe* DeleteFileSystem ' +
-        'DeleteAccessPoint ListTagsForResource PutLifecycleConfiguration'),
-      ...actions('elasticfilesystem-endpoint','ClientMount ClientWrite'),
-      ...actions('secretsmanager','DescribeSecret PutSecretValue GetSecretValue ListSecretVersionIds UpdateSecretVersionStage DeleteSecret RestoreSecret'),
-      ...actions('rds','DescribeDB* DeleteDBCluster DeleteDBInstance ListTagsForResource'),
-      'rds-db:connect',
-    ], [fs, point, secret, cluster, writer, arn('rds-db','dbuser:cluster-*/postgres')], owned),
+    // Employees choose the engine and size. The reserved namespace covers
+    // standalone instances, clusters, their writers and new network groups.
+    // Default engine configuration groups are dependencies only.
+    allow(databaseCreate, [cluster, instance], {
+      ...tagCreation, Bool: { 'rds:StorageEncrypted': 'true' },
+      BoolIfExists: { 'rds:PubliclyAccessible': 'false' },
+    }),
+    // Aurora writers inherit their cluster's encryption and cannot submit
+    // StorageEncrypted. Never apply that exception to standalone instances.
+    allow('rds:CreateDBInstance', [cluster, instance], {
+      ...tagCreation, StringLike: { 'rds:DatabaseEngine': 'aurora*' },
+      Null: { 'rds:StorageEncrypted': 'true' }, BoolIfExists: { 'rds:PubliclyAccessible': 'false' },
+    }),
+    allow(databaseCreate, defaults, { StringEquals: request }),
+    allow(groupCreate, groups, tagCreation),
+    allow('rds:AddTagsToResource', databases, tagCreation),
+    allow('rds:*', databases, { ...changes, BoolIfExists: {
+      'rds:PubliclyAccessible': 'false', 'rds:StorageEncrypted': 'true',
+    } }),
+    // The wildcard must not bypass required creation tags on owned parents.
+    ...Object.entries(request).map(([key, value]) =>
+      deny([...databaseCreate, ...groupCreate, 'elasticfilesystem:CreateAccessPoint'], {
+        StringNotEquals: { [key]: value },
+      })),
+    deny(actions('rds', 'RemoveTagsFromResource *Snapshot* *Replica* *GlobalCluster* *BlueGreenDeployment* ' +
+      'Restore* StartExportTask AddRoleToDB* RemoveRoleFromDB* EnableVpcNetworking')),
+    allow('rds-db:connect', arn('rds-db','dbuser:cluster-*/postgres'), owned),
   ];
 }

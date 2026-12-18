@@ -6,7 +6,7 @@ The [lifecycle tests](../test/project-lifecycle.test.mjs) exercise representativ
 node --test test/project-{lifecycle,permissions,compute,data,events,services}.test.mjs
 ```
 
-The [employee access checks](EMPLOYEE-AWS-ACCESS.md) require direct employee evidence. The deployment role can verify a result separately.
+The [employee access checks](EMPLOYEE-AWS-ACCESS.md) require direct employee evidence. The deployment role can verify a result separately. For the [four employee policy families](EMPLOYEE-AWS-ACCESS.md#employee-policy-families), compare broad workload operations with explicit denials on protected resources. Include API Gateway v2, CodeBuild, ECS, EC2, RDS, protected child DNS names and mixed record batches. Report missing live coverage separately.
 
 ## What the tests cover
 
@@ -53,4 +53,4 @@ Before claiming a hosted result, verify the deployed documents and [run the IAM 
 
 Use the [release smoke command](DELIVERY.md#policy-capacity-and-rollout) on the exact hosted revision. Simulate task registration, employee role passing, cluster and service tagging, service placement, inventory, retirement and deletion as separate actions. Treat missing or conflicting boundary detail for an expected allow as incomplete. Record unrelated-resource controls with missing context separately from a verified deny. Retain the response counts and exception categories privately.
 
-Before retiring an ECS revision, verify the exact tagged revision, task roles, owned service references, deployments, scheduled launches and active tasks. Include zero-scale services. If the inventory is incomplete or deregistration is denied, retain the revision for reconciliation. Keep service-linked role lookup failures separate from confirmed service creation failures. Check the DNS role separately from the employee’s direct discovery rights.
+Before retiring an ECS revision, verify the exact tagged revision, task roles, owned service references, deployments, scheduled launches and active tasks. Include zero-scale services. If the inventory is incomplete or deregistration is denied, retain the revision for reconciliation. Keep service-linked role lookup failures separate from confirmed service creation failures. Verify direct employee DNS discovery and changes independently of any legacy CloudFormation role.

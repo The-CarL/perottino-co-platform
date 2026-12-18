@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { WORKER_POLICY_LIMIT } from '../infra/project-permissions.mjs';
 
 const roleIds = ['WorkerRole', 'ExecutionRole', 'ManagerRole', 'ProjectRuntimeRole', 'ApplicationEcsExecutionRole',
   'ApplicationEcsTaskRole', 'ApplicationCodeBuildRole', 'ApplicationStatesRole'];
@@ -39,14 +40,16 @@ function rules(documents) {
   for (const doc of documents) {
     requireValue(doc?.Version === '2012-10-17' && list(doc.Statement).length);
     for (const s of list(doc.Statement)) {
+      const exclusion = record(s) && Object.hasOwn(s,'NotResource');
       requireValue(record(s) && Object.hasOwn(result, s.Effect) &&
-        Object.keys(s).every(k => ['Effect', 'Action', 'Resource', 'Condition', 'Sid'].includes(k)) &&
-        list(s.Action).length && list(s.Resource).length, 'Unsupported employee IAM statement.');
+        Object.keys(s).every(k => ['Effect', 'Action', 'Resource', 'NotResource', 'Condition', 'Sid'].includes(k)) &&
+        (!exclusion || (s.Effect==='Deny' && !Object.hasOwn(s,'Resource') && typeof s.NotResource==='string')) &&
+        list(s.Action).length && list(s.Resource ?? s.NotResource).length, 'Unsupported employee IAM statement.');
       const condition = s.Condition === undefined ? null : digest(conditions(s.Condition));
-      for (const target of list(s.Resource)) {
+      for (const target of list(s.Resource ?? s.NotResource)) {
         requireValue((typeof target === 'string' && target.length) || record(target));
-        const scope = record(target) ? 'expression' : target === '*' ? 'all' : /[*?]/.test(target) ? 'pattern' : 'exact';
-        const resource = digest(target);
+        const scope = exclusion ? 'except' : record(target) ? 'expression' : target === '*' ? 'all' : /[*?]/.test(target) ? 'pattern' : 'exact';
+        const resource = digest(exclusion ? { NotResource:target } : target);
         for (const action of list(s.Action)) {
           requireValue(typeof action === 'string' && /^(?:\*|[a-z0-9-]+:[a-z0-9*?]+)$/i.test(action));
           result[s.Effect].set(json([action.toLowerCase(), resource, condition]), { action, scope, resource, condition });
@@ -62,7 +65,7 @@ function snapshot({ template, policies, obligations }) {
   const worker = resources?.WorkerRole?.Properties;
   const attached = worker?.ManagedPolicyArns;
   requireValue(resources?.WorkerRole?.Type === 'AWS::IAM::Role' && /^\/factory\/[a-z0-9-]+\/$/.test(worker?.Path) &&
-    Array.isArray(policies) && Array.isArray(attached) && attached.length > 0 && attached.length <= 10 &&
+    Array.isArray(policies) && Array.isArray(attached) && attached.length > 0 && attached.length <= WORKER_POLICY_LIMIT &&
     new Set(attached).size === attached.length && Array.isArray(worker.Policies) && worker.Policies.length);
   requireValue(json(resources.WorkerTask?.Properties?.TaskRoleArn) === json({ 'Fn::GetAtt': ['WorkerRole', 'Arn'] }),
     'Task does not reference the employee role.');
@@ -80,6 +83,11 @@ function snapshot({ template, policies, obligations }) {
   const account = attached[0].split(':')[4];
   requireValue(attached.every(arn => arn.split(':')[4] === account));
   const workerRules = rules([...documents, ...worker.Policies.map(p => p.PolicyDocument)]);
+  const { ProtectedResourceArns:inventory=[] }=resources.WorkerRole.Metadata ?? {};
+  requireValue(Array.isArray(inventory) && new Set(inventory).size===inventory.length &&
+    inventory.every(arn=>typeof arn==='string' && arn.startsWith('arn:aws:') && !/[*?]/.test(arn) &&
+      workerRules.Deny.has(json(['*',digest(arn),null]))),
+    'Protected resource inventory is invalid or missing unconditional worker denies.');
   const roles = new Map();
   for (const id of roleIds) {
     const role = resources[id];
@@ -90,7 +98,7 @@ function snapshot({ template, policies, obligations }) {
       identity: digest([p.Path, p.RoleName]), boundary: digest(p.PermissionsBoundary),
       trust: digest(p.AssumeRolePolicyDocument), attachments: digest([...(p.ManagedPolicyArns ?? [])].sort()),
       // The worker's inline grants are included in the normalized comparison.
-      ...(id === 'WorkerRole' ? {} : { inline: digest(p.Policies ?? []) }),
+      ...(id === 'WorkerRole' ? { inventory: digest([...inventory].sort()) } : { inline: digest(p.Policies ?? []) }),
     });
   }
   const rows = new Map();

@@ -26,11 +26,11 @@ test('compute grants are exact regional project resources, never platform cluste
   }
   for (const { Effect, Action, Resource, Condition } of statements) {
     if (Effect === 'Deny') {
-      for (const a of [Action].flat()) assert.match(a, /^ecs:[A-Za-z*]+$/);
+      for (const a of [Action].flat()) assert.match(a, /^(?:codebuild|ecs):[A-Za-z*]+$/);
       continue;
     }
     assert.equal(Effect, 'Allow');
-    for (const a of [Action].flat()) assert.match(a, /^(?:(?:codebuild|ecs|logs):[A-Za-z]+|ecs:(?:Describe|List)?\*)$/);
+    for (const a of [Action].flat()) assert.match(a, /^(?:(?:codebuild|ecs|logs):[A-Za-z]+|(?:codebuild|ecs):\*)$/);
     if (Resource === '*') {
       if (Condition.ArnLike) assert.deepEqual(Action, ['ecs:ListTasks', 'ecs:ListServices']);
       else {
@@ -53,7 +53,8 @@ test('compute grants are exact regional project resources, never platform cluste
   }
 });
 
-test('project creation and per-build overrides constrain roles, sources, capacity and privilege', () => {
+test('the employee chooses build image and compute while roles, sources and privileges remain scoped', () => {
+  assert.ok(statements.some(s => s.Action === 'codebuild:*' && s.Effect === 'Allow'));
   const role = 'arn:aws:iam::' + account + ':role/factory/' + scope + '/work/' + prefix + 'ci';
   const build = { 'codebuild:serviceRole': role, 'codebuild:environment.type': 'LINUX_CONTAINER',
     'codebuild:environment.computeType': 'BUILD_GENERAL1_SMALL', 'codebuild:environment.privilegedMode': 'false',
@@ -61,32 +62,36 @@ test('project creation and per-build overrides constrain roles, sources, capacit
   const rejected = {
     'serviceRole': role.replace('/work/', '/platform/'), 'source.location': 'https://example.com/other.git',
     'source.auth.type': 'CODECONNECTIONS', 'source.insecureSsl': 'true', 'secondarySources': 'true',
-    'environment.fleet.fleetArn': 'other', 'environment.type': 'LINUX_GPU_CONTAINER', 'environment.privilegedMode': 'true',
-    'environment.registryCredential': 'true', 'environment.computeType': 'BUILD_GENERAL1_2XLARGE',
-    'environment.image': 'other/repository', 'encryptionKey': 'alias/other',
+    'environment.fleet.fleetArn': 'other', 'environment.privilegedMode': 'true',
+    'environment.registryCredential': 'true', 'encryptionKey': 'alias/other',
+    'vpcConfig': 'true', 'vpcConfig.vpcId': 'vpc-other', 'buildBatchConfig': 'true',
+    'fileSystemLocations.location': 'fs-other',
   };
-  for (const [action, required] of [['codebuild:CreateProject', request], ['codebuild:StartBuild', owned]]) {
+  for (const [action, required] of [['codebuild:CreateProject', request], ['codebuild:StartBuild', owned],
+    ['codebuild:UpdateProject', { ...request, ...owned }]]) {
     assert.ok(allowed(action, code, { ...required, ...build }));
+    assert.ok(allowed(action, code, { ...required, ...build, 'codebuild:environment.type': 'ARM_CONTAINER',
+      'codebuild:environment.computeType': 'BUILD_GENERAL1_2XLARGE', 'codebuild:environment.image': 'public.ecr.aws/test/build',
+      'codebuild:environment.computeConfiguration': 'true' }));
     const installedRole = role.replace(prefix + 'ci', 'ApplicationCodeBuildRole-123456');
     assert.ok(allowed(action, code, { ...required, ...build, 'codebuild:serviceRole': installedRole }));
     for (const other of [installedRole.replace(scope, 'other'), installedRole.replace(account, '222222222222')]) {
       assert.ok(!allowed(action, code, { ...required, ...build, 'codebuild:serviceRole': other }));
     }
-    for (const k of Object.keys(required)) assert.ok(!allowed(action, code, { ...build, ...required, [k]: undefined }));
+    for (const k of Object.keys(required)) {
+      assert.ok(!allowed(action, code, { ...build, ...required, [k]: undefined }), k);
+      assert.ok(!allowed(action, code, { ...build, ...required, [k]: 'foreign' }), k);
+    }
     for (const [key, value] of Object.entries(rejected)) {
       assert.ok(!allowed(action, code, { ...build, ...required, ['codebuild:' + key]: value }), action + ' ' + key);
     }
   }
-  for (const key of ['vpcConfig', 'vpcConfig.vpcId', 'buildBatchConfig', 'fileSystemLocations.location',
-    'environment.computeConfiguration']) {
-    assert.ok(!allowed('codebuild:CreateProject', code, { ...request, ...build, ['codebuild:' + key]: 'true' }), key);
-  }
   assert.ok(allowed('codebuild:StartBuild', code, owned));
-  for (const op of ['BatchGetBuilds', 'BatchDeleteBuilds', 'ListBuildsForProject', 'StopBuild', 'DeleteProject']) {
+  for (const op of ['BatchGetBuilds', 'BatchDeleteBuilds', 'ListBuildsForProject', 'StopBuild', 'RetryBuild', 'DeleteProject']) {
     assert.ok(allowed('codebuild:' + op, code, owned));
     assert.ok(!allowed('codebuild:' + op, code, request));
   }
-  for (const op of ['UpdateProject', 'UpdateProjectVisibility', 'CreateWebhook', 'RetryBuild', 'StartBuildBatch',
+  for (const op of ['UpdateProjectVisibility', 'CreateWebhook', 'StartBuildBatch',
     'ImportSourceCredentials', 'PutResourcePolicy']) assert.ok(!allowed('codebuild:' + op, code, { ...owned, ...request }));
 });
 
@@ -102,7 +107,7 @@ test('cluster ownership can only be established during isolated cluster creation
 });
 
 test('employees can discover and inspect a task revision through the regional AWS APIs', () => {
-  for (const op of ['ecs:DescribeTaskDefinition', 'ecs:ListClusters', 'ecs:ListAccountSettings',
+  for (const op of ['ecs:DescribeTaskDefinition', 'ecs:DescribeCapacityProviders', 'ecs:ListClusters', 'ecs:ListAccountSettings',
     'ecs:ListTaskDefinitions', 'ecs:ListTaskDefinitionFamilies', 'codebuild:ListProjects', 'codebuild:ListBuilds',
     'codebuild:ListCuratedEnvironmentImages']) {
     assert.ok(allowed(op, '*', { 'aws:RequestedRegion': region }), op);
@@ -120,12 +125,22 @@ test('name-scoped reads work before tags propagate and exclude platform resource
   }
 });
 
+test('inspect generated service revisions and deployments only under the owned cluster and service', () => {
+  for (const [action, kind] of [['DescribeServiceRevisions','service-revision'], ['DescribeServiceDeployments','service-deployment']]) {
+    const child = service.replace(':service/', ':' + kind + '/') + '/123';
+    assert.ok(allowed('ecs:' + action, child, {}));
+    for (const other of [child.replace(prefix,'other-'), child.replace(prefix + 'socket','personal'),
+      child.replace(account,'222222222222'), child.replace(region,'us-west-2')]) {
+      assert.ok(!allowed('ecs:' + action, other, owned));
+    }
+  }
+});
+
 test('broad ECS operations apply only to owned application ARNs', () => {
   assert.ok(statements.some(s => s.Action === 'ecs:*' && s.Effect === 'Allow'));
   const deployment = service.replace(':service/', ':service-deployment/') + '/123';
-  const revision = service.replace(':service/', ':service-revision/') + '/123';
-  for (const [action, arn] of [['UpdateClusterSettings', cluster], ['ListServiceDeployments', service],
-    ['DescribeExpressGatewayService', service], ['DescribeServiceRevisions', revision],
+  for (const [action, arn] of [['UpdateCluster', cluster], ['UpdateClusterSettings', cluster], ['ListServiceDeployments', service],
+    ['DescribeExpressGatewayService', service],
     ['StopServiceDeployment', deployment], ['GetTaskProtection', task],
     ['UpdateTaskProtection', task], ['StopTask', task], ['DeleteTaskDefinitions', definition]]) {
     assert.ok(allowed('ecs:' + action, arn, owned), action);
@@ -142,7 +157,7 @@ test('broad ECS operations apply only to owned application ARNs', () => {
     'CreateExpressGatewayService', 'UpdateExpressGatewayService', 'DeleteExpressGatewayService',
     'CreateTaskSet', 'UpdateTaskSet',
     'UpdateServicePrimaryTaskSet', 'RegisterContainerInstance', 'DeregisterContainerInstance', 'SubmitTaskStateChange',
-    'UpdateCluster', 'PutClusterCapacityProviders', 'UntagResource', 'TagResource']) {
+    'PutClusterCapacityProviders', 'UntagResource', 'TagResource']) {
     for (const arn of [cluster, task, service, definition]) {
       assert.ok(!allowed('ecs:' + action, arn, { ...owned, ...request, 'ecs:task-definition': definition }), action);
     }
@@ -241,20 +256,37 @@ test('standalone launches require a tagged workload revision, workload cluster a
   }
   for (const [op, resource] of [['DeregisterTaskDefinition','*'],['StartTask',definition],['ExecuteCommand',task],
     ['CreateExpressGatewayService',service],['RegisterContainerInstance',cluster],['PutClusterCapacityProviders',cluster],
-    ['UpdateCluster',cluster],['TagResource',service],['UntagResource',service]]) {
+    ['TagResource',service],['UntagResource',service]]) {
     assert.ok(!allowed('ecs:' + op, resource, launch, policy), op);
   }
-  assert.ok(!allowed('ecs:RegisterTaskDefinition', definition,
-    { ...request, 'ecs:compute-compatibility':['EC2','FARGATE'] }, policy));
 });
 
-test('employees register only tagged, unprivileged Fargate revisions and can operate their own services', () => {
+test('capacity strategies admit built-ins and reject all mixed or foreign provider references', () => {
+  const binding = { 'ecs:cluster':cluster, 'ecs:task-definition':definition };
+  const roles = [['CreateCluster',cluster,request], ['UpdateCluster',cluster,owned],
+    ['PutClusterCapacityProviders',cluster,owned], ['CreateService',service,{ ...request, ...binding }],
+    ['UpdateService',service,{ ...owned, ...binding }], ['RunTask',definition,{ ...owned, ...request, ...binding }]];
+  const onDemand = arn('ecs','capacity-provider/FARGATE');
+  const spot = arn('ecs','capacity-provider/FARGATE_SPOT');
+  for (const [action, resource, context] of roles) {
+    const use = values => allowed('ecs:' + action, resource, { ...context, 'ecs:capacity-provider':values });
+    assert.ok(use([onDemand,spot]), action);
+    assert.ok(!use([onDemand,arn('ecs','capacity-provider/personal')]), action);
+    assert.ok(!use([spot.replace(account,'222222222222')]), action);
+    assert.ok(!use([spot.replace(region,'eu-west-1')]), action);
+  }
+  assert.ok(!allowed('ecs:UpdateCluster',cluster,{ ...owned, 'ecs:namespace':'external' }));
+  assert.ok(!allowed('ecs:UpdateCluster',cluster,{ ...owned, 'ecs:fargate-ephemeral-storage-kms-key':'external' }));
+  assert.ok(!allowed('ecs:PutClusterCapacityProviders',cluster,owned));
+});
+
+test('employees choose compute compatibility on tagged, unprivileged application revisions', () => {
   const context = { ...request, 'ecs:compute-compatibility': ['FARGATE'] };
   assert.ok(allowed('ecs:RegisterTaskDefinition', definition, context));
   assert.ok(allowed('ecs:TagResource', definition, { 'ecs:CreateAction': 'RegisterTaskDefinition' }));
   assert.ok(!allowed('ecs:TagResource', definition, context));
   for (const values of [undefined, [], ['FARGATE', 'EC2'], ['MANAGED_INSTANCES']]) {
-    assert.ok(!allowed('ecs:RegisterTaskDefinition', definition, { ...context, 'ecs:compute-compatibility': values }));
+    assert.ok(allowed('ecs:RegisterTaskDefinition', definition, { ...context, 'ecs:compute-compatibility': values }));
   }
   for (const key of Object.keys(request)) assert.ok(!allowed('ecs:RegisterTaskDefinition', definition, { ...context, [key]: undefined }));
   assert.ok(!allowed('ecs:RegisterTaskDefinition', definition, { ...context, 'ecs:privileged': 'true' }));

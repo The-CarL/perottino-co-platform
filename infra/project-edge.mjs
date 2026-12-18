@@ -71,10 +71,11 @@ export function projectCertificateTemplate(config, provenance) {
   };
 }
 
-// CloudFront and ACM require a tag permission on an AWS-generated ID during
-// creation. Neither has a create-only condition for that permission. Letting
-// a worker tag unowned IDs would allow adoption of unrelated resources.
-// UpdateDistribution can also change the entire alias set and certificate.
+// RequestCertificate can constrain domain names, but AddTagsToCertificate
+// cannot distinguish a new ID from an existing untagged certificate. Likewise,
+// TagResource on a generated distribution ID can adopt an existing distribution.
+// UpdateDistribution also replaces aliases and certificate references without
+// enforcing our hosted-zone boundary. Keep both grants scoped to existing uses.
 export function projectEdgeStatements(options) {
   const { account, domain } = options;
   if (domain === undefined) return [];

@@ -118,8 +118,7 @@ test('decline unverified inputs, policy changes, digest drift and quotas instead
   assert.ok(!allows(dns,'route53:ChangeResourceRecordSets',child,{...ctx,'route53:ChangeResourceRecordSetsActions':['UPSERT']}));
 });
 
-function upgradeInput() {
-  const Previous = source();
+function upgradeInput(Previous = source()) {
   Previous.Role.RoleId = 'AROA123456789EXAMPLE';
   Previous.Policy.PolicyId = 'ANPA123456789EXAMPLE';
   const discovery = render(Previous).Resources.WorkerBoundary.Properties;
@@ -166,6 +165,80 @@ test('direct DNS upgrade independently reconstructs the installed worker boundar
   assert.ok(!allows(dns,'route53:ChangeResourceRecordSets',parent,ctx));
   assert.ok(!allows(dns,'route53:ChangeResourceRecordSets',child,
     { ...ctx, 'route53:ChangeResourceRecordSetsActions':['DELETE'] }));
+});
+
+test('reviewed child-zone access stays on the verified employee boundary and preserves DNS protections', () => {
+  const fixture=upgradeInput();
+  const reserved='game.'+config.projectDns.domain, app='play.'+config.projectDns.domain;
+  fixture.destination.projectDns={...config.projectDns,protectedRecords:[reserved]};
+  const before=structuredClone(fixture);
+  const result=upgrade(fixture);
+  assert.deepEqual(fixture,before);
+  assert.equal(result.Metadata.SourcePolicy,config.permissionsBoundaryArn);
+  assert.equal(result.Metadata.PreviousPolicy,fixture.input.Policy.Arn);
+  assert.equal(result.Metadata.WorkerRoleId,fixture.input.Role.RoleId);
+  const policy=result.Resources.WorkerBoundary.Properties.PolicyDocument;
+  assert.ok(JSON.stringify(policy).length<=6144);
+  assert.ok(!JSON.stringify(policy).includes(parent));
+  for (const rule of fixture.input.PolicyVersion.Document.Statement) {
+    assert.ok(policy.Statement.some(s=>JSON.stringify(s)===JSON.stringify(rule)));
+  }
+  const dns=policy.Statement.filter(s=>[s.Action].flat().some(a=>a?.startsWith('route53:')));
+  assert.ok(dns.some(s=>s.Sid==='ProtectDNS' && s.Effect==='Deny'));
+  const names='route53:ChangeResourceRecordSetsNormalizedRecordNames';
+  const types='route53:ChangeResourceRecordSetsRecordTypes';
+  const actions='route53:ChangeResourceRecordSetsActions';
+  const ctx={ [names]:[app], [types]:['A'], [actions]:['CREATE','UPSERT','DELETE'] };
+  const change=(patch={},resource=child)=>allows(dns,'route53:ChangeResourceRecordSets',resource,{...ctx,...patch});
+  assert.ok(change());
+  assert.ok(!change({},parent));
+  for (const key of [names,types,actions]) {
+    assert.ok(!change({[key]:undefined}));
+    assert.ok(!change({[key]:[]}));
+  }
+  for (const name of [reserved,config.projectDns.domain,'_validation.'+app,'\\052.'+app])
+    assert.ok(!change({[names]:[app,name]}));
+  assert.ok(!change({[types]:['A','NS']}));
+  assert.ok(!change({[actions]:['UPDATE']}));
+  assert.throws(()=>upgrade({...fixture,destination:{...fixture.destination,projectDns:config.projectDns}}),/review required/);
+});
+
+test('a near-capacity discovery review upgrades without losing protected inventory or repeating validation names', () => {
+  const previous=source(), rules=previous.PolicyVersion.Document.Statement;
+  // Synthetic administration denies and a large protected inventory. The
+  // installed review must still reconstruct byte for byte before compaction.
+  rules.find(s=>[s.Action].flat().includes('organizations:*')).Action.push(
+    'autoscaling:StartInstanceRefresh','servicecatalog:UpdateConstraint',
+    'servicecatalog:UpdateProvisionedProduct','servicecatalog:ExecuteProvisionedProduct*',
+    'ssm:CreateAssociation*','ssm:UpdateAssociation','ssm:StartAssociationsOnce',
+    'ssm:RegisterTaskWithMaintenanceWindow','ssm:UpdateMaintenanceWindowTask');
+  rules.find(s=>s.NotResource).Action.push('ssm:*teDocument*','ssm:ModifyDocumentPermission','ssm:StartAutomationExecution');
+  const inventory={...protect,Resource:Array.from({length:32},(_,i)=>
+    'arn:aws:s3:::protected-example-'+i+'/'+String(i).padStart(48,'0'))};
+  rules.push(inventory);
+  const size=doc=>JSON.stringify(doc).length;
+  const discovery=()=>render(previous).Resources.WorkerBoundary.Properties.PolicyDocument;
+  inventory.Resource[0]+='a'.repeat(5726-size(discovery()));
+  const fixture=upgradeInput(previous);
+  assert.equal(size(fixture.input.PolicyVersion.Document),5726);
+  const protectedRecords=['reserved.'+config.projectDns.domain,
+    ...Array.from({length:20},(_,i)=>'_validation'+i+'.'+config.projectDns.domain)];
+  fixture.destination.projectDns={...config.projectDns,protectedRecords};
+  const result=upgrade(fixture).Resources.WorkerBoundary.Properties.PolicyDocument;
+  assert.ok(size(result)<=6144);
+  assert.ok(result.Statement.some(s=>JSON.stringify(s)===JSON.stringify(inventory)));
+  for (const service of ['autoscaling','ssm','servicecatalog'])
+    assert.ok(result.Statement.some(s=>s.Effect==='Deny' && !s.Condition && s.Resource==='*' &&
+      [s.Action].flat().includes(service+':*')));
+  const dns=result.Statement.filter(s=>[s.Action].flat().some(a=>a?.startsWith('route53:')));
+  const names='route53:ChangeResourceRecordSetsNormalizedRecordNames';
+  const context={ [names]:['app.'+config.projectDns.domain],
+    'route53:ChangeResourceRecordSetsRecordTypes':['CNAME'],'route53:ChangeResourceRecordSetsActions':['UPSERT'] };
+  assert.ok(allows(dns,'route53:ChangeResourceRecordSets',child,context));
+  for(const name of protectedRecords)
+    assert.ok(!allows(dns,'route53:ChangeResourceRecordSets',child,{...context,[names]:[...context[names],name]}));
+  fixture.input.PolicyVersion.Document.Statement.pop();
+  assert.throws(()=>upgrade(fixture),/differs from the reviewed discovery boundary/);
 });
 
 test('rejects changes to the prior review, live shared or attached policy, worker identity and DNS scope', () => {

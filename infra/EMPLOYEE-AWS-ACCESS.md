@@ -12,6 +12,23 @@ The employee task role is the principal for project provisioning. The employee A
 
 An operator can test permissions separately on a disposable Fargate task with the same employee role. Ordinary employee requests go directly to AWS.
 
+## Employee policy families
+
+The employee task role uses four logical policy families. [The generator](project-permissions.mjs) packs each family into one or more managed policies. IAM evaluates all inline and attached statements together with the effective permissions boundary. Attachment order has no effect.
+
+| Family | What to verify on each change |
+| --- | --- |
+| `EmployeeBroadAccess` (`employee-broad-access`) | Broad discovery and service wildcards on employee workloads. Check creation, dependencies, public delivery, updates, rollback and retirement. Use service-specific conditions where AWS requires them. |
+| `ProtectExistingInfrastructure` (`employee-protect-existing`) | Preserve existing and unrelated resources with ownership checks, reserved namespaces and explicit denies for protected targets. A matching workload tag must never override a protection. |
+| `ProtectDNS` (`employee-protect-dns`) | Confine record writes to the delegated application zone. Block reserved and existing protected names and protect parent DNS and zone authority. |
+| `ProtectPlatform` (`employee-protect-platform`) | Keep the workforce, account controls, privileged roles and credentials outside employee workload authority. Preserve only intended access to shared services. |
+
+Set `protectedResourceArns` in the private hosted config to unique, exact ARNs of existing or platform resources that employees must never access. Match the account and region where applicable. Wildcards and duplicate entries are invalid. [The guard generator](employee-protection.mjs) expands supported children, including S3 objects, DynamoDB indexes, API Gateway routes and ECS services under a protected cluster. Check each remaining dependency separately.
+
+These explicit denies cover reads as well as writes on matching targets. Reserve `perottino:protected=true` for the same purpose where AWS evaluates resource tags. Keep required dependencies such as the employee API and delegated zone out of an all-action deny. Use scoped permissions for shared dependencies and protect individual records separately. Discovery operations evaluated on `*` can still expose regional metadata.
+
+For direct DNS, inventory the delegated zone and populate [`projectDns.protectedRecords`](DELIVERY.md#optional-dns-and-https). An ARN list cannot distinguish records within a hosted zone. Keep both inventories out of Git and logs. Hosted metadata contains the ARN list and employees receive the DNS reservations. Never include secrets. Review effective permissions again after any addition or change to a protected resource. The shared boundary and factory roles stay unchanged.
+
 ## What failed
 
 At `cf0ea2b` the tests and deployed policy encoded a different operating model. The table describes the historical checks, through `3e21d09`.
@@ -42,12 +59,12 @@ node --test --test-isolation=none test/project-{permissions,compute,lifecycle}.t
 | Service group | First live exercise under the worker role |
 | --- | --- |
 | CloudFormation, ECR, CodeBuild, logs and CloudWatch | Discover, build, publish, inspect logs, update, roll back and remove a workload. Verify automatic log creation and cleanup dependencies. |
-| ECS, EC2 networking, load balancing, ACM and Route 53 | Create an isolated network, workload cluster, task revision and service. Publish HTTPS on a fresh delegated name. Independently check the live version, update it, roll back and clean up. |
-| Lambda, API Gateway, SQS, SNS, EventBridge and Step Functions | Publish a function, connect a queue, deliver a synthetic event, inspect the result, update and disconnect. Check a public request and a workflow invocation. |
-| S3, DynamoDB, Cognito, Secrets Manager and supported databases | Create, use and retire isolated data and authentication resources. Cover versioned objects, encryption, backups and deletion protection on disposable fixtures. Keep unrelated data and secret values inaccessible. |
+| ECS, EC2 networking, load balancing, ACM and Route 53 | Create an isolated network, EC2 resources, workload cluster, task revision and service. Publish HTTPS on a fresh delegated name. Independently check the live version, update it, roll back and clean up. |
+| Lambda, API Gateway, SQS, SNS, EventBridge and Step Functions | Publish a function, exercise REST and API Gateway v2 endpoints, connect a queue, deliver a synthetic event, inspect the result, update and disconnect. Check a public request and a workflow invocation. |
+| S3, DynamoDB, Cognito, Secrets Manager and RDS | Create, use and retire isolated data and authentication resources. Cover versioned objects, encryption, backups and deletion protection on disposable fixtures. Keep unrelated data and secret values inaccessible. |
 | Remaining services and dependencies | Start with all 28 prefixes already represented in the [lifecycle reference](../test/project-lifecycle-reference.json). Compare with generated policies, published AWS actions and observed employee commands. Report each untested service or denied dependency with its evidence. |
 
-For DNS, authorize the delegated application zone only. Scope record changes by normalized name, type and operation, including every item in a batch. Reserve validation records, delegation, zone authority and existing protected records. Use a newly allocated subdomain for tests. Listing the parent zone is unnecessary for this exercise.
+For DNS, authorize the delegated application zone only. Scope record changes by normalized name, type and operation, including every item in a batch. Reserve validation records, delegation, zone authority and existing protected records. Reject a mixed batch if any name is protected. Exercise a fresh name and verify a disposable protected fixture stays unchanged. Listing the parent zone is unnecessary for this exercise.
 
 ## 2. Use the employee task role for application provisioning
 
@@ -128,7 +145,7 @@ The [operator proof guide](EMPLOYEE-PROOF.md) explains how to check a private ca
 
 Employees can pass installation-provided workload roles directly. When using separate service roles, verify both trust and allowed operations. Some network references in an ECS placement, queue references in a Lambda mapping and global revision deregistration require additional scrutiny. Keep any missing evidence visible in the result.
 
-Native DNS writes are opt-in at installation after checking for existing records and legacy stacks. Reserve an unused delegated prefix and, optionally, vacant exact aliases for creation only. Do not take over an occupied alias during migration. The discovery migration changes no record. A protected account or an active company never gets reset as a response to a failed check.
+Direct DNS requires a reviewed child zone and effective worker boundary. Check active legacy stacks, reserve all pre-existing names and remove the worker’s legacy DNS pass-role grant when enabling direct writes. The discovery migration changes no record. A protected account or an active company never gets reset as a response to a failed check.
 
 ## Live discovery migration
 
@@ -171,7 +188,7 @@ A historical offline rehearsal on 18 December compared the deployed `9bc89cc` ex
 | Direct operation | Branch behavior and remaining evidence |
 | --- | --- |
 | ECS service creation, scale, revision update and standalone task launch | [Direct placement](DELIVERY.md#direct-ecs-placement) supports AWS calls with matching workload names and ownership. The code includes tag-on-create permissions and inspection of owned Express services. Verify the referenced network resources and actual worker calls. |
-| Application DNS | [Upgrade the dedicated worker boundary](WORKER-BOUNDARY.md) after checking the current role, original and live policies, delegated zone, reservations and old CloudFormation stacks. Verify creation, propagation, changes and removal on a disposable reserved record. Existing records and parent DNS stay protected. |
+| Application DNS | [Upgrade the dedicated worker boundary](WORKER-BOUNDARY.md) after checking the current role, original and live policies, delegated zone, protected records and old CloudFormation stacks. Verify creation, propagation, changes and removal on a new disposable record. Existing records and parent DNS stay protected. |
 | ECS revision deregistration | AWS evaluates `ecs:DeregisterTaskDefinition` against all revisions. Granting it directly would also cover unrelated task definitions. Deletion of an inactive owned revision is a different permission. Keep retirement open in the shared account. |
 | Lambda mapping creation and tagging | Check the worker's direct creation grant, the function's queue access and the tag-on-create dependency. Report any exposure of unrelated mappings even when the owned queue works. This issue is specific to event source mappings. Ordinary function deployment and public URLs use separate grants. |
 

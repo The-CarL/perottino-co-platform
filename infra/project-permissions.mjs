@@ -1,3 +1,4 @@
+import { existingGuards, platformGuards } from './employee-protection.mjs';
 import { projectBalancingStatements } from './project-balancing.mjs';
 import { projectServiceStatements, projectServiceRuntimeStatements } from './project-services.mjs';
 import { applicationRolePassGrants, projectPassRoleStatements, projectRoleStatements, projectBoundaryStatements } from './project-roles.mjs';
@@ -15,7 +16,7 @@ const allow = (Action, Resource, Condition) => ({ Effect: 'Allow', Action, Resou
 const namespaced = (service, names) => names.split(/\s+/).map(name => service + ':' + name);
 const keyed = (type, tags) => Object.fromEntries(Object.entries(tags).map(([k, v]) => ['aws:' + type + '/' + k, v]));
 const digest = value => createHash('sha256').update(value).digest('hex').slice(0, 16);
-const inlinePlacement = s => s.Effect === 'Allow' && s.Action === 'ecs:RunTask';
+export const WORKER_POLICY_LIMIT = 20;
 
 // Reject each incorrect ownership tag independently. The permanent role policy
 // keeps these in force while the managed workload policies rotate.
@@ -133,7 +134,6 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     const context = { account, region, scope, prefix, tags };
     return combineIdentical(combineIdentical([
       ...statements, ...workloadReads, ...projectPassRoleStatements(context),
-      ...projectComputeStatements(context).filter(inlinePlacement),
     ], 'Action'), 'Resource');
   }
   const storage = [
@@ -142,7 +142,6 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow(['logs:UntagResource', 'logs:UntagLogGroup'], logs, mutable),
     // CloudFormation queries group metadata to stabilize create and deletion.
     // DescribeLogGroups has no resource-level IAM support. Reads of events do.
-
     allow(namespaced('logs', 'DeleteLogGroup DescribeLogStreams ListTagsForResource ListTagsLogGroup FilterLogEvents ' +
       'PutRetentionPolicy DeleteRetentionPolicy CreateLogStream'), logs),
     allow(namespaced('logs', 'GetLogEvents PutLogEvents DeleteLogStream'), logs + ':log-stream:*'),
@@ -174,16 +173,6 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     tag(['sqs:TagQueue', 'sns:TagResource', 'ecr:TagResource'], [queue, topic, registry]),
     allow(['sqs:UntagQueue', 'sns:UntagResource', 'ecr:UntagResource'], [queue, topic, registry], mutable),
     allow('ecr:GetAuthorizationToken', '*', regional),
-    // ELB calls both of these against the project network during provisioning.
-    allow(['ec2:GetSecurityGroupsForVpc','ec2:ValidateSecurityGroupQuotasForInterface'],
-      ['vpc','security-group'].map(t=>'arn:aws:ec2:'+region+':'+account+':'+t+'/*'), owned),
-    // Instance and volume operations stay underneath stored ownership. Network
-    // creation and placement check each referenced resource separately.
-    allow('ec2:*', ['instance','volume'].map(t=>'arn:aws:ec2:'+region+':'+account+':'+t+'/*'), owned),
-    {Effect:'Deny', Action:namespaced('ec2','DeleteTags *IamInstanceProfile* ModifyInstanceAttribute ' +
-      'ModifyInstanceMetadataOptions ModifyNetworkInterfaceAttribute AssociateAddress AttachNetworkInterface ' +
-      'AttachVolume DetachVolume DetachNetworkInterface CreateFleet AttachClassicLinkVpc'), Resource:'*'},
-
     // Existence checks run before AWS has any resource tags to test.
     allow('secretsmanager:DescribeSecret', 'arn:aws:secretsmanager:'+region+':'+account+':secret:/factory/'+scope+'/projects/*'),
     allow(['secretsmanager:ListSecrets','cognito-idp:DescribeUserPoolDomain'], '*', regional),
@@ -192,7 +181,7 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
       'arn:aws:iam::'+account+':role/aws-service-role/elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing',
     ]),
   ];
-  const rest = 'arn:aws:apigateway:' + region + '::/restapis';
+  const apis = ['restapis','apis'].map(path=>'arn:aws:apigateway:' + region + '::/' + path);
   const machine = app('states', 'stateMachine:');
   const groups = [logs, app('logs','log-group:/aws/codebuild/'), app('logs','log-group:/ecs/')];
   const deny = (Action, Resource, Condition) => ({Effect:'Deny', Action, Resource, ...(Condition && {Condition})});
@@ -211,10 +200,15 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow('cloudformation:*', stack, { ...owned, ...noRole }),
     deny('cloudformation:UntagResource',stack,
       {'ForAnyValue:StringEqualsIgnoreCase':{'aws:TagKeys':Object.keys(tags)}}),
-    // REST API child resources inherit the API tags. Exclude account, domain and
-    // VPC link paths, which are not part of a project REST API.
-    allow('apigateway:POST', rest, create),
-    allow('apigateway:*', rest + '/*', owned),
+    // REST, HTTP and WebSocket APIs. Account settings, domain mappings and
+    // unrelated APIs remain outside these resources.
+    allow('apigateway:POST', apis, create),
+    allow('apigateway:*', apis.map(arn=>arn+'/*'), owned),
+    allow('apigateway:GET', apis),
+    allow('dynamodb:*', table+'/index/*', owned),
+    allow('logs:CreateLogGroup', app('logs','log-group:'), create),
+    tag('logs:TagResource',app('logs','log-group:')),
+    allow('logs:*',app('logs','log-group:'),owned),
     deny('lambda:AddPermission', fn,
       {StringNotEquals:{'lambda:Principal':['*','apigateway.amazonaws.com','events.amazonaws.com']}}),
     deny(['lambda:PutResourcePolicy','lambda:DeleteResourcePolicy','lambda:EnableReplication','lambda:DisableReplication',
@@ -226,7 +220,7 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     deny(['lambda:UntagResource','dynamodb:UntagResource','ecr:UntagResource','logs:UntagResource','logs:UntagLogGroup',
       'sqs:UntagQueue','sns:UntagResource','states:UntagResource','s3:UntagResource','elasticloadbalancing:RemoveTags'],
       '*',{'ForAnyValue:StringEqualsIgnoreCase':{'aws:TagKeys':Object.keys(tags)}}),
-    deny([...(projectDns?.nativeRecords ? [] : ['route53:Change*']),'route53:Delete*','route53:Create*','route53:Update*','route53domains:*','route53resolver:*'], '*'),
+    deny([...(projectDns?.nativeRecords || projectDns?.protectedRecords !== undefined ? [] : ['route53:Change*']),'route53:Delete*','route53:Create*','route53:Update*','route53domains:*','route53resolver:*'], '*'),
   ];
   return { prefix, bucketPrefix, tags, runtimeData: [...ddbData, ...objects, ...messages], artifacts: objects, runtimeStatements, workerStatements, inspection, storage, services, publicApi };
 }
@@ -236,6 +230,8 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
 function combineIdentical(statements, field) {
   const groups = new Map();
   for (const item of statements) {
+    // An exclusion is a single complement set. Never merge exclusions.
+    if (item.NotResource) { groups.set(item,item); continue; }
     const { [field]: values, ...rest } = item;
     const key = JSON.stringify(rest);
     const prior = groups.get(key);
@@ -250,7 +246,10 @@ export function managedPolicy(options, purpose, Statement) {
   const {scope, account} = options;
   const document = { Version: '2012-10-17', Statement };
   if (!Array.isArray(Statement) || Statement.some(s=>!s || !['Allow','Deny'].includes(s.Effect) ||
-    !['Action','Resource'].every(key=>[s[key]].flat().length && [s[key]].flat().every(value=>
+    (Object.hasOwn(s,'NotResource') && (s.Effect!=='Deny' || Object.hasOwn(s,'Resource') ||
+      s.Action!=='route53:ChangeResourceRecordSets' || typeof s.NotResource!=='string' ||
+      !/^arn:aws:route53:::hostedzone\/Z[A-Z0-9]{5,32}$/.test(s.NotResource))) ||
+    !['Action',Object.hasOwn(s,'NotResource')?'NotResource':'Resource'].every(key=>[s[key]].flat().length && [s[key]].flat().every(value=>
       typeof value==='string' && value.trim() && !Token.isUnresolved(value)))))
     throw new Error('Invalid managed policy statement for ' + purpose);
   if (JSON.stringify(document).length>6144)
@@ -266,8 +265,19 @@ export function managedPolicy(options, purpose, Statement) {
 // attached to the worker. The worker may attach it only to scoped app roles.
 export function applicationRolePolicy(options) {
   const context = {...options, ...projectDeploymentAccess(options)};
-  return managedPolicy(options, 'application-runtime', [...projectBoundaryStatements(context), ...projectServiceRuntimeStatements(context),
-    allow('lambda:InvokeFunction', 'arn:aws:lambda:'+options.region+':'+options.account+':function:'+context.prefix+'*')]);
+  const grants = [...projectBoundaryStatements(context), ...projectServiceRuntimeStatements(context),
+    allow('lambda:InvokeFunction', 'arn:aws:lambda:'+options.region+':'+options.account+':function:'+context.prefix+'*')];
+  // These four data-plane grants use identical ownership tests and each
+  // service authorizes only its own ARNs. Reuse the tag test to leave space
+  // for existing resources that overlap the runtime's narrow data grants.
+  const owned = { StringEquals:keyed('ResourceTag',context.tags) };
+  const tagged = grants.filter(s=>s.Effect==='Allow' && typeof s.Resource==='string' &&
+    JSON.stringify(s.Condition)===JSON.stringify(owned) &&
+    ['sqs','sns','events','ecr'].some(svc=>s.Resource.startsWith('arn:aws:'+svc+':') &&
+      [s.Action].flat().every(a=>a.startsWith(svc+':'))));
+  const runtime = grants.filter(s=>!tagged.includes(s));
+  if (tagged.length) runtime.push(allow(tagged.flatMap(s=>s.Action),tagged.map(s=>s.Resource),owned));
+  return managedPolicy(options,'application-runtime',[...runtime,...existingGuards(options,grants)]);
 }
 
 // IAM applies statements across the entire role. Treat all available document
@@ -276,7 +286,7 @@ export function applicationRolePolicy(options) {
 // before allocating another attachment. No action or resource expansion.
 export function packWorkloadStatements(groups, extra) {
   const size = s => JSON.stringify(s).length;
-  const limit = 6144, maximum = 10;
+  const limit = 6144, maximum = WORKER_POLICY_LIMIT;
   const empty = size({Version:'2012-10-17',Statement:[]});
   const ordered = items => [...items].sort((a,b)=>size(b)-size(a));
   const bins = new Map();
@@ -300,7 +310,7 @@ export function packWorkloadStatements(groups, extra) {
   }
   if (bins.size>maximum) {
     const used=[...bins.values()].reduce((n,bin)=>n+bin.used,0);
-    throw new Error('Employee IAM requires '+bins.size+' attachments ('+used+' characters). Maximum 10. Review the workload grants before release.');
+    throw new Error('Employee IAM requires '+bins.size+' attachments ('+used+' characters). Maximum '+maximum+'. Review the workload grants before release.');
   }
   return Object.fromEntries([...bins].map(([key,bin])=>[key,bin.statements]));
 }
@@ -350,10 +360,33 @@ export function projectManagedPolicies(options) {
   ];
   const families = { storage:storageAndLogs, services, api:publicApi, network,
     balancing:projectBalancingStatements(context), integration:projectServiceStatements(context) };
-  // Direct placement uses the full ten-document allowance. Combine identical
-  // conditions across service groups before filling the largest grants first.
-  const statements = [...Object.values(families).flat(), ...extra.filter(s => !inlinePlacement(s))];
-  // Keep the dedicated DNS grant independently verifiable against its reviewed document.
-  const groups = packWorkloadStatements({}, [...statements.map(compactRequestTags(tags)), ...dns.statements]);
-  return Object.entries(groups).map(([purpose,statements])=>managedPolicy(options,'employee-'+purpose,statements));
+  const statements = [...Object.values(families).flat(), ...extra];
+  // Keep the authorization layers separate. Attachment order has no meaning in IAM.
+  // Resource-free operations need their own grants, since a service wildcard
+  // on a resource ARN cannot cover APIs that authorize against '*'.
+  const dnsOnly=s=>[s.Action].flat().every(a=>a.startsWith('route53'));
+  const directDns = options.projectDns?.protectedRecords !== undefined || !!options.projectDns?.nativeRecords;
+  const zoneGuards = directDns ? [
+    { Effect:'Deny', Action:'route53:ChangeResourceRecordSets',
+      NotResource:'arn:aws:route53:::hostedzone/'+options.projectDns.zoneId },
+    { Effect:'Deny', Action:'route53:ChangeResourceRecordSets', Resource:'*', Condition:{
+      'ForAnyValue:StringEquals':{'route53:ChangeResourceRecordSetsRecordTypes':['NS','SOA','DS']},
+    } },
+  ] : [];
+  const groups = {
+    'broad-access': statements.filter(s=>s.Effect==='Allow').map(compactRequestTags(tags)),
+    'protect-existing': existingGuards(options),
+    'protect-dns': [...zoneGuards,...dns.statements,...statements.filter(s=>s.Effect==='Deny' && dnsOnly(s))],
+    'protect-platform': [...platformGuards(options,infrastructureNames(options.scope,options)),
+      ...statements.filter(s=>s.Effect==='Deny' && !dnsOnly(s))],
+  };
+  const result = [];
+  for (const [purpose, rules] of Object.entries(groups)) {
+    const bins=Object.values(packWorkloadStatements({},rules));
+    bins.forEach((statements,i)=>result.push(managedPolicy(options,
+      'employee-'+purpose+(bins.length===1?'':'-'+(i+1)),statements)));
+  }
+  if (result.length>WORKER_POLICY_LIMIT)
+    throw new Error('Employee IAM requires '+result.length+' attachments. Maximum '+WORKER_POLICY_LIMIT+'.');
+  return result;
 }

@@ -34,10 +34,10 @@ test('ELB names fit 32 characters and distinguish installations, account, region
 
 test('only regional ELB metadata reads allow unscoped resources', () => {
   for (const { Effect, Action, Resource } of statements) {
-    assert.equal(Effect, 'Allow');
+    assert.ok(Effect === 'Allow' || Effect === 'Deny');
     for (const op of Action) {
       assert.match(op, /^elasticloadbalancing:[A-Za-z*]+$/);
-      if (Resource === '*') assert.match(op, /^elasticloadbalancing:Describe/);
+      if (Effect === 'Allow' && Resource === '*') assert.match(op, /^elasticloadbalancing:Describe/);
     }
     if (Resource !== '*') for (const pattern of Resource) {
       assert.ok(pattern.startsWith(arn) && pattern.endsWith('/' + name + '*/*'));
@@ -51,7 +51,7 @@ test('only regional ELB metadata reads allow unscoped resources', () => {
   }
 });
 
-for (const type of ['app', 'net']) {
+for (const type of ['app', 'net', 'gwy']) {
   const path = type + '/' + name + 'chat/1234';
   const lb = arn + 'loadbalancer/' + path;
   const listener = arn + 'listener/' + path + '/5678';
@@ -66,6 +66,8 @@ for (const type of ['app', 'net']) {
         assert.ok(!allows(action, resource, { ...required, [key]: undefined }), key);
         assert.ok(!allows(action, resource, { ...required, [key]: 'other' }), key);
       }
+      assert.ok(!allows(action, resource, owned), action);
+      assert.ok(!allows(action, resource, { ...both, 'aws:RequestTag/factory:s':'other' }), action);
       const tagging = { ...request, 'elasticloadbalancing:CreateAction': action };
       assert.ok(allows('AddTags', created, tagging));
       assert.ok(!allows('AddTags', created, request));
@@ -87,7 +89,7 @@ for (const type of ['app', 'net']) {
         for (const key of Object.keys(owned)) assert.ok(!allows(op, resource, { ...both, [key]: undefined }));
         for (const other of [resource.replace(account, '222222222222'), resource.replace(region, 'us-west-2'),
           resource.replace(name, 'platform-'), resource.replace(name, 'personal-')]) assert.ok(!allows(op, other, both));
-        if (resource !== group) assert.ok(!allows(op, resource.replace('/' + type + '/', '/gwy/'), both));
+        if (resource !== group) assert.ok(!allows(op, resource.replace('/' + type + '/', '/other/'), both));
       }
       for (const op of ['AddTags', 'RemoveTags']) {
         const change = { ...owned, 'aws:TagKeys': ['Name', 'revision'] };
@@ -101,3 +103,14 @@ for (const type of ['app', 'net']) {
     }
   });
 }
+
+test('whole-service ELB access requires owned v2 names and preserves external ACLs and IP pools', () => {
+  const lb = arn + 'loadbalancer/app/' + name + 'public/abc';
+  assert.ok(statements.some(s => s.Effect === 'Allow' && s.Action.includes('elasticloadbalancing:*')));
+  assert.ok(allows('ModifyCapacityReservation', lb, owned));
+  assert.ok(!allows('ModifyCapacityReservation', lb, request));
+  assert.ok(!allows('ModifyCapacityReservation', lb.replace('/app/', '/'), both));
+  assert.ok(!allows('ModifyCapacityReservation', lb.replace(name, 'personal-'), both));
+  for (const action of ['SetWebAcl', 'ModifyIpPools']) assert.ok(!allows(action, lb, both));
+  assert.ok(!allows('AddTags', lb, { ...owned, 'aws:TagKeys':['Name'], 'aws:RequestTag/factory:s':'other' }));
+});

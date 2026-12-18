@@ -391,7 +391,8 @@ test('Aurora Express cluster, writer, IAM data access and retirement without a f
   check('rds-db','connect',arn('rds-db','dbuser:cluster-ABCDEFGHIJKLMNOPQRSTUVWX/postgres'));
   check('rds','DeleteDBInstance',writer);
   check('rds','DeleteDBCluster',cluster);
-  denied('rds','ModifyDBCluster',cluster,owned);
+  check('rds','ModifyDBCluster',cluster);
+  denied('rds','ModifyDBCluster',cluster,foreign);
 });
 
 test('workflow executions stop before retirement and EventBridge targets detach before deleting rules', () => {

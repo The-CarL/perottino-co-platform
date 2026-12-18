@@ -1,8 +1,10 @@
 import { assertWorkerAccess } from './employee-access-gate.mjs';
+import { allows } from './employee-policy-eval.mjs';
+import { dnsAuthority } from '../infra/project-dns/authority.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { resourceTags } from '../infra/foundation.mjs';
-import { projectManagedPolicies, applicationRolePolicy, projectDeploymentAccess, workerTagGuards } from '../infra/project-permissions.mjs';
+import { projectManagedPolicies, applicationRolePolicy, projectDeploymentAccess, workerTagGuards, WORKER_POLICY_LIMIT } from '../infra/project-permissions.mjs';
 
 function check(value, message) {
   if (!value) throw new Error(message);
@@ -36,6 +38,7 @@ export async function stageProjectPolicies(target, worker, identity, request) {
     'Use an assumed deployment role in the target account to stage employee policies.');
   const policies = projectManagedPolicies(target);
   check(worker.Type === 'AWS::IAM::Role' && worker.Properties.Path === path &&
+    policies.length <= WORKER_POLICY_LIMIT &&
     isDeepStrictEqual(worker.Properties.ManagedPolicyArns, policies.map(p => p.arn)) &&
     policies.every(p => p.path === path && p.arn === 'arn:aws:iam::' + account + ':policy' + path + p.name),
     'Employee policy references differ from the selected release.');
@@ -45,7 +48,23 @@ export async function stageProjectPolicies(target, worker, identity, request) {
   const guards = workerTagGuards(projectDeploymentAccess(target).tags);
   check(guards.length === 3 && guards.every(guard=>inline.some(rule=>isDeepStrictEqual(rule,guard))),
     'Missing or altered inline employee ownership guards.');
-  assertWorkerAccess(target,policies.flatMap(p=>p.document.Statement));
+  const managed=policies.flatMap(p=>p.document.Statement);
+  assertWorkerAccess(target,managed);
+  if (target.projectDns?.nativeRecords || target.projectDns?.protectedRecords!==undefined) {
+    const {roleArn}=dnsAuthority({...target,domain:target.projectDns.domain});
+    // Local stack role references are distinct from the old external DNS role.
+    // Keep all literal ARNs and wildcard grants, including those in inline rules.
+    const literals=inline.map(rule=>({...rule,Resource:[rule.Resource].flat().filter(resource=>{
+      if (typeof resource==='string') return true;
+      const [id,attr]=resource?.['Fn::GetAtt'] ?? [];
+      check(attr==='Arn' && ['ProjectRuntimeRole','ApplicationEcsExecutionRole','ApplicationEcsTaskRole',
+        'ApplicationCodeBuildRole','ApplicationStatesRole'].includes(id),'Unverified inline employee resource.');
+      return false;
+    })}));
+    check(!allows([...managed,...literals],'iam:PassRole',roleArn,{
+      'iam:PassedToService':'cloudformation.amazonaws.com','aws:RequestedRegion':target.region,
+    }),'Employee role retained CloudFormation DNS PassRole after direct activation.');
+  }
   const app = applicationRolePolicy(target);
   check(target.applicationRolePolicyArn === app.arn, 'Unexpected application runtime policy.');
   policies.push(app);

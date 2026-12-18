@@ -16,7 +16,7 @@ function render(t, config = sample(), provenance = fixture('example-provenance.j
 }
 const props = (r, key) => r[key].Properties;
 const grants = (r, role) => r[role].Properties.Policies[0].PolicyDocument.Statement;
-const actions = (r, role) => grants(r, role).flatMap(statement => statement.Action);
+const actions = (r, role) => grants(r, role).filter(s=>s.Effect==='Allow').flatMap(statement => statement.Action);
 const att = (id, name) => ({ 'Fn::GetAtt': [id, name] });
 
 test('one explicitly bootstrapped CEO uses standalone employee tasks with durable state', t => {
@@ -181,7 +181,7 @@ test('direct placement fits the worker inline quota after rendering full role AR
   });
   assert.ok(rendered.length <= 10240);
   const additionalBedrockModels = Array.from({length:7}, (_, i) => {
-    const name = 'openai.example-' + i;
+    const name = 'openai.example-' + 'x'.repeat(104) + i;
     return { id:'us.' + name, resourceArns:[
       'arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.' + name,
       'arn:aws:bedrock:us-east-1::foundation-model/' + name,
@@ -429,7 +429,10 @@ test('the owner, employees and trusted control code have disjoint entry points a
     if (id === 'WorkerRole') {
       const pass = grants(r, id).find(s => [s.Action].flat().includes('iam:PassRole'));
       assert.ok([pass.Resource].flat().some(a=>a['Fn::GetAtt']?.[0] === 'ProjectRuntimeRole'));
-      const launches = grants(r,id).filter(s=>s.Action==='ecs:RunTask');
+      const scope = props(r,id).Tags.find(t=>t.Key==='factory:s').Value;
+      const managed = projectManagedPolicies({...config,scope});
+      assert.deepEqual(props(r,id).ManagedPolicyArns,managed.map(p=>p.arn));
+      const launches = managed.flatMap(p=>p.document.Statement).filter(s=>s.Action==='ecs:RunTask');
       assert.equal(launches.length,1);
       assert.ok(launches[0].Resource.includes(':task-definition/'));
       assert.ok(launches[0].Condition.ArnLike['ecs:cluster'].includes(':cluster/'));

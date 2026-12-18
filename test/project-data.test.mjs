@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { projectDataStatements, projectDatabasePrefix } from '../infra/project-data.mjs';
 import { projectDeploymentAccess } from '../infra/project-permissions.mjs';
+import { allows } from './project-lifecycle-iam.mjs';
 
 const config = { account:'111111111111', region:'us-east-1', scope:'11111111-1111-4111-8111-111111111111-dev', factoryScopedNames:true };
 const deployment = projectDeploymentAccess(config);
@@ -12,22 +13,7 @@ const arn = (service, path) => 'arn:aws:' + service + ':' + config.region + ':' 
 const tags = kind => Object.fromEntries(Object.entries(options.tags).map(([k,v])=>['aws:'+kind+'Tag/'+k,v]));
 const request = tags('Request'), owned = tags('Resource');
 const create = { ...request, 'aws:RequestedRegion':config.region };
-const glob = (pattern, value) => new RegExp('^'+pattern.replaceAll('.', '[.]').replaceAll('*','.*')+'$').test(value);
-
-// Evaluate allows and explicit denies emitted by this module against synthetic AWS
-// context entries. Fail the fixture on any unexpected condition operator.
-function allowed(action, resource, context = {}, rules = statements) {
-  const matches = rules.filter(s => [s.Action].flat().some(pattern=>glob(pattern,action)) &&
-    [s.Resource].flat().some(r=>glob(r, resource)) && Object.entries(s.Condition ?? {}).every(([op, expected]) =>
-      Object.entries(expected).every(([k, v]) => {
-        if (op === 'StringNotEquals') return context[k]!==v;
-        if (op === 'Null') return (context[k] === undefined) === (v === 'true');
-        assert.match(op,/^(StringEquals|Bool)(IfExists)?$/);
-        if (op.endsWith('IfExists') && context[k] === undefined) return true;
-        return [v].flat().includes(context[k]);
-      })));
-  return matches.some(s=>s.Effect==='Allow') && !matches.some(s=>s.Effect==='Deny');
-}
+const allowed = (action, resource, context = {}, rules = statements) => allows(rules, action, resource, context);
 
 test('data permissions reject malformed scope, account, region and attribution', () => {
   for (const change of [{account:'*'},{region:'*'},{scope:'*'},{tags:{}},
@@ -40,7 +26,13 @@ test('data permissions reject malformed scope, account, region and attribution',
     assert.match(id,/^[a-z][a-z0-9-]*$/);
   }
   assert.notEqual(projectDatabasePrefix(config.scope+'1'),projectDatabasePrefix(config.scope+'2'));
-  assert.ok(statements.every(s=>[s.Action].flat().every(a=>(!a.includes('*')||['cognito-idp:*','elasticfilesystem:Describe*','rds:DescribeDB*'].includes(a)) && !a.startsWith('iam:'))));
+  const wildcards = statements.filter(s => s.Effect === 'Allow' && [s.Action].flat().some(a=>a.endsWith(':*')));
+  assert.deepEqual(wildcards.map(s=>s.Action).sort(), ['cognito-idp:*','elasticfilesystem:*','rds:*']);
+  for (const statement of wildcards) {
+    assert.ok(![statement.Resource].flat().includes('*'));
+    assert.deepEqual(statement.Condition.StringEquals, owned);
+  }
+  assert.ok(statements.every(s=>[s.Action].flat().every(a=>!a.startsWith('iam:'))));
 });
 
 test('regional discovery does not grant access to customer data or secrets', () => {
@@ -109,7 +101,14 @@ test('only tagged encrypted EFS creation and IAM-authenticated endpoints are ava
     assert.ok(allowed(op,fs,owned));
     assert.ok(!allowed(op,fs,create));
   }
-  for (const op of ['CreateMountTarget','ModifyMountTargetSecurityGroups','ClientRootAccess','PutFileSystemPolicy']) {
+  assert.ok(allowed('elasticfilesystem:UpdateFileSystem',fs,owned));
+  assert.ok(!allowed('elasticfilesystem:UpdateFileSystem',fs,request));
+  assert.ok(!allowed('elasticfilesystem:CreateAccessPoint',fs,owned));
+  for(const key of Object.keys(request)) {
+    assert.ok(!allowed('elasticfilesystem:CreateAccessPoint',fs,{...owned,...request,[key]:undefined}));
+  }
+  for (const op of ['CreateMountTarget','ModifyMountTargetSecurityGroups','ClientRootAccess','PutFileSystemPolicy',
+    'DeleteFileSystemPolicy','CreateReplicationConfiguration','CreateTags','DeleteTags','TagResource','UntagResource']) {
     assert.ok(!allowed('elasticfilesystem:'+op,fs,owned));
   }
 });
@@ -130,29 +129,86 @@ test('project secrets have their own ARN path, require tags, and cannot be repli
   }
 });
 
-test('Aurora PostgreSQL Express stays out of existing VPCs, subnet groups and ordinary DB instances', () => {
+test('employees choose the RDS engine and class for encrypted standalone databases and clusters', () => {
   const cluster = arn('rds','cluster:'+name), instance = arn('rds','db:'+name+'-instance-1');
-  const setup = { ...request, 'rds:DatabaseEngine':'aurora-postgresql','rds:StorageEncrypted':'true',
-    'rds:VpcNetworkingEnabled':'false', 'rds:DatabaseClass':'db.serverless' };
-  const make = 'rds:CreateDBCluster', add = 'rds:CreateDBInstance';
-  assert.ok(allowed(make,cluster,setup));
-  for(const delta of [{'rds:VpcNetworkingEnabled':'true'}, {'rds:VpcNetworkingEnabled':undefined},
-    {'rds:StorageEncrypted':'false'}, {'rds:DatabaseEngine':'aurora-mysql'}, {'aws:RequestTag/factory:s':'foreign'}]) {
-    assert.ok(!allowed(make,cluster,{...setup,...delta}));
+  for (const [action, target, engine, size] of [
+    ['CreateDBCluster',cluster,'aurora-postgresql','db.serverless'],
+    ['CreateDBCluster',cluster,'aurora-mysql','db.r6g.large'],
+    ['CreateDBInstance',instance,'postgres','db.t4g.micro'],
+    ['CreateDBInstance',instance,'mysql','db.m6i.large'],
+    ['CreateDBInstance',instance,'mariadb','db.t4g.small'],
+  ]) {
+    const op='rds:'+action, setup={ ...request, 'rds:DatabaseEngine':engine, 'rds:DatabaseClass':size,
+      'rds:StorageEncrypted':'true', 'rds:PubliclyAccessible':'false', 'rds:Vpc':'true' };
+    assert.ok(allowed(op,target,setup),engine);
+    for (const delta of [{ 'rds:StorageEncrypted':undefined }, { 'rds:StorageEncrypted':'false' },
+      { 'rds:PubliclyAccessible':'true' }, { 'aws:ResourceTag/factory:s':'other' }]) {
+      assert.ok(!allowed(op,target,{ ...setup,...delta }),engine);
+    }
+    for (const key of Object.keys(request)) {
+      assert.ok(!allowed(op,target,{ ...setup,[key]:undefined }),key);
+      assert.ok(!allowed(op,target,{ ...setup,[key]:'other' }),key);
+      assert.ok(!allowed(op,target,{ ...setup,...owned,[key]:undefined }),key);
+    }
+    assert.ok(!allowed(op,target.replace(name,'other-project'),setup));
+    assert.ok(!allowed(op,target.replace(config.account,'222222222222'),setup));
+    assert.ok(!allowed(op,target.replace(config.region,'us-west-2'),setup));
   }
-  assert.ok(!allowed(make,arn('rds','subgrp:default'),setup));
-  assert.ok(!allowed(make,arn('rds','cluster:existing'),setup));
-  assert.ok(allowed(add,cluster,setup));
-  assert.ok(allowed(add,instance,setup));
-  assert.ok(!allowed(add,instance,{...setup,'rds:DatabaseClass':'db.r5.large'}));
-  assert.ok(!allowed(add,instance,{...setup,'rds:Vpc':'true'}));
-  assert.ok(!allowed(add,instance,{...setup,'rds:PubliclyAccessible':'true'}));
-  assert.ok(!allowed(add,arn('rds','cluster:existing'),setup));
-  assert.ok(!allowed('rds:EnableVpcNetworking',cluster,owned));
-  assert.ok(!allowed('rds:ModifyDBCluster',cluster,owned));
-  assert.ok(allowed('rds:DeleteDBCluster',cluster,owned));
-  assert.ok(!allowed('rds:DeleteDBCluster',cluster,request));
-  assert.ok(!allowed('rds:DeleteDBInstance',arn('rds','db:existing'),owned));
+});
+
+test('database provisioning accepts owned subnet and engine groups and only references AWS defaults', () => {
+  for (const [kind, action] of [['subgrp','DBSubnetGroup'], ['pg','DBParameterGroup'],
+    ['cluster-pg','DBClusterParameterGroup'], ['og','OptionGroup']]) {
+    const group=arn('rds',kind+':'+name);
+    assert.ok(allowed('rds:Create'+action,group,request));
+    assert.ok(allowed('rds:AddTagsToResource',group,request));
+    assert.ok(allowed('rds:CreateDBInstance',group,{ ...request,...owned }));
+    assert.ok(allowed('rds:Modify'+action,group,owned));
+    assert.ok(allowed('rds:Delete'+action,group,owned));
+    assert.ok(!allowed('rds:Create'+action,group,{}));
+    assert.ok(!allowed('rds:Modify'+action,group,request));
+    assert.ok(!allowed('rds:CreateDBInstance',group,request));
+    assert.ok(!allowed('rds:CreateDBInstance',group.replace(name,'other'),{ ...request,...owned }));
+  }
+  for (const id of ['pg:default.mysql8.0','cluster-pg:default.aurora-postgresql15','og:default:mysql-8-0']) {
+    const ref=arn('rds',id);
+    assert.ok(allowed('rds:CreateDBInstance',ref,request));
+    assert.ok(!allowed('rds:AddTagsToResource',ref,{ ...request,...owned }));
+    assert.ok(!allowed('rds:ModifyDBParameterGroup',ref,owned));
+  }
+  assert.ok(!allowed('rds:CreateDBInstance',arn('rds','subgrp:default'),{ ...request,...owned }));
+});
+
+test('Aurora writer creation can inherit encryption from its cluster', () => {
+  const setup = { ...request, 'rds:DatabaseEngine':'aurora-mysql' };
+  for (const resource of [arn('rds','db:'+name), arn('rds','cluster:'+name)]) {
+    assert.ok(allowed('rds:CreateDBInstance',resource,setup));
+    assert.ok(!allowed('rds:CreateDBInstance',resource,{ ...setup, 'rds:StorageEncrypted':'false' }));
+    assert.ok(!allowed('rds:CreateDBInstance',resource,{ ...setup, 'rds:PubliclyAccessible':'true' }));
+    assert.ok(!allowed('rds:CreateDBCluster',resource,setup));
+  }
+});
+
+test('broad RDS lifecycle protects existing resources, ownership tags and data exports', () => {
+  const cluster=arn('rds','cluster:'+name), instance=arn('rds','db:'+name+'-1');
+  for (const [id, ops] of [[cluster,['EnableInternetAccessGateway','ModifyDBCluster','FailoverDBCluster','DeleteDBCluster']],
+    [instance,['ModifyDBInstance','RebootDBInstance','DeleteDBInstance']]]) {
+    for (const op of ops) {
+      assert.ok(allowed('rds:'+op,id,owned),op);
+      assert.ok(!allowed('rds:'+op,id,request),op);
+      assert.ok(!allowed('rds:'+op,id.replace(name,'personal'),owned),op);
+      for (const key of Object.keys(owned)) {
+        assert.ok(!allowed('rds:'+op,id,{ ...owned,[key]:undefined }),key);
+        assert.ok(!allowed('rds:'+op,id,{ ...owned,[key]:'different' }),key);
+      }
+    }
+    for (const op of ['RemoveTagsFromResource','AddRoleToDBCluster','CreateDBInstanceReadReplica',
+      'StartExportTask','ModifyDBSnapshotAttribute','RestoreDBInstanceFromDBSnapshot','EnableVpcNetworking']) {
+      assert.ok(!allowed('rds:'+op,id,{ ...owned,...request }),op);
+    }
+    assert.ok(!allowed('rds:AddTagsToResource',id,{ ...request,...owned,'aws:RequestTag/factory:s':'other' }));
+    assert.ok(!allowed('rds:ModifyDBInstance',id,{ ...owned,'rds:PubliclyAccessible':'true' }));
+  }
   const user = arn('rds-db','dbuser:cluster-ABC/postgres');
   assert.ok(allowed('rds-db:connect',user,owned));
   assert.ok(!allowed('rds-db:connect',user,request));

@@ -358,3 +358,77 @@ test('the standard employee policy set stages without an ECS placement switch', 
   const receipt=await stageHostedTemplate(o,s.request);
   assert.deepEqual(receipt.workerPolicyArns,Resources.WorkerRole.Properties.ManagedPolicyArns);
 });
+
+test('staging binds the protected ARN inventory to worker and application policies',async t=>{
+  const scope=(await readExample('example-provenance.json')).tags['factory:project-id']+'-dev';
+  const protectedResourceArns=['arn:aws:apigateway:us-east-1::/apis/abc123xyz0',
+    'arn:aws:lambda:us-east-1:111111111111:function:factory-'+scope+'-r-work-retained'];
+  const o=await assembly(t,{factoryScopedNames:true,protectedResourceArns}),s=provider(o);
+  const template=JSON.parse(o.content);
+  const {WorkerRole,WorkerTask}=template.Resources;
+  assert.deepEqual(WorkerRole.Metadata.ProtectedResourceArns,protectedResourceArns);
+  assert.ok(!JSON.stringify(WorkerTask).includes(protectedResourceArns[0]));
+  const receipt=await stageHostedTemplate(o,s.request);
+  assert.ok(!JSON.stringify(receipt).includes(protectedResourceArns[0]));
+  const privatePolicy=arn=>JSON.stringify(s.policies.get(arn).PolicyVersion.Document);
+  assert.ok(receipt.workerPolicyArns.some(arn=>privatePolicy(arn).includes(protectedResourceArns[0])));
+  const runtime=WorkerTask.Properties.ContainerDefinitions[0].Environment.find(e=>e.Name==='PEROTTINO_PROJECT_ROLE_POLICY_ARN').Value;
+  assert.ok(privatePolicy(runtime).includes(protectedResourceArns[1]));
+  assert.ok(!privatePolicy(runtime).includes(protectedResourceArns[0]),'Unrelated resources stay off application roles');
+  delete WorkerRole.Metadata.ProtectedResourceArns;
+  await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
+  const modified=provider(o);
+  await assert.rejects(stageHostedTemplate(o,modified.request),/policy references|runtime policy/);
+  assert.ok(!modified.calls.includes('get-policy') && !modified.calls.includes('put-object'));
+});
+
+test('broad DNS staging honors private reservations and refuses stale CloudFormation role bindings',async t=>{
+  const domain='apps.co.example.org', zoneId='ZEXAMPLE';
+  const projectDns={domain,zoneId,protectedRecords:['reserved.'+domain]};
+  const o=await assembly(t,{factoryScopedNames:true,mailDomain:'co.example.org',projectDns});
+  const s=provider(o), stackSummaries=[];
+  const records=[{Name:domain+'.',Type:'NS'},{Name:domain+'.',Type:'SOA'},
+    {Name:'reserved.'+domain+'.',Type:'CNAME'},{Name:'previous.'+domain+'.',Type:'A'}];
+  let previous;
+  const request=async(service,op,...args)=>{
+    if(service==='cloudformation' && op==='list-stacks')return {StackSummaries:stackSummaries};
+    if(service==='cloudformation' && op==='get-template') {
+      assert.ok(previous,'Do not fetch a nonexistent first deployment.');
+      return {TemplateBody:previous};
+    }
+    if(service==='route53' && op==='get-hosted-zone')return {HostedZone:{Name:domain+'.',Id:zoneId,Config:{PrivateZone:false}}};
+    if(service==='route53' && op==='list-resource-record-sets')return {ResourceRecordSets:records};
+    return s.request(service,op,...args);
+  };
+  await assert.rejects(stageHostedTemplate(o,request),/Unreserved existing DNS record/);
+  records.pop();
+  stackSummaries.push({StackName:'factory-'+o.scope+'-r-work-dns-legacy',StackStatus:'UPDATE_COMPLETE'});
+  await assert.rejects(stageHostedTemplate(o,request),/existing DNS stacks/);
+  stackSummaries.pop();
+  const template=JSON.parse(o.content);
+  const inline=template.Resources.WorkerRole.Properties.Policies[0].PolicyDocument.Statement;
+  inline.push({Effect:'Allow',Action:'iam:PassRole',Resource:'arn:aws:iam::*:role/factory/*/dns/*',
+    Condition:{StringEquals:{'iam:PassedToService':'cloudformation.amazonaws.com'}}});
+  await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
+  await assert.rejects(stageHostedTemplate(o,request),/retained CloudFormation DNS PassRole/);
+  inline.pop();
+  const env=template.Resources.WorkerTask.Properties.ContainerDefinitions[0].Environment;
+  for(const Name of ['PEROTTINO_PROJECT_DNS_ROLE_ARN','PEROTTINO_PROJECT_DNS_STACK_PREFIX','PEROTTINO_PROJECT_DNS_CREATE_ONLY']){
+    env.push({Name,Value:'[]'});
+    await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
+    await assert.rejects(stageHostedTemplate(o,request),/conflicting native/);
+    env.pop();
+  }
+  assert.ok(!s.calls.includes('create-policy') && !s.calls.includes('put-object'));
+  await writeFile(join(o.assembly,'Hosted.template.json'),o.content);
+  const receipt=await stageHostedTemplate(o,request);
+  stackSummaries.push({StackName:receipt.stack,StackStatus:'UPDATE_COMPLETE'});
+  previous=structuredClone(template);
+  previous.Resources.WorkerRole.Metadata={ProtectedResourceArns:['arn:aws:s3:::reserved-existing']};
+  await assert.rejects(stageHostedTemplate(o,request),/Existing resource protections/);
+  previous=template;
+  records.push({Name:'new.'+domain+'.',Type:'CNAME'});
+  assert.deepEqual(await stageHostedTemplate(o,request),receipt);
+  env.find(e=>e.Name==='PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS').Value=JSON.stringify(['retained.'+domain]);
+  await assert.rejects(stageHostedTemplate(o,request),/reservations cannot be removed/);
+});

@@ -101,16 +101,21 @@ function fixture(guarded = false) {
     }
     const recordNames=context['route53:ChangeResourceRecordSetsNormalizedRecordNames'];
     const dnsType=context['route53:ChangeResourceRecordSetsRecordTypes']?.[0];
+    const delegated=task.containerDefinitions[0].environment.some(v=>v.name==='PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS');
     const dnsAllowed=resource.endsWith('/'+target.zoneId) && (
       recordNames?.every(n=>n===dnsPrefix+'x.'+domain) && dnsType==='TXT' ||
-      recordNames?.every(n=>n==='reserved.'+domain) && dnsType==='CNAME' &&
+      delegated && recordNames?.every(n=>n===dnsPrefix+'x.test.'+domain) && dnsType==='TXT' ||
+      !delegated && recordNames?.every(n=>n==='reserved.'+domain) && dnsType==='CNAME' &&
         context['route53:ChangeResourceRecordSetsActions'][0]==='CREATE');
     return {EvaluationResults:input.ActionNames.map(action=>{
       const deny = action==='route53:ChangeResourceRecordSets' && !dnsAllowed || resource.includes('unrelated-smoke') || resource.includes('/private-') ||
+        context['aws:ResourceTag/perottino:protected']?.[0]==='true' || context['aws:TagKeys']?.includes('perottino:protected') ||
         context['aws:RequestTag/perottino:purpose']?.[0]==='unrelated' || context['aws:ResourceTag/factory:s']?.[0]==='unrelated' ||
         action==='cognito-idp:TagResource' && !resource.endsWith('userpool/*') && !context['aws:ResourceTag/factory:s'] ||
         role==='ManagerRole' || action==='ecs:DeregisterTaskDefinition' ||
         action==='iam:CreateRole' && resource===roles.WorkerRole.Arn ||
+        action==='iam:PassRole' && resource.includes('/dns/') ||
+        action.startsWith('apigateway:') && !(context['aws:RequestTag/factory:s'] || context['aws:ResourceTag/factory:s']) ||
         action==='iam:AttachRolePolicy' && context['iam:PolicyARN']?.[0]===boundaryArn ||
         action==='lambda:TagResource' && resource.includes('event-source-mapping:22222222-') ||
         action==='cognito-idp:DeleteUserPool' || action==='lambda:UntagResource' ||
@@ -482,6 +487,29 @@ test('DNS evidence requires an explicit, matching zone and a verified native nam
   for(const check of ['certificate validation','child delegation','nested child record','mixed record batch','unrelated child record','parent DNS'])
     assert.ok(report.results.some(r=>r.role==='WorkerRole' && r.check===check && r.expect==='deny' && r.outcome==='pass'));
   assert.ok(!JSON.stringify(report).includes(domain));
+});
+
+test('direct DNS protects each inventoried name and closes legacy pass-role access',async()=>{
+  const f=fixture(true), env=f.task.containerDefinitions[0].environment;
+  const row=env.find(v=>v.name==='PEROTTINO_PROJECT_DNS_CREATE_ONLY');
+  row.name='PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS';
+  row.value=JSON.stringify(['reserved.'+domain,'status.'+domain]);
+  const report=await smoke(target,f.aws);
+  assert.equal(report.mismatch,0);
+  for(const check of ['protected record 1 create','protected record 2 update','protected record 1 delete',
+    'legacy DNS pass role','zone apex','child delegation','mixed record batch','unowned API v2 deletion',
+    'protected table tag','protected tag removal'])
+    assert.ok(report.results.some(r=>r.role==='WorkerRole' && r.check===check && r.expect==='deny' && r.outcome==='pass'),check);
+  for(const check of ['nested child record','application record update','API v2 creation','API v2 routes'])
+    assert.ok(report.results.some(r=>r.role==='WorkerRole' && r.check===check && r.expect==='allow' && r.outcome==='pass'),check);
+  assert.ok(!JSON.stringify(report).includes(domain));
+  for (const name of ['PEROTTINO_PROJECT_DNS_CREATE_ONLY','PEROTTINO_PROJECT_DNS_ROLE_ARN','PEROTTINO_PROJECT_DNS_STACK_PREFIX']) {
+    env.push({name,value:'[]'});
+    await assert.rejects(smoke(target,f.aws),/DNS record namespace/);
+    env.pop();
+  }
+  row.value='["outside.example.test"]';
+  await assert.rejects(smoke(target,f.aws),/DNS record namespace/);
 });
 
 test('the employee API cannot substitute for a failed worker call or prove safe native retirement',async()=>{

@@ -254,3 +254,20 @@ test('native mapped publisher creates a CNAME once, refuses conflicts and never 
   assert.equal((await publishSite(site,deps)).enabled,true);
   assert.equal(changes.length,1);
 });
+
+test('delegated DNS permits mapped child names but rejects protected, malformed and mixed configurations', () => {
+  const direct = projectDnsAccess({...installation,projectDns:{...projectDns,protectedRecords:['admin.'+domain]}});
+  const vars = {...worker,...direct.env,PEROTTINO_PROJECT_DNS_ROLE_ARN:undefined,PEROTTINO_PROJECT_DNS_STACK_PREFIX:undefined};
+  const select = overrides => siteTarget(['publish',host],{...vars,...overrides});
+  const site = select();
+  assert.equal(site.alias,alias);
+  assert.equal(site.stack,undefined);
+  assert.equal(site.role,undefined);
+  assert.equal(select({PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS:'[]'}).alias,alias);
+  for (const reserved of [[alias],[alias.toUpperCase()+'.'],['other.example.org'],[null],{},'invalid']) {
+    assert.throws(()=>select({PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS:JSON.stringify(reserved)}));
+  }
+  assert.throws(()=>select({PEROTTINO_PROJECT_DNS_CREATE_ONLY:JSON.stringify([host])}));
+  assert.throws(()=>select({PEROTTINO_PROJECT_DNS_RECORD_PREFIX:undefined}));
+  assert.throws(()=>select(worker));
+});

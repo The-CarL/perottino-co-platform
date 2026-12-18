@@ -92,6 +92,7 @@ test('an employee works directly from their own AWS role without a company infra
     onParentThread('parent');
     const turn={binding:employeeWorkspace.companyTurn};
     assert.match(instructions,/standing authority.*AWS CLI, SDK or infrastructure as code directly/);
+    assert.match(instructions,/delegated application zone.*PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS.*inspect current records/);
     assert.match(instructions,/task role.*workload IAM roles, ECS services and Lambda event sources/);
     assert.doesNotMatch(instructions,/application\.(?:ecs|role|mapping)|publish-site/);
     const help=JSON.parse((await shell(turn,['help'])).stdout);

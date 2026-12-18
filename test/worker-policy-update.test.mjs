@@ -4,14 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { synthHosted } from '../infra/hosted.mjs';
-import { projectManagedPolicies } from '../infra/project-permissions.mjs';
+import { projectManagedPolicies, WORKER_POLICY_LIMIT } from '../infra/project-permissions.mjs';
 import { buildWorkerPolicyUpdate } from '../scripts/worker-policy-update.mjs';
 
-function fixture(t, existing = false) {
+function fixture(t, existing = false, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'policy-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const read = name => JSON.parse(readFileSync(new URL('../infra/example-' + name + '.json', import.meta.url)));
-  const config = { ...read('hosted'), existingDeployment: existing, factoryScopedNames: existing };
+  const config = { ...read('hosted'), existingDeployment: existing, factoryScopedNames: existing, ...options };
   const provenance = read('provenance');
   if (existing) provenance.tags['factory:environment'] = 'dev';
   const { tags } = provenance;
@@ -91,5 +91,40 @@ test('IAM-only updates refuse to preserve employee API provisioning grants', t =
     const template = structuredClone(input.template);
     change(template.Resources);
     assert.throws(() => buildWorkerPolicyUpdate({ ...input, template }), /full hosted rollout/);
+  }
+});
+
+test('policy-only rotation checks every previous attachment through the configured quota', t => {
+  const input=fixture(t);
+  const refs=input.template.Resources.WorkerRole.Properties.ManagedPolicyArns;
+  const arn=i=>refs[0].replace(/[a-f0-9]{16}$/,i.toString(16).padStart(16,'0'));
+  while (refs.length<WORKER_POLICY_LIMIT) refs.push(arn(refs.length));
+  input.previousPolicyArns=[...refs];
+  assert.ok(buildWorkerPolicyUpdate(input).policies.length);
+  refs.push(arn(WORKER_POLICY_LIMIT));
+  input.previousPolicyArns=[...refs];
+  assert.throws(()=>buildWorkerPolicyUpdate(input),/attachments/);
+});
+
+test('policy-only rotation preserves protected metadata and refuses an inventory change', t => {
+  const protectedResourceArns=['arn:aws:apigateway:us-east-1::/apis/abc123xyz0'];
+  const input=fixture(t,true,{protectedResourceArns});
+  const result=buildWorkerPolicyUpdate(input);
+  assert.deepEqual(result.template.Resources.WorkerRole.Metadata.ProtectedResourceArns,protectedResourceArns);
+  assert.deepEqual(result.policies,projectManagedPolicies({...input.config,scope:input.scope}));
+  input.config.protectedResourceArns=[];
+  assert.throws(()=>buildWorkerPolicyUpdate(input),/role binding|configuration drifted/);
+});
+
+test('IAM-only updates cannot leave an application role without its resource guards', t => {
+  for (const id of ['ProjectRuntimeRole','ApplicationEcsExecutionRole','ApplicationEcsTaskRole',
+    'ApplicationCodeBuildRole','ApplicationStatesRole']) {
+    const input = fixture(t,true);
+    const role = input.template.Resources[id].Properties;
+    const doc = role.Policies[0].PolicyDocument;
+    const saved = doc.Statement.length;
+    doc.Statement = doc.Statement.filter(rule => rule.Effect !== 'Deny');
+    assert.ok(doc.Statement.length < saved);
+    assert.throws(() => buildWorkerPolicyUpdate(input), /Application role drift/);
   }
 });

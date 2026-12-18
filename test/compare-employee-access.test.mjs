@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { synthHosted } from '../infra/hosted.mjs';
-import { managedPolicy, projectManagedPolicies } from '../infra/project-permissions.mjs';
+import { managedPolicy, projectManagedPolicies, WORKER_POLICY_LIMIT } from '../infra/project-permissions.mjs';
 import { compareEmployeeAccess, runComparison } from '../scripts/compare-employee-access.mjs';
 
 const scope = '11111111-1111-4111-8111-111111111111-dev';
@@ -89,9 +89,26 @@ test('diff shows widened scope, removed denies, lost operations, trust and expec
   assert.doesNotMatch(JSON.stringify(diff), /private|other-role|arn:aws|us-east-1|111111111111|Fn::|Principal/i);
 });
 
+test('review covers every attachment up to the installation quota and refuses overflow', () => {
+  const snapshot = fixture();
+  assert.equal(WORKER_POLICY_LIMIT,20);
+  const add = i => {
+    const entry = managedPolicy(config, 'employee-protect-existing-' + i,
+      [{ ...deny, Resource:'arn:aws:iam::'+account+':role/protected-test-'+i }]);
+    worker(snapshot).ManagedPolicyArns.push(entry.arn);
+    snapshot.policies.push(entry);
+  };
+  for (let i=1;i<WORKER_POLICY_LIMIT;i++) add(i);
+  assert.equal(compareEmployeeAccess(snapshot,snapshot).changed,false);
+  assert.equal(compareEmployeeAccess(fixture(),snapshot).denies.added.length,WORKER_POLICY_LIMIT-1);
+  add(WORKER_POLICY_LIMIT);
+  assert.throws(()=>compareEmployeeAccess(snapshot,snapshot),/Incomplete employee/);
+});
+
 test('incomplete, ambiguous or tampered employee snapshots cannot produce an empty diff', () => {
   for (const edit of [
     s => { s.policies.length = 0; },
+    s => { s.template.Resources.WorkerRole.Metadata={ProtectedResourceArns:['arn:aws:apigateway:us-east-1::/apis/existing01']}; },
     s => s.policies.push(s.policies[0]),
     s => { s.policies[0].document.Statement[0].Action = '*'; },
     s => { s.template.Resources.WorkerTask.Properties.TaskRoleArn = 'other'; },

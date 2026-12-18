@@ -105,8 +105,57 @@ test('operators cannot accidentally configure blank, wildcard, duplicate, nested
   assert.notEqual(projectDnsAccess({...next,...projectDeploymentAccess(next)}).env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX,prefix);
 });
 
-test('release staging checks delegated zone identity, complete inventory and previous ownership', async () => {
-  const inventory = (extra=[],settings={}) => async (service,op,arg,id) => {
+const delegated=protectedRecords=>({...target,projectDns:{...target.projectDns,protectedRecords}});
+const broad=delegated([game]);
+const broadGrant=projectDnsAccess({...opts,projectDns:broad.projectDns});
+
+test('reviewed child zone accepts ordinary native records, rejects every mixed or incomplete batch',()=>{
+  const {env,statements}=broadGrant;
+  assert.equal(env.PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS,JSON.stringify([game]));
+  assert.equal(env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX,prefix);
+  for(const key of ['DNS_CREATE_ONLY','DNS_ROLE_ARN','DNS_STACK_PREFIX']) assert.equal(env['PEROTTINO_PROJECT_'+key],undefined);
+  assert.ok(statements.some(s=>s.Sid==='ProtectDNS' && s.Effect==='Deny'));
+  assert.ok(!statements.some(s=>s.Effect==='Allow' && [s.Action].flat().includes('iam:PassRole')));
+  const worker=projectManagedPolicies(broad).flatMap(p=>p.document.Statement);
+  const fn='route53:ChangeResourceRecordSets', app='play.'+domain;
+  const ctx={ [names]:[app],[types]:['A'],[actions]:['CREATE'] };
+  const change=(patch={},resource=zone)=>allows(worker,fn,resource,{...ctx,...patch});
+  assert.ok(change());
+  assert.ok(change({[names]:[app,'patch.play.'+domain],[types]:['MX','CNAME','HTTPS','TXT','AAAA'],
+    [actions]:['UPSERT','DELETE','CREATE']}));
+  assert.ok(allows(worker,'route53:GetChange','arn:aws:route53:::change/C123',{}));
+  assert.ok(!change({},zone+'OTHER'));
+  const role=projectDnsAccess(opts).env.PEROTTINO_PROJECT_DNS_ROLE_ARN;
+  assert.ok(!allows(worker,'iam:PassRole',role,{'iam:PassedToService':'cloudformation.amazonaws.com'}));
+  for(const key of [names,types,actions]) {
+    for(const value of [undefined,[],[''],[...ctx[key],'']]) assert.ok(!change({[key]:value}),key);
+  }
+  for(const other of [game,domain,'*.co.example.org','*.'+domain,'\\052.'+domain,'\\052.'+app,'_acm.'+domain,
+    '_acme-challenge.'+app,'deep._validation.'+domain,'foo..'+domain,'.'+domain,'foo.'+domain+'.com','other.example.org']) {
+    assert.ok(!change({[names]:[app,other]}),other);
+  }
+  for(const type of ['NS','SOA','DS','unknown']) assert.ok(!change({[types]:['A',type]}),type);
+  assert.ok(!change({[actions]:['UPSERT','REMOVE']}));
+  // A future overlapping allow must not defeat the explicit name protection.
+  const overlapping=[...statements,{Effect:'Allow',Action:'route53:*',Resource:'*'}];
+  for(const reserved of [domain,game,'_cert.'+domain,'\\052.'+domain])
+    assert.ok(!allows(overlapping,fn,zone,{...ctx,[names]:[app,reserved]}));
+});
+
+test('broad DNS requires a deliberate normalized list and never mixes with the prefix policy',()=>{
+  const config=patch=>projectDnsAccess({...opts,projectDns:{...target.projectDns,...patch}});
+  for(const protectedRecords of [undefined,false,null,'',{},[game,game],[game+'.'],[game.toUpperCase()],
+    ['game'],[domain],['*.'+domain],['?.'+domain],['other.example.org'],['x..'+domain],
+    ['a'.repeat(64)+'.'+domain],[null],new Array(1)]) {
+    assert.throws(()=>config({protectedRecords}),/protectedRecords/);
+  }
+  assert.throws(()=>config({protectedRecords:[],nativeRecords:{}}),/protectedRecords/);
+  assert.equal(config({protectedRecords:[]}).env.PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS,'[]');
+  assert.equal(config({protectedRecords:[game,'api.'+game]}).env.PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS,
+    JSON.stringify(['api.'+game,game]));
+});
+
+const inventory = (extra=[],settings={}) => async (service,op,arg,id) => {
     if (service==='cloudformation') {
       assert.equal(op,'list-stacks');
       return {StackSummaries:[{StackName:opts.prefix+'dns-game',StackStatus:'DELETE_COMPLETE'}], ...settings.stacks};
@@ -121,11 +170,38 @@ test('release staging checks delegated zone identity, complete inventory and pre
     assert.equal(arg,'--hosted-zone-id');
     return {ResourceRecordSets:[{Name:domain+'.',Type:'NS'},{Name:domain+'.',Type:'SOA'},
       ...extra.map(n=>({Name:n+'.',Type:'CNAME'}))], ...settings.records};
-  };
-  const previous = (overrides={}) => ({Resources:{WorkerTask:{Type:'AWS::ECS::TaskDefinition',
+};
+const previous = (overrides={}) => ({Resources:{WorkerTask:{Type:'AWS::ECS::TaskDefinition',
     Properties:{ContainerDefinitions:[{Environment:Object.entries({
       PEROTTINO_SCOPE:target.scope,...grant.env,...overrides,
     }).map(([Name,Value])=>({Name,Value}))}]}}}});
+
+test('broad DNS cutover reviews every existing name and preserves reservations across redeploys',async()=>{
+  const initial=inventory([game.toUpperCase(),'_acm.'+domain,'\\052.'+domain]);
+  await verifyNativeDns(broad,initial,async stacks=>{
+    assert.equal(stacks[0].StackStatus,'DELETE_COMPLETE');
+    return undefined;
+  });
+  await verifyNativeDns(delegated([]),inventory(['_acm.'+domain]));
+  await assert.rejects(verifyNativeDns(delegated([]),initial),/Unreserved/);
+  await assert.rejects(verifyNativeDns(broad,inventory(['new.'+game])),/Unreserved/);
+  await assert.rejects(verifyNativeDns(broad,inventory(['other.example.org'])),/outside/);
+  await assert.rejects(verifyNativeDns(broad,inventory([],{records:{ResourceRecordSets:[{Name:domain+'.',Type:'NS'}]}})),/apex/);
+  await assert.rejects(verifyNativeDns(broad,inventory([],{zone:{Config:{PrivateZone:true}}})),/public application/);
+  await assert.rejects(verifyNativeDns(broad,inventory([],{records:{NextRecordType:'A'}})),/Incomplete/);
+  await assert.rejects(verifyNativeDns(broad,inventory([],{stacks:{StackSummaries:[
+    {StackName:opts.prefix+'dns-old',StackStatus:'CREATE_COMPLETE'}]}})),/DNS stacks/);
+  const installed = (overrides={})=>previous({...broadGrant.env,PEROTTINO_PROJECT_DNS_CREATE_ONLY:undefined,...overrides});
+  await verifyNativeDns(broad,inventory([game,'new.'+domain]),installed());
+  await assert.rejects(verifyNativeDns(delegated([]),inventory(),installed()),/cannot be removed/);
+  for(const overrides of [{PEROTTINO_SCOPE:'another'}, {PEROTTINO_PROJECT_ZONE_ID:'ZOTHER'},
+    {PEROTTINO_PROJECT_DOMAIN:'apps.other.org'}, {PEROTTINO_PROJECT_DNS_ROLE_ARN:'old'},
+    {PEROTTINO_PROJECT_DNS_CREATE_ONLY:'[]'}, {PEROTTINO_PROJECT_DNS_RECORD_PREFIX:'changed'}]) {
+    await assert.rejects(verifyNativeDns(broad,inventory([name]),installed(overrides)),/does not match/);
+  }
+});
+
+test('release staging checks delegated zone identity, complete inventory and previous ownership', async () => {
   await verifyNativeDns(target,()=>assert.fail('DNS discovery was not enabled'));
   await verifyNativeDns(native,inventory(['other.'+domain,'_acm.'+domain]),()=>assert.fail('no lookup for vacant labels'));
   for (const stacks of [{NextToken:'more'}, {StackSummaries:[{StackName:opts.prefix+'dns-game',StackStatus:'CREATE_COMPLETE'}]}]) {

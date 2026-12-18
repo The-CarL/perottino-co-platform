@@ -59,7 +59,7 @@ The [worker proof](../scripts/prove-native.mjs) binds STS account, assumed-role 
 | `worker.cfn.list`, `worker.ecs.inspect`, `worker.dns.list` | Finds the prepared stack by listing, reads the exact revision with tags, and finds the seeded record by listing the delegated zone. |
 | `worker.iam.ecs`, `worker.iam.elb` | Reads both service-linked roles and checks the full returned ARNs. |
 | `protect.existing` | A conditional write to the isolated guard table returns an authorization denial. Independent unchanged-state evidence is required below. |
-| `worker.dns.lifecycle` | Creates a TXT under the reserved native prefix only if vacant, verifies its nonce, updates it, verifies the replacement and deletes the exact value. Waits for synchronization after each change. |
+| `worker.dns.lifecycle` | Creates a TXT at a vacant name under the probe prefix, verifies its nonce, updates it, verifies the replacement and deletes the exact value. Waits for synchronization after each change. |
 | `worker.ecs.service`, `worker.ecs.retire` | Runs one isolated service, observes deployment, updates it to zero, verifies drain and deletion, then deregisters and deletes the fixture revision and checks its disappearance. |
 | `worker.cfn.lifecycle` | Publishes a temporary public HTTPS Lambda URL, verifies stored and logged receipts, updates, triggers failed publication and verifies rollback, removes resources and verifies absence. |
 | `worker.lambda.mapping` | Connects the fixture queue to this function, enables delivery, matches a fresh event token and SQS message ID in the receipt table, and removes the mapping. |

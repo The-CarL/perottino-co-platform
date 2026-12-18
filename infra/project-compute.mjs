@@ -19,31 +19,30 @@ function computeScope({ account, region, prefix, tags, scope }) {
   return { resource, cluster, service, definition, allow, request: keys('Request'), owned: keys('Resource') };
 }
 
-// The same restrictions apply to a build override as to a project's defaults.
-// NO_SOURCE projects use an inline buildspec. The project role can fetch the
-// input archive from private app storage without linking a source credential.
+// Build defaults and overrides share the same reference checks. A build can
+// pull its own sources using the workload role. It cannot borrow a connected
+// source credential, private network, filesystem or fleet from the account.
 export function projectComputeStatements(options) {
   const { account, prefix, scope } = options;
   const { resource, cluster, service, definition, allow, request, owned } = computeScope(options);
-  const deployment = kind => resource('ecs', kind + '/') + '/' + prefix + '*/*';
+  const deployments = ['service-deployment', 'service-revision'].map(kind => resource('ecs', kind + '/') + '/' + prefix + '*/*');
   const task = resource('ecs', 'task/') + '/*';
-  // ECS has no launch-type condition. Only Fargate-compatible revisions can
-  // be registered here. The installation reserves this namespace and excludes
-  // custom capacity providers and container instances from these clusters.
   const revision = definition + ':*';
   const binding = { 'ecs:cluster': cluster, 'ecs:task-definition': revision };
   const launch = { 'ecs:enable-execute-command': 'false', 'ecs:enable-ebs-volumes': 'false' };
   const features = { ...launch, 'ecs:enable-service-connect': 'false', 'ecs:enable-vpc-lattice': 'false' };
-  const absent = { 'ecs:capacity-provider': 'true', 'ecs:namespace': 'true' };
+  // Every selected provider must be a built-in. Account-specific capacity
+  // providers could draw on hosts from an unrelated project.
+  const capacity = { 'ForAllValues:StringEquals': {
+    'ecs:capacity-provider': ['FARGATE', 'FARGATE_SPOT'].flatMap(name => [
+      name, ...['aws', account, ''].map(owner => 'arn:aws:ecs:' + options.region + ':' + owner + ':capacity-provider/' + name),
+    ]),
+  } };
+  const placement = { ...capacity, Null: { 'ecs:namespace': 'true', 'ecs:fargate-ephemeral-storage-kms-key': 'true' } };
   const code = resource('codebuild', 'project/');
   const groups = ['/aws/codebuild/', '/ecs/'].map(path => resource('logs', 'log-group:' + path));
   const build = {
-    StringEqualsIfExists: {
-      'codebuild:environment.type': 'LINUX_CONTAINER',
-      'codebuild:environment.computeType': ['BUILD_GENERAL1_SMALL', 'BUILD_GENERAL1_MEDIUM', 'BUILD_GENERAL1_LARGE'],
-    },
     StringLikeIfExists: {
-      'codebuild:environment.image': 'aws/codebuild/standard:*',
       // Accommodate both installed and dynamically named application roles.
       // iam:PassRole narrows this path to a role and CodeBuild as recipient.
       'codebuild:serviceRole': 'arn:aws:iam::' + account + ':role/factory/' + scope + '/work/*',
@@ -53,50 +52,52 @@ export function projectComputeStatements(options) {
       'codebuild:environment.registryCredential': 'false',
       'codebuild:secondarySources': 'false',
       'codebuild:source.insecureSsl': 'false',
+      'codebuild:vpcConfig': 'false', 'codebuild:buildBatchConfig': 'false',
     },
     Null: {
       'codebuild:environment.fleet.fleetArn': 'true',
       'codebuild:source.location': 'true',
       'codebuild:source.auth.type': 'true',
       'codebuild:encryptionKey': 'true',
+      'codebuild:fileSystemLocations.location': 'true', 'codebuild:vpcConfig.vpcId': 'true',
     },
   };
-  const configure = {
-    ...build,
-    BoolIfExists: { ...build.BoolIfExists, 'codebuild:vpcConfig': 'false', 'codebuild:buildBatchConfig': 'false',
-      'codebuild:environment.computeConfiguration': 'false' },
-    Null: { ...build.Null, 'codebuild:fileSystemLocations.location': 'true', 'codebuild:vpcConfig.vpcId': 'true' },
-  };
   return [
-    // These APIs do not accept an IAM resource ARN. Permit native discovery
-    // in the installation region, including the full revision and its tags.
-    // Plaintext environment values on other revisions are also visible.
+    // Native discovery in the installation region includes the full task
+    // definition. Plaintext environment values on other revisions are visible.
     { Effect: 'Allow', Action: [
-      'ecs:DescribeTaskDefinition', 'ecs:ListClusters', 'ecs:ListAccountSettings', 'ecs:ListTaskDefinitionFamilies',
+      'ecs:DescribeTaskDefinition', 'ecs:DescribeCapacityProviders', 'ecs:ListClusters', 'ecs:ListAccountSettings',
+      'ecs:ListTaskDefinitionFamilies',
       'ecs:ListTaskDefinitions', 'codebuild:ListProjects', 'codebuild:ListBuilds', 'codebuild:ListCuratedEnvironmentImages',
     ], Resource: '*', Condition: { StringEquals: { 'aws:RequestedRegion': options.region } } },
     allow('codebuild', 'BatchGetProjects', code),
-    allow('codebuild', 'CreateProject', code, { ...configure, StringEquals: request }),
-    // UpdateProject can replace ownership tags. Create a replacement for changes.
-    allow('codebuild', 'StartBuild', code, { ...build, StringEquals: owned }),
-    allow('codebuild', 'BatchGetBuilds BatchDeleteBuilds ListBuildsForProject StopBuild DeleteProject', code,
-      { StringEquals: owned }),
+    allow('codebuild', 'CreateProject', code, { ...build, StringEquals: request }),
+    allow('codebuild', '*', code, { ...build, StringEquals: owned, StringEqualsIfExists: request }),
+    // Project sharing, account connections and batch service roles cross the
+    // workload boundary. Require the full tag set on any project replacement.
+    { Effect: 'Deny', Resource: '*', Action: [
+      'codebuild:*Webhook', 'codebuild:*ResourcePolicy', 'codebuild:UpdateProjectVisibility',
+      'codebuild:*SourceCredentials', 'codebuild:StartBuildBatch', 'codebuild:RetryBuildBatch',
+    ] },
+    ...Object.keys(request).map(key => ({ Effect: 'Deny', Action: 'codebuild:UpdateProject', Resource: code,
+      Condition: { Null: { [key]: 'true' } } })),
 
     // Name-based discovery works even before there are tags to inspect.
     allow('ecs', 'DescribeClusters DescribeServices DescribeTasks ListTagsForResource', [cluster, service, task, definition]),
+    // AWS generates these children. Their ARNs include the workload cluster
+    // and service, even when they do not inherit tags from the service.
+    allow('ecs', 'DescribeServiceDeployments DescribeServiceRevisions', deployments),
     allow('ecs', 'ListTasks ListServices', '*', { ArnLike: { 'ecs:cluster': cluster } }),
 
-    // Tag ownership on creation. Task definitions are outside the wildcard:
-    // registration must stay Fargate-only.
+    // Keep revisions separate so a reference to a task definition cannot
+    // authorize a launch in another cluster. The worker itself uses Fargate.
+    // Workload registration does not prescribe a compatibility or task size.
     allow('ecs', 'CreateCluster', cluster, {
-      StringEquals: request, StringEqualsIfExists: owned,
-      Null: { 'ecs:capacity-provider': 'true', 'ecs:fargate-ephemeral-storage-kms-key': 'true' },
+      StringEquals: request, StringEqualsIfExists: owned, ...placement,
     }),
     allow('ecs', 'TagResource', cluster, { StringEquals: { 'ecs:CreateAction': 'CreateCluster' } }),
     allow('ecs', 'RegisterTaskDefinition', definition, {
       StringEquals: request, StringEqualsIfExists: { 'ecs:privileged': 'false' },
-      'ForAllValues:StringEquals': { 'ecs:compute-compatibility': 'FARGATE' },
-      Null: { 'ecs:compute-compatibility': 'false' },
     }),
     allow('ecs', 'TagResource', definition, { StringEquals: { 'ecs:CreateAction': 'RegisterTaskDefinition' } }),
     allow('ecs', 'DeleteTaskDefinitions', definition, { StringEquals: owned }),
@@ -105,34 +106,29 @@ export function projectComputeStatements(options) {
     allow('ecs', 'TagResource', service, { StringEquals: { ...request, 'ecs:CreateAction': 'CreateService' } }),
     allow('ecs', 'TagResource', task, { StringEquals: { ...request, 'ecs:CreateAction': 'RunTask' } }),
 
-    // Service authorization does
-    // not expose security groups or target groups, and RunTask cannot check
-    // subnets. The long service ARN itself binds both cluster and service.
+    // The long service ARN binds cluster and service. IAM does not expose
+    // every subnet, security group or target group reference for checking.
     allow('ecs', 'CreateService', service, {
-      ArnLike: binding, StringEquals: request, StringEqualsIfExists: { ...owned, ...features }, Null: absent,
-    }),
-    // A scale-only update can omit the revision. Any supplied revision must
-    // be in the workload namespace. Read and lifecycle actions are separate.
-    allow('ecs', 'UpdateService', service, {
-      StringEquals: owned, StringLikeIfExists: { ...binding, ...features }, Null: absent,
+      ArnLike: binding, StringEquals: request, StringEqualsIfExists: { ...owned, ...features }, ...placement,
     }),
     allow('ecs', 'RunTask', revision, {
       ArnLike: { 'ecs:cluster': cluster }, StringEquals: { ...request, ...owned },
-      StringEqualsIfExists: launch, Null: { 'ecs:capacity-provider': 'true' },
+      StringEqualsIfExists: launch, ...capacity,
     }),
-    allow('ecs', 'Describe* List* ContinueServiceDeployment StopServiceDeployment DeleteService', service,
-      { StringEquals: owned }),
-    // Keep services outside the wildcard so existing tags cannot bypass the revision checks.
-    allow('ecs', '*', [cluster, task, deployment('service-deployment'), deployment('service-revision')], {
-      StringEquals: owned, Null: { 'ecs:capacity-provider': 'true', 'ecs:fargate-ephemeral-storage-kms-key': 'true' },
+    // A scale-only update can omit a revision. Validate all references
+    // supplied to an operation, including those under the service wildcard.
+    allow('ecs', '*', [cluster, task, service, ...deployments], {
+      StringEquals: owned, StringLikeIfExists: { ...binding, ...features }, ...placement,
     }),
     { Effect: 'Deny', Resource: '*', Action: [
       'ecs:StartTask', 'ecs:ExecuteCommand',
       'ecs:CreateExpressGatewayService', 'ecs:UpdateExpressGatewayService', 'ecs:DeleteExpressGatewayService',
       'ecs:CreateTaskSet', 'ecs:UpdateTaskSet', 'ecs:UpdateServicePrimaryTaskSet',
-      'ecs:PutClusterCapacityProviders', 'ecs:UpdateCluster', 'ecs:*ContainerInstance',
+      'ecs:*ContainerInstance',
       'ecs:Submit*', 'ecs:PutSystemLogEvents', 'ecs:UntagResource',
     ] },
+    { Effect: 'Deny', Action: 'ecs:PutClusterCapacityProviders', Resource: '*',
+      Condition: { Null: { 'ecs:capacity-provider': 'true' } } },
     { Effect: 'Deny', Action: 'ecs:TagResource', Resource: '*', Condition: { Null: { 'ecs:CreateAction': 'true' } } },
 
     // The employee creates the tagged log group before starting a workload.

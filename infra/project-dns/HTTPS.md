@@ -1,14 +1,14 @@
 # Optional mapped application HTTPS
 
-The DNS operator reserves a hostname and a workload function name once. Employees build and deploy that function in their own workspace, create its CNAME via the existing DNS-only role, and enable the approved CloudFront endpoint. They can repeat releases and disable the endpoint without an operator. Existing DNS-only installations keep their current permissions until the operator configures `projectDns.sites`.
+The DNS operator reserves a hostname and a workload function name once. Employees build and deploy that function in their own workspace, create its CNAME in the delegated zone, and enable the approved CloudFront endpoint. They can repeat releases and disable the endpoint without an operator. Existing DNS-only installations keep their current permissions until the operator configures `projectDns.sites`.
 
 Each mapping shares the installation's employee trust boundary. Any employee with the project grants can publish or disable any mapped site in that installation. Check the project's owner and handoff before use. The operator adds new mappings. Use the existing [operator-managed edge](../project-edge.mjs) for other origin types.
 
-[Product outputs](../PRODUCT-OUTPUTS.md) can describe any application HTTPS origin under the delegated zone regardless of its hosting service. Mapping a Lambda origin is optional. Deploy this publisher, its mapped functions and the employee’s record-only stacks in the installation region. Check that Lambda function URLs are available there. CloudFront still requires the shared certificate in `us-east-1`.
+[Product outputs](../PRODUCT-OUTPUTS.md) can describe any application HTTPS origin under the delegated zone regardless of its hosting service. Mapping a Lambda origin is optional. Deploy this publisher, its mapped functions and any legacy record-only stacks in the installation region. Check that Lambda function URLs are available there. CloudFront still requires the shared certificate in `us-east-1`.
 
 ## Operator installation
 
-1. Verify [public child-zone delegation](README.md), the DNS-only role and the issued non-exportable ACM wildcard in `us-east-1`. Check the account, installation scope and zone. Inventory the proposed Lambda, DNS stack, DNS record, CloudFront alias, role, managed policy, log group and publisher names. Reserve unused names only. Check costs, quotas and the existing worker permissions boundary before proceeding.
+1. Verify [public child-zone delegation](README.md), direct record authority or the legacy DNS-only role and the issued non-exportable ACM wildcard in `us-east-1`. Check the account, installation scope and zone. Inventory the proposed Lambda, any legacy DNS stack, DNS record, CloudFront alias, role, managed policy, log group and publisher names. Reserve unused names only. Check costs, quotas and the existing worker permissions boundary before proceeding.
 2. Keep private configuration and deployment evidence outside Git. Use the verified domain, zone ID and certificate ARN and one to ten unique pairs. The function name must fit Lambda's 64-character limit and use the exact workload prefix. The following example is synthetic.
 
    ```json
@@ -48,7 +48,7 @@ node /app/scripts/publish-site.mjs status game
 node /app/scripts/publish-site.mjs publish game
 ```
 
-A first publish creates one DNS-only stack named `<PEROTTINO_PROJECT_DNS_STACK_PREFIX>game`. The CNAME points to that site's CloudFront domain with a 60-second TTL. Wait for creation and rerun `publish`. Retries inspect the original record template, stack identity, role, tags and public CNAME before enabling the distribution. A conflicting record or failed stack requires reconciliation. Never overwrite another project. The Lambda publisher checks the mapped origin's ownership and URL, then updates only its hostname and the enable flag with CloudFront's current ETag. Rerunning with the same origin is safe.
+In direct mode, the first publish creates a CNAME with a 60-second TTL through Route 53. Use a fresh, permitted name. A reserved name cannot be used. Legacy installations create a DNS-only stack named `<PEROTTINO_PROJECT_DNS_STACK_PREFIX>game`. Wait for creation and rerun `publish`. Verify the existing CNAME points to the mapped CloudFront domain. Reconcile any conflict or failed stack without overwriting another project. The Lambda publisher checks the origin’s ownership and URL, then updates its hostname and enable flag with CloudFront’s current ETag. Rerunning with the same origin is safe.
 
 Check `status` until `enabled`, `Deployed` and `cnameMatches` all hold. Verify public DNS, certificate hostname and trust, expected application content, authentication redirects and private-route access in a browser. Keep the release SHA, stack IDs and evidence. A dashboard availability flag or a successful Lambda invocation alone cannot establish that the site works.
 
@@ -56,4 +56,4 @@ Check `status` until `enabled`, `Deployed` and `cnameMatches` all hold. Verify p
 
 Roll back code in the employee's app stack and republish if the origin URL changed. To stop the custom endpoint, run `node /app/scripts/publish-site.mjs disable game` and check `status` until disabled and deployed. This operation keeps the alias and CNAME reserved and leaves the public function URL untouched. Restrict or remove that URL separately when retiring the app.
 
-Before an assessment reset, disable each affected distribution. Include its CNAME stack and origin in the scoped project inventory. Delete only approved DNS stacks through their exact DNS role. Keep the operator stack, wildcard and delegation outside ordinary project resets. Publication deliberately changes the live origin and enable flag from their initial template values. Disable affected aliases and reconcile these differences before operator stack changes. Remove DNS records before decommissioning an endpoint to avoid a dangling CNAME.
+Before an assessment reset, disable each affected distribution. Include its CNAME, origin and any legacy DNS stack in the scoped project inventory. Remove only approved records after checking the exact target. Delete legacy stacks through their original DNS role. Keep the operator stack, wildcard and delegation outside ordinary project resets. Publication deliberately changes the live origin and enable flag from their initial template values. Disable affected aliases and reconcile these differences before operator stack changes. Remove DNS records before decommissioning an endpoint to avoid a dangling CNAME.

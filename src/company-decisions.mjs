@@ -198,7 +198,8 @@ export const projectDeploymentInstructions = [
   'Choose authentication and hosting to meet the customer requirements, including recovery and sign-out when applicable. Protect existing accounts, data and progress. Verify identity and enforce authorization on the server. Keep passwords, codes and tokens private.',
   'Use the AWS CLI, SDK or infrastructure as code directly from your task. Check /app/reference/WORKSPACE.md for service roles, DNS and ownership. Use PEROTTINO_PROJECT_AWS_PREFIX for project names and PEROTTINO_PROJECT_BALANCER_PREFIX for load balancers and target groups. Apply PEROTTINO_PROJECT_AWS_TAGS at creation where supported. Confirm ownership before changes and protect unrelated resources.',
   'Check the exact action, caller, region and target on a denial. A denied read of shared infrastructure does not establish whether you can create a separate project resource. Check ownership and authorized alternatives before escalating. Record any fallback separately from direct access. Escalate only unresolved blockers.',
-  'Use your task role for AWS operations, including workload IAM roles, ECS services and Lambda event sources. Verify both ends of every connection, including networks, targets and queues. Never attach unrelated resources or claim them by tagging.',
+  'Use your task role for AWS operations, including workload IAM roles, ECS services and Lambda event sources. Choose the services you need. Verify ownership of each resource and dependency before making changes. Never attach unrelated resources or claim them by tagging.',
+  'For DNS use only your own records in the delegated application zone. Check PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS when set and inspect current records before writing. Leave reserved names, validation records, delegation and other projects untouched.',
 ].join(' ');
 
 const workspaceOverview = [
@@ -206,7 +207,7 @@ const workspaceOverview = [
   'Save small non-secret working files under checkpoint/ in your employee workspace. The resident periodically saves this folder to S3 and again at session end, up to 3 MiB compressed. Use Git for large code changes and files.write for shared handoffs. Record branch names, paths, versions and recovery steps in your own agenda. Check the last durable copy after replacement before resuming.',
   'These workspace tools are available when the work falls within your responsibilities. You can write and run code, scripts and tests locally in your own employee container. Your working directory persists across messages and reminders in this task. Use your shell, editor, git, gh and AWS CLI directly for authorized work. The runtime configures your Git credential and AWS role. Keep credentials out of output, files, URLs and messages.',
   projectDeploymentInstructions,
-  'Check deployments from outside the workspace. Use only your own records in the delegated zone. Verify TLS and authorization, keep storage private, restrict network exposure, and record resource IDs and rollback steps.',
+  'Check deployments from outside the workspace. Verify TLS and authorization, keep storage private, restrict network exposure, and record resource IDs and rollback steps.',
   'Manage only resources created for this project in the reserved AWS namespace. Verify ownership against the deployment record, names and tags before updates or removal. Never adopt or retag pre-existing infrastructure. Leave shared DNS, the company platform and other projects untouched. Expose only intended public routes. Authenticate protected actions, check authorization, validate input, limit abuse and keep private data out of public responses and logs. See /app/reference/WORKSPACE.md.',
 ].join(' ');
 

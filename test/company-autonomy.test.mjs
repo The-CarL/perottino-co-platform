@@ -115,6 +115,7 @@ function checkProductGuidance(guidance) {
   assert.match(guidance,/optional PEROTTINO_PROJECT_CUSTOMER_AUTH client.*registered origin/);
   assert.match(guidance,/Choose authentication and hosting.*Protect existing accounts.*enforce authorization/);
   assert.match(guidance,/AWS CLI, SDK or infrastructure as code directly.*PEROTTINO_PROJECT_BALANCER_PREFIX/);
+  assert.match(guidance,/delegated application zone.*PEROTTINO_PROJECT_DNS_PROTECTED_RECORDS.*inspect current records/);
   assert.match(guidance,/denied read of shared infrastructure.*authorized alternatives before escalating/);
   assert.match(guidance,/Record any fallback separately from direct access/);
   assert.doesNotMatch(guidance,/use (?:employee )?application\.(?:role|ecs|mapping)|use the DNS-only CloudFormation stack/i);

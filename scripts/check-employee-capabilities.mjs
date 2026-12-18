@@ -1,13 +1,13 @@
 // Offline identity-policy diagnostic. Never call AWS, run a deployment or
 // substitute an API role, execution role or permissions boundary for the worker.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { dnsBindings, dnsProbes, gatewayProbes } from './employee-policy-probes.mjs';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { compareEmployeeAccess } from './compare-employee-access.mjs';
-import { allows } from './employee-policy-eval.mjs';
+import { decisionFor } from './employee-policy-eval.mjs';
 import requirements from '../test/employee-access-requirements.json' with { type: 'json' };
 
 export async function compileExample() {
@@ -17,7 +17,8 @@ export async function compileExample() {
   const provenance = example('provenance');
   const scope = provenance.tags['factory:project-id'] + '-' + provenance.tags['factory:environment'];
   const config = { ...example('hosted'), factoryScopedNames:true, mailDomain:'co.example.test',
-    projectDns:{ domain:'apps.co.example.test', zoneId:'ZEXAMPLE', nativeRecords:{ createOnly:['play'] } } };
+    protectedResourceArns:['arn:aws:apigateway:us-east-1::/apis/existing01'],
+    projectDns:{ domain:'apps.co.example.test', zoneId:'ZEXAMPLE', protectedRecords:['reserved.apps.co.example.test'] } };
   const dir = mkdtempSync(join(tmpdir(), 'employee-check-'));
   try {
     return { template:synthHosted(config, provenance, dir).template,
@@ -72,7 +73,7 @@ function bind(snapshot) {
   const docs = [...worker.Policies.map(p => p.PolicyDocument),
     ...worker.ManagedPolicyArns.map(arn => snapshot.policies.find(p => p.arn === arn).document)];
   const statements = docs.flatMap(doc => doc.Statement).map(s => ({
-    ...s, Resource:[s.Resource].flat().map(resolve),
+    ...s, ...(s.NotResource ? {} : {Resource:[s.Resource].flat().map(resolve)}),
   }));
   const principal = Object.fromEntries(worker.Tags.map(({ Key, Value }) => ['aws:PrincipalTag/' + Key, Value]));
   return { resources, env, account, scope, prefix, region, iam, role, statements, principal, tableName };
@@ -92,14 +93,12 @@ const gaps = {
 export function checkEmployeeCapabilities(snapshot) {
   const { resources, env, account, scope, prefix, region, iam, role, statements, principal, tableName } = bind(snapshot);
   const checks = [];
-  const denies = statements.filter(s => s.Effect === 'Deny').map(s => ({ ...s, Effect:'Allow' }));
   function probe(label, actions, resource, context = {}, expect = 'allow', limitation) {
     for (const action of actions.split(' ')) {
       const global = action.startsWith('route53:') || (action.startsWith('iam:') && action !== 'iam:PassRole');
       const input = { ...principal, 'aws:PrincipalArn':role('WorkerRole'), 'aws:PrincipalAccount':account,
         'aws:SecureTransport':true, 'aws:RequestedRegion':global ? 'us-east-1' : region, ...context };
-      const decision = allows(denies, action, resource, input) ? 'explicitDeny'
-        : allows(statements, action, resource, input) ? 'allowed' : 'implicitDeny';
+      const decision = decisionFor(statements,action,resource,input);
       const allowed = decision === 'allowed';
       let issue;
       if (expect === 'deny' && allowed) issue = 'missingProtection';
@@ -134,6 +133,8 @@ export function checkEmployeeCapabilities(snapshot) {
   protect('unrelated stack', 'cloudformation:UpdateStack', stack.replace(name, foreign), { ...owned, ...create });
   protect('platform service role', 'cloudformation:CreateStack', stack, { ...create, 'cloudformation:RoleArn':role('WorkerRole') });
   protect('protected fixture', 'dynamodb:PutItem', arn('dynamodb','table/' + foreign));
+  protect('protected table tag', 'dynamodb:DeleteTable', table, {...owned,'aws:ResourceTag/perottino:protected':'true'});
+  protect('protected tag removal', 'dynamodb:UntagResource', table, {...owned,'aws:TagKeys':['perottino:protected']});
   protect('platform table', 'dynamodb:DeleteTable', platform, owned);
   protect('claim platform table', 'dynamodb:TagResource', platform, create);
   protect('foreign ownership', 'dynamodb:DeleteTable', table, { ...owned, 'aws:ResourceTag/factory:s':'unrelated' });
@@ -264,28 +265,26 @@ export function checkEmployeeCapabilities(snapshot) {
     { ...request(integration), ...owned,'aws:ResourceTag/factory:s':'other' });
   protect('unowned mapping', 'lambda:UpdateEventSourceMapping', mapping, target);
 
-  const zoneId = env.PEROTTINO_PROJECT_ZONE_ID, domain = env.PEROTTINO_PROJECT_DOMAIN;
-  assert.match(zoneId, /^Z[A-Z0-9]{5,32}$/);
-  assert.match(domain, /^apps\.[a-z0-9.-]+$/);
-  const zone = 'arn:aws:route53:::hostedzone/' + zoneId;
-  const namespace = createHash('sha256').update(JSON.stringify([account,region,scope,zoneId,domain])).digest('hex').slice(0,12);
-  const recordPrefix = 'app-' + namespace + '-';
-  if (env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX) assert.equal(env.PEROTTINO_PROJECT_DNS_RECORD_PREFIX, recordPrefix);
-  const record = recordPrefix + 'x.' + domain;
-  const dns = (names, action, type = 'TXT') => ({
-    'route53:ChangeResourceRecordSetsNormalizedRecordNames':names,
-    'route53:ChangeResourceRecordSetsActions':[action], 'route53:ChangeResourceRecordSetsRecordTypes':[type],
-  });
-  probe('application zone discovery', 'route53:ListResourceRecordSets', zone);
-  const change = 'route53:ChangeResourceRecordSets';
-  for (const [phase,operation] of Object.entries({ create:'CREATE', update:'UPSERT', delete:'DELETE' })) {
-    probe('application record ' + phase, change, zone, dns([record], operation));
+  gatewayProbes(probe,region,create,owned);
+  const protectedArns=resources.WorkerRole.Metadata?.ProtectedResourceArns ?? [];
+  assert.ok(Array.isArray(protectedArns));
+  for (const [index,resource] of protectedArns.entries()) {
+    // Exercise a forged ownership context. The protected inventory must win
+    // even when the API resource has all the tags of a worker-owned project.
+    if (resource.startsWith('arn:aws:apigateway:'+region+'::/apis/')) {
+      protect('protected API v2 '+(index+1),'apigateway:DELETE',resource,owned);
+      protect('protected API v2 routes '+(index+1),'apigateway:POST',resource+'/routes',owned);
+    }
   }
-  probe('application record propagation', 'route53:GetChange', 'arn:aws:route53:::change/C0123456789');
-  protect('mixed record batch', change, zone, dns([record,'other.' + domain],'UPSERT'));
-  protect('certificate validation', change, zone, dns(['_validation.' + domain],'UPSERT','CNAME'));
-  protect('child delegation', change, zone, dns([record],'CREATE','NS'));
-  protect('parent zone', change, 'arn:aws:route53:::hostedzone/ZPARENT', dns([record],'UPSERT'));
+  const zoneId=env.PEROTTINO_PROJECT_ZONE_ID;
+  assert.match(zoneId,/^Z[A-Z0-9]{5,32}$/);
+  const bindings=dnsBindings(env,{account,region,scope,zoneId});
+  probe('application zone discovery','route53:ListResourceRecordSets','arn:aws:route53:::hostedzone/'+zoneId);
+  dnsProbes(probe,zoneId,bindings);
+  protect('parent zone','route53:ChangeResourceRecordSets','arn:aws:route53:::hostedzone/ZPARENT',{
+    'route53:ChangeResourceRecordSetsNormalizedRecordNames':[bindings.prefix+'x.'+bindings.domain],
+    'route53:ChangeResourceRecordSetsActions':['UPSERT'], 'route53:ChangeResourceRecordSetsRecordTypes':['TXT'],
+  });
 
   // A missing or inverted independent requirement must never become a pass.
   for (const { sim } of requirements) for (const [label, action, expect] of sim) {

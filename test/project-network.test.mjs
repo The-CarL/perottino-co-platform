@@ -45,8 +45,9 @@ test('the isolated EC2 policy fits one managed document and uses regional metada
   }
   assert.throws(() => projectNetworkDiscovery({ region:'*' }));
   for (const s of [...statements, projectNetworkDiscovery(target)]) {
-    assert.equal(s.Effect, 'Allow');
     for (const action of [s.Action].flat()) assert.match(action, /^ec2:[A-Za-z*]+$/);
+    if (s.Effect === 'Deny') continue;
+    assert.equal(s.Effect, 'Allow');
     for (const resource of [s.Resource].flat()) {
       if (resource === '*') {
         assert.ok(s.Action.every(a => a.startsWith('ec2:Describe')));
@@ -77,16 +78,16 @@ test('each new VPC resource needs the full ownership tuple and cannot be adopted
 
 test('network dependencies, traffic rules, teardown and instance controls require existing ownership', () => {
   for (const [type, operations] of Object.entries({
-    vpc: ['ModifyVpcAttribute', 'CreateSubnet', 'CreateRouteTable', 'CreateSecurityGroup', 'AttachInternetGateway', 'DetachInternetGateway', 'DeleteVpc'],
+    vpc: ['GetSecurityGroupsForVpc', 'ModifyVpcAttribute', 'CreateSubnet', 'CreateRouteTable', 'CreateSecurityGroup', 'AttachInternetGateway', 'DetachInternetGateway', 'DeleteVpc'],
     'internet-gateway': ['AttachInternetGateway', 'DetachInternetGateway', 'DeleteInternetGateway'],
     subnet: ['ModifySubnetAttribute', 'RunInstances', 'AssociateRouteTable', 'DisassociateRouteTable', 'DeleteSubnet'],
     'route-table': ['ReplaceRoute', 'CreateRoute', 'DeleteRoute', 'AssociateRouteTable', 'DisassociateRouteTable', 'DeleteRouteTable'],
     'security-group-rule': ['ModifySecurityGroupRules'],
-    'security-group': ['ModifySecurityGroupRules', 'UpdateSecurityGroupRuleDescriptionsIngress',
+    'security-group': ['ValidateSecurityGroupQuotasForInterface', 'ModifySecurityGroupRules', 'UpdateSecurityGroupRuleDescriptionsIngress',
       'UpdateSecurityGroupRuleDescriptionsEgress', 'RunInstances', 'AuthorizeSecurityGroupIngress', 'RevokeSecurityGroupIngress',
       'AuthorizeSecurityGroupEgress', 'RevokeSecurityGroupEgress', 'DeleteSecurityGroup'],
-    instance: ['StartInstances', 'StopInstances', 'TerminateInstances'],
-    'network-interface': ['DeleteNetworkInterface'], volume: ['DeleteVolume'],
+    instance: ['StartInstances', 'StopInstances', 'TerminateInstances', 'RebootInstances', 'MonitorInstances'],
+    'network-interface': ['DeleteNetworkInterface'], volume: ['ModifyVolume', 'DeleteVolume'],
   })) {
     for (const action of operations) {
       assert.ok(allowed(action, type, owned), action);
@@ -96,32 +97,53 @@ test('network dependencies, traffic rules, teardown and instance controls requir
       }
     }
   }
-  for (const action of ['CreateVpcPeeringConnection', 'ReplaceRouteTableAssociation',
-    'CreateNetworkInterface', 'ModifyInstanceAttribute', 'AllocateAddress', 'CreateNatGateway', 'CreateKeyPair']) {
-    assert.ok(!statements.some(s => [s.Action].flat().includes('ec2:' + action)));
+});
+
+test('EC2 service grant cannot reassign infrastructure or change workload credentials', () => {
+  assert.ok(statements.some(rule => rule.Effect === 'Allow' && rule.Action === 'ec2:*'));
+  for (const [type, actions] of Object.entries({
+    vpc: ['CreateVpcPeeringConnection', 'CreateVpcEndpoint', 'CreateTransitGatewayVpcAttachment', 'AssociateDhcpOptions'],
+    'route-table': ['ReplaceRouteTableAssociation'],
+    'security-group': ['AssociateSecurityGroupVpc'],
+    'network-interface': ['CreateNetworkInterfacePermission', 'AssignPrivateIpAddresses', 'ModifyNetworkInterfaceAttribute'],
+    instance: ['ModifyInstanceAttribute', 'AssociateIamInstanceProfile', 'ModifyInstanceMetadataOptions', 'AttachNetworkInterface'],
+    volume: ['AttachVolume', 'DetachVolume'],
+  })) {
+    for (const action of actions) assert.ok(!allowed(action, type, { ...owned, ...newResource }), action);
+    assert.ok(!allowed('CreateTags', type, { ...owned, ...newResource, 'aws:RequestTag/factory:s':'foreign' }));
+  }
+  for (const [action, resource] of [['CreateNetworkInterface','network-interface'],['AllocateAddress','elastic-ip'],
+    ['CreateNatGateway','natgateway'],['CreateKeyPair','key-pair']]) {
+    assert.ok(!allowed(action, resource, { ...owned, ...newResource }), action);
   }
 });
 
-test('RunInstances requires a public Amazon Linux AMI, fresh tagged ENI, small host, IMDSv2 and encrypted gp3', () => {
+test('RunInstances allows public images and arbitrary compute and encrypted storage choices', () => {
   const resources = {
-    image: { 'ec2:Owner': '137112412989', 'ec2:Public': 'true' },
-    instance: { ...newResource, 'ec2:InstanceType': 't3.micro', 'ec2:MetadataHttpTokens': 'required', 'ec2:Tenancy': 'default' },
-    volume: { ...newResource, 'ec2:Encrypted': 'true', 'ec2:VolumeType': 'gp3', 'ec2:VolumeSize': 8 },
+    image: { 'ec2:Public': 'true' },
+    instance: { ...newResource, 'ec2:MetadataHttpTokens': 'required', 'ec2:Tenancy': 'default' },
+    volume: { ...newResource, 'ec2:Encrypted': 'true' },
     'network-interface': newResource,
   };
   for (const [type, ctx] of Object.entries(resources)) {
     assert.ok(allowed('RunInstances', type, ctx));
     for (const key of Object.keys(ctx)) assert.ok(!allowed('RunInstances', type, { ...ctx, [key]: undefined }), key);
   }
-  for (const size of ['t3.large','t4g.medium','c7g.large','m7i.large']) {
+  for (const size of ['t3.large','t4g.medium','c7g.large','m7i.large','g6.xlarge','m7g.4xlarge']) {
     assert.ok(allowed('RunInstances', 'instance', {...resources.instance,'ec2:InstanceType':size}));
   }
-  assert.ok(allowed('RunInstances', 'volume', {...resources.volume,'ec2:VolumeSize':128}));
+  for (const publisher of ['137112412989','099720109477']) {
+    assert.ok(allowed('RunInstances', 'image', {...resources.image,'ec2:Owner':publisher}));
+  }
+  for (const type of ['gp3','io2']) {
+    assert.ok(allowed('RunInstances', 'volume', { ...resources.volume, 'ec2:VolumeType':type,
+      'ec2:VolumeSize':512, 'ec2:VolumeIops':6000 }));
+  }
   const rejected = {
-    image: { Owner: account, Public: 'false' }, 'network-interface': { NetworkInterfaceID: 'eni-existing' },
-    instance: { InstanceType: 'p5.48xlarge', MetadataHttpTokens: 'optional', Tenancy: 'host', InstanceProfile: 'other-role',
+    image: { Public: 'false', ProductCode: 'paid-ami' }, 'network-interface': { NetworkInterfaceID: 'eni-existing' },
+    instance: { MetadataHttpTokens: 'optional', Tenancy: 'host', InstanceProfile: 'other-role',
       InstanceMarketType: 'spot', ProductCode: 'paid-ami' },
-    volume: { Encrypted: 'false', VolumeType: 'io2', VolumeSize: 129, VolumeIops: 3100, VolumeThroughput: 200, VolumeInitializationRate: 200 },
+    volume: { Encrypted: 'false' },
   };
   for (const [type, fields] of Object.entries(rejected)) {
     for (const [name,value] of Object.entries(fields)) {

@@ -35,20 +35,28 @@ function condition(operator, actual, required) {
   });
 }
 
-export function allows(policy, action, resource, context) {
+export function decisionFor(policy, action, resource, context) {
   const values = new Map(Object.entries(context).map(([name, value]) => [name.toLowerCase(), value]));
   let found = false;
   for (const rule of policy) {
-    assert.ok(rule.Action && rule.Resource && ['Allow','Deny'].includes(rule.Effect));
-    if (!list(rule.Action).some(pattern => matches(pattern.toLowerCase(), action.toLowerCase())) ||
-        !list(rule.Resource).some(pattern => matches(pattern, resource))) continue;
+    const exclusion = Object.hasOwn(rule,'NotResource');
+    assert.ok(rule.Action && ['Allow','Deny'].includes(rule.Effect));
+    if (exclusion) assert.ok(rule.Effect==='Deny' && !Object.hasOwn(rule,'Resource') &&
+      typeof rule.NotResource==='string' && rule.NotResource.length);
+    else assert.ok(rule.Resource);
+    if (!list(rule.Action).some(pattern => matches(pattern.toLowerCase(), action.toLowerCase()))) continue;
+    if (exclusion ? matches(rule.NotResource,resource) : !list(rule.Resource).some(pattern=>matches(pattern,resource))) continue;
     if (!Object.entries(rule.Condition ?? {}).every(([op, checks]) => Object.entries(checks).every(([key, expected]) => {
       const resolve = value => typeof value === 'string' ? value.replace(/\$\{([^}]+)\}/g,
         (_, variable) => values.get(variable.toLowerCase()) ?? '<missing>') : value;
       return condition(op, values.get(key.toLowerCase()), Array.isArray(expected) ? expected.map(resolve) : resolve(expected));
     }))) continue;
-    if (rule.Effect === 'Deny') return false;
+    if (rule.Effect === 'Deny') return 'explicitDeny';
     found = true;
   }
-  return found;
+  return found ? 'allowed' : 'implicitDeny';
+}
+
+export function allows(policy, action, resource, context) {
+  return decisionFor(policy,action,resource,context)==='allowed';
 }
