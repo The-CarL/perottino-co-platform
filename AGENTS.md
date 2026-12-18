@@ -12,6 +12,8 @@ Read `ENGINEERING.md` before implementation. These shared rules apply to any sel
 
 Employees decide what to use and how to build, deploy and operate their products. This is a standing owner decision. Apply it when designing the platform, writing employee instructions, drafting founder messages and evaluating the team's work.
 
+Employees use native AWS CLI, SDK and IaC with broad service-level authority over company application resources, including public infrastructure. Protect existing and unrelated infrastructure, platform resources, credentials and account controls. Read [Employee access to AWS](infra/EMPLOYEE-AWS-ACCESS.md) before changing permissions, infrastructure tools, employee guidance or release checks. A current deny, test expectation or helper reflects the existing implementation. Never treat it as an owner requirement. Surface a genuine AWS conflict before making a helper mandatory, narrowing an agreed capability or expanding access to protected resources. Verify direct actions as the employee. A fallback using another role leaves the original requirement open.
+
 Brief the team on the desired outcome, acceptance criteria and actual constraints. Before prescribing a technology or workflow, identify the owner's explicit requirement or the technical dependency that makes it necessary. Otherwise leave the choice to employees. A platform default, shared resource, example or previous assessment creates no such requirement. Preserve budget, security and resource ownership boundaries. See [Product architecture decisions](ENGINEERING.md#product-architecture-decisions).
 
 ## Platform engineering

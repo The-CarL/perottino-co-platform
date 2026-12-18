@@ -6,6 +6,8 @@ Carlo owns the AWS account, company mandate, spending authority and release deci
 
 Employees own technology selection, architecture, implementation and operation of the products they build. The platform provides dedicated compute, communication, storage, tools and scoped access. Employees can provision their own resources within that authority. Shared services are optional. Their configuration describes how to use them if selected.
 
+The owner requires broad native AWS access for employee applications. Default to service-wide actions on owned workloads and broad infrastructure discovery. Protect pre-existing infrastructure, other projects, DNS outside the delegated scope, credentials and account administration. [Employee access to AWS](infra/EMPLOYEE-AWS-ACCESS.md) defines the migration and the evidence needed to claim delivery. Document and resolve any conflict with the owner before turning a platform-specific command into a requirement.
+
 For example, a request for account screens inside an app specifies the customer experience. Employees choose how to deliver it while preserving existing accounts, progress and access controls. An employee who cannot inspect a shared identity provider may still have permission to create and manage a separate one. Check the specific resource and action before reporting a platform blocker.
 
 When reviewing a brief, prompt, template or acceptance test, ask whether a different implementation that meets the same requirements would pass. If it would fail only because of a platform preference, remove that restriction. Keep explicit owner constraints, security requirements, spending authority and protection of existing infrastructure intact.
@@ -59,9 +61,15 @@ Track open platform features and their next steps here. Keep the item numbers st
 
 12. [ ] **Verify end-to-end AWS permissions for employee projects (high priority).** Employees should be able to create, publish, update, roll back and retire their own infrastructure without routine owner intervention. Keep existing infrastructure, the company platform and unrelated DNS records protected.
 
+   [Implementation design and acceptance criteria](infra/EMPLOYEE-AWS-ACCESS.md) · Design recorded. Permission changes, CI enforcement and live proof remain open.
+
+   - [ ] Require the worker to call `cloudformation:ListStacks`, `ecs:DescribeTaskDefinition` and delegated-zone `route53:ListResourceRecordSets` directly. Correct tests that expect denials. Verify both role policy and effective boundary.
+   - [ ] Migrate broad workload access across service families. Resolve each mandatory dependency on `application.role`, `application.ecs` and `application.mapping`. Keep direct access and any approved exception separately visible.
+   - [ ] Protect the owner requirements independently of the candidate branch. Block release and assessment readiness claims on unverified required operations, missing protection evidence or an unapproved reduction in authority.
+
    **Open gaps** — The hosted [IAM simulation](scripts/smoke-release-iam.mjs) for release `cf0ea2b` returned 75 passes, three explicit boundary denials and 12 inconclusive results. The shared boundary still blocks the employee API from calling `ecs:DeregisterTaskDefinition` and employees from reading the ECS and load balancer service-linked roles with `iam:GetRole`. The latter two checks concern discovery. They do not establish that deployment will fail.
 
-   - [ ] Restore AWS Core connectivity to inspect the shared boundary. Scope any retirement exception to the verified employee API role in the installation region. Require ownership and usage checks on the exact revision. Keep account-wide deregistration unavailable to employees.
+   - [ ] Verify the effective boundaries of the worker, employee API and application roles. Resolve retirement of unused workload revisions while protecting unrelated task definitions. Document the scope and authority for any retained exception. Keep account-wide deregistration unavailable to employees in the shared account.
    - [ ] Resolve the two role lookups or verify that employees can proceed without them. Recheck the 12 inconclusive results, including child-zone discovery and protection of unrelated resources. Record missing evidence separately from confirmed denials.
    - [ ] **Acceptance** — Run the [lifecycle checks](infra/PROJECT-LIFECYCLE.md) and verify a disposable project through deployment, update, rollback and cleanup with the deployed roles. Confirm an unused revision can be deregistered and deleted, and that in-use, platform and unrelated revisions remain protected. Link failures to the caller, operation and available request ID in Activity.
 
