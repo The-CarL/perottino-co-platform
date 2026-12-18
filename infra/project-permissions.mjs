@@ -292,13 +292,18 @@ export function projectManagedPolicies(options) {
   const context = {...options, tags, prefix};
   const network = projectNetworkStatements(context);
   const dns = projectDnsAccess(context);
+  // Pack Lambda, CodeBuild and ECS log grants together. Identical actions
+  // and conditions can share a Resource list without mixing ownership rules.
+  const compute = projectComputeStatements(context);
+  const logGrant = s => [s.Action].flat().every(action => action.startsWith('logs:'));
+  const storageAndLogs = combineIdentical([...storage, ...compute.filter(logGrant)], 'Resource');
   const extra = [
     ...inspection,
-    projectNetworkDiscovery(context), ...projectComputeStatements(context), ...projectDataStatements(context),
+    projectNetworkDiscovery(context), ...compute.filter(s => !logGrant(s)), ...projectDataStatements(context),
     ...projectEventStatements(context), ...projectPassRoleStatements(context),
     ...projectEdgeStatements({...context,domain:dns.domain}), ...dns.statements,
   ];
-  const groups = packWorkloadStatements({ storage, services, api:publicApi, network,
+  const groups = packWorkloadStatements({ storage:storageAndLogs, services, api:publicApi, network,
     balancing:projectBalancingStatements(context), integration:projectServiceStatements(context) }, extra);
   return Object.entries(groups).map(([purpose,statements])=>managedPolicy(options,'employee-'+purpose,statements));
 }

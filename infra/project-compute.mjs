@@ -120,6 +120,10 @@ export function projectComputeStatements(options) {
     }),
     allow('ecs', 'TagResource', definition, { StringEquals: { 'ecs:CreateAction': 'RegisterTaskDefinition' } }),
     allow('ecs', 'DeleteTaskDefinitions', definition, { StringEquals: owned }),
+    // ECS checks TagResource before the new resource carries ownership tags.
+    // These dependent permissions never authorize placement on their own.
+    allow('ecs', 'TagResource', service, { StringEquals: { ...request, 'ecs:CreateAction': 'CreateService' } }),
+    allow('ecs', 'TagResource', task, { StringEquals: { ...request, 'ecs:CreateAction': 'RunTask' } }),
 
     // Fargate services propagate ownership to their tasks. Both segments of
     // a long service ARN must be in the installation's workload namespace.
@@ -132,7 +136,9 @@ export function projectComputeStatements(options) {
     // A scoped service or cluster ARN alone cannot protect these references.
     { Effect: 'Deny', Resource: '*', Action: [
       'ecs:RunTask', 'ecs:StartTask', 'ecs:ExecuteCommand', 'ecs:CreateService', 'ecs:UpdateService',
-      'ecs:*ExpressGatewayService', 'ecs:CreateTaskSet', 'ecs:UpdateTaskSet', 'ecs:UpdateServicePrimaryTaskSet',
+      // DescribeExpressGatewayService honors the tagged service ARN above.
+      'ecs:CreateExpressGatewayService', 'ecs:UpdateExpressGatewayService', 'ecs:DeleteExpressGatewayService',
+      'ecs:CreateTaskSet', 'ecs:UpdateTaskSet', 'ecs:UpdateServicePrimaryTaskSet',
       'ecs:PutClusterCapacityProviders', 'ecs:UpdateCluster', 'ecs:*ContainerInstance',
       'ecs:Submit*', 'ecs:PutSystemLogEvents', 'ecs:UntagResource',
     ] },

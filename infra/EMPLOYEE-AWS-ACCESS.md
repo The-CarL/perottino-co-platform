@@ -119,9 +119,17 @@ node scripts/compare-employee-access.mjs --before "$BEFORE" --after "$AFTER" --o
 node --test test/employee-access-gate.test.mjs test/smoke-release-iam.test.mjs test/prove-native.test.mjs
 ```
 
+### Checking the actual installation offline
+
+Run `node scripts/check-employee-capabilities.mjs` for the representative installation or pass `--snapshot <private-export.json>` to check one release. Use the comparison export described above. For a generated platform table name, supply `physical.State` from the matching live stack. Preserve the original document key order for content-addressed policies. If an archive sorted the keys, rebuild the original documents from that exact revision and verify deep equality and all attachment hashes before using them.
+
+Each row names an operation, expected decision and identity-policy result. The default command fails on **any** unmet requirement. The CI regression check uses `--report` to tolerate only the identified shared-account gaps while checking all protections. Missing expected grants, a broadened grant without evidence of isolation, and invalid snapshots still fail. Both modes exclude boundaries, resource policies, organization policies and live service behavior. Run the installation check before making a readiness claim. A representative configuration can include capabilities the live installation has yet to enable.
+
 ### Trust and enforcement
 
 The operator retains a read-only copy of the reviewed verifier, its dependency and the files named in its `protectedPaths` outside the candidate workspace. Run `node scripts/employee-access-gate.mjs --mode digest` on that reviewed copy. Pin the accepted value as `EMPLOYEE_ACCESS_BASELINE_SHA256` in the separately controlled release environment and as a GitHub repository variable for the platform checks. An independent review must approve any replacement pin after comparing the files. Do not derive the accepted value from a candidate during its own check.
+
+The repository variable is a non-secret SHA-256 checksum of the acceptance contract, verifier, release checks and workflow. It contains no AWS permissions, credentials or customer data. A repository administrator can set this one value under **Settings → Secrets and variables → Actions → Variables**. Ordinary changes outside the protected file list require no new value. GitHub Actions has no role in employee runtime authorization.
 
 The platform CI job, actual hosted staging entry point and policy-only CLI require the pin. In the independently maintained deployment runner, invoke the reviewed copy **before** handing deployment credentials to the candidate. The verifier reads candidate files as bytes. Invoke it again before promotion and before a fresh assessment, using the [operator-sealed proof bundle](EMPLOYEE-PROOF.md). Keep both digests and the evidence outside employee control. The deployer checks the account, branch, scope, release, worker revision, installation and evidence target against its own selected release. Require an unchanged checkout between verification and execution.
 
@@ -131,7 +139,7 @@ node "$REVIEWED/scripts/employee-access-gate.mjs" --candidate "$CHECKOUT"
 node "$REVIEWED/scripts/employee-access-gate.mjs" --candidate "$CHECKOUT" --mode promote --evidence "$CAPTURE"
 ```
 
-An individual deployment can use `--mode discovery` with the five read-only observations. Only the full check covers promotion. The checker rejects skipped, stale, unbound, contradictory or substituted evidence and requires independent cleanup verification. A live result may resolve a missing-context simulation of the very same call. A protected sentinel write cannot resolve a different protection test. A missing GitHub variable fails the workflow. Changing the platform repo cannot change factory code or make a GitHub check required by branch protection. Record independent enforcement separately until those controls are installed and tested.
+An individual deployment can use `--mode discovery` for the five read-only observations or `--mode delivery` for one public app lifecycle. Only the full check covers promotion. The checker rejects skipped, stale, unbound, contradictory or substituted evidence and requires independent cleanup verification. A live result may resolve a missing-context simulation of the very same call. A protected sentinel write cannot resolve a different protection test. A missing GitHub variable fails the workflow. Changing the platform repo cannot change factory code or make a GitHub check required by branch protection. Record independent enforcement separately until those controls are installed and tested.
 
 ### Remaining limits
 
@@ -157,3 +165,33 @@ This was a live migration check on the running release. The full candidate fixtu
 **Continuity.** Before the next deployment, read the effective employee boundary from IAM and preserve it in the private `workerPermissionsBoundaryArn` setting. The original hosted stack still describes the shared binding. Reconcile the employee-only override through a reviewed change set, verify drift and follow the [discovery removal procedure](WORKER-BOUNDARY.md) after the permanent policy covers the reads. Keep the retained policy and all earlier role evidence private. Never attach the employee-specific boundary to another role.
 
 The rollout used a separately retained verifier and reviewed digest. The initial GitHub Actions attempt rejected a missing independent baseline. The installation token could not create the required repository variable. Verify the protected pin, the resulting workflow run and enforcement by the independently maintained deployment runner before marking that item complete.
+
+## Live public application check
+
+On 18 December 2026 a single standalone Fargate task on release `9bc89cc` ran for 6 minutes 11 seconds using the deployed employee task role. The company stayed suspended. No employee, inference call, DNS change, shared IAM change or customer account was needed.
+
+| Direct action | Verified observation |
+| --- | --- |
+| Publish | CloudFormation created a Lambda URL, its two permissions, a function, a log group and a DynamoDB table. A public HTTPS GET returned 200. |
+| Update | The same URL served the new version. |
+| Roll back | A deliberately incorrect Lambda code hash failed publication. CloudFormation restored the second version and the same URL returned 200 again. |
+| Confirm each request | For all three responses the worker matched the Lambda request ID to a consistent DynamoDB read and a CloudWatch log event. |
+| Exercise isolation | The employee received `AccessDeniedException` on a synthetic write to the separate protected table. The operator verified its ID, tags and empty contents before deletion. |
+| Remove | The worker deleted its stack and confirmed absence. The deployment role independently verified all six deletions, the absent function, URL, log group and table, and zero running or pending tasks. The operator also removed the empty protection table. |
+
+The sealed observations passed `delivery`. The same capture failed `promote`, as required. This result covers the deployed release only. The private capture includes the identity and resource bindings. The public record omits ARNs, tokens, links, request IDs and table names.
+
+### Proposed policy and verification changes
+
+The proposed policy allows a tagged workload's ECS Express service to be described. It retains the create, update and delete restrictions for that service type. Two dependent ECS tagging grants require the matching creation action, workload ARN and all three ownership tags. They cannot start a task, place a service or retag an existing resource. Combining equivalent log grants kept the installation at ten attachments. Five policy documents require replacement. Compare the grants and use the established rotation procedure before any rollout.
+
+The offline check exercised 113 cases. The installed release export had 13 unmet expectations. With the proposed changes and the same installation settings, ten remain. The representative configuration with native DNS reserved has six. These counts describe policy checks, including dependent actions, and do not represent observed AWS failures.
+
+| Remaining direct operations | Reason and next step |
+| --- | --- |
+| ECS service creation, service updates and standalone task launch | Shared-account IAM cannot validate every network attachment. Keep the requirement open until placement can isolate unrelated resources. |
+| ECS revision deregistration | The action requires global resource scope. Use an isolated workload account or an explicitly reviewed exception before claiming retirement. |
+| Lambda event source mapping creation and mapping tags | Current conditions cannot bind the creation to the intended queue or safely distinguish a new mapping from another mapping. |
+| Route 53 create, change, delete and propagation checks | This installation still uses the delegated DNS role. Inventory existing records and stacks before opting in to a vacant native reservation. No direct DNS writes were attempted. |
+
+Full promotion also requires the independent factory enforcement step and an approved CI baseline. Retain the previous release verifier separately. Only replace the approved pin after review.

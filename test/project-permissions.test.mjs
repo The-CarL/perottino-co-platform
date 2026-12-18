@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { projectComputeStatements } from '../infra/project-compute.mjs';
 import { projectDeploymentAccess, projectManagedPolicies, applicationRolePolicy, managedPolicy,
   packWorkloadStatements } from '../infra/project-permissions.mjs';
 
@@ -133,7 +134,9 @@ test('longer region and installation names compact only equivalent grants withou
   const full={...target,projectDns:{domain:'apps.co.example.org',zoneId:'ZEXAMPLE',
     certificateArn:'arn:aws:acm:us-east-1:111111111111:certificate/11111111-1111-4111-8111-111111111111',
     sites:[{host:'game',functionName:access.prefix+'game'}]}};
-  for (const config of [staging,full]) {
+  const native={...full,projectDns:{...full.projectDns,zoneId:'ZEXAMPLE0123456789543',
+    nativeRecords:{createOnly:['game']}}};
+  for (const config of [staging,full,native]) {
     const runtime=applicationRolePolicy(config).document;
     assert.ok(JSON.stringify(runtime).length<=6144);
     const policies=projectManagedPolicies(config);
@@ -144,6 +147,15 @@ test('longer region and installation names compact only equivalent grants withou
   const a='a'.repeat(2700), b='b'.repeat(2700);
   const result=managedPolicy(target,'merge',[s('s3:GetObject',a),s('s3:PutObject',a),s('s3:GetObject',b)]);
   assert.deepEqual(result.document.Statement,[s(['s3:GetObject','s3:PutObject'],a),s('s3:GetObject',b)]);
+});
+
+test('packed log grants preserve each action, resource and ownership check', () => {
+  const unpack = statements => statements.flatMap(({ Effect, Action, Resource, Condition }) =>
+    [Action].flat().filter(a => a.startsWith('logs:')).flatMap(a =>
+      [Resource].flat().map(r => JSON.stringify([Effect, a, r, Condition])))).sort();
+  const compute = projectComputeStatements({ ...target, ...access });
+  assert.deepEqual(unpack(managed.flatMap(p => p.document.Statement)),
+    unpack([...access.storage, ...access.services, ...access.publicApi, ...access.inspection, ...compute]));
 });
 
 test('global S3 operations enforce the bucket owner; new buckets remain private in the target region', () => {

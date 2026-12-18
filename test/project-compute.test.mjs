@@ -126,7 +126,8 @@ test('broad ECS operations apply only to owned application ARNs', () => {
   const deployment = service.replace(':service/', ':service-deployment/') + '/123';
   const revision = service.replace(':service/', ':service-revision/') + '/123';
   for (const [action, arn] of [['UpdateClusterSettings', cluster], ['ListServiceDeployments', service],
-    ['DescribeServiceRevisions', revision], ['StopServiceDeployment', deployment], ['GetTaskProtection', task],
+    ['DescribeExpressGatewayService', service], ['DescribeServiceRevisions', revision],
+    ['StopServiceDeployment', deployment], ['GetTaskProtection', task],
     ['UpdateTaskProtection', task], ['StopTask', task], ['DeleteTaskDefinitions', definition]]) {
     assert.ok(allowed('ecs:' + action, arn, owned), action);
     for (const key of Object.keys(owned)) {
@@ -139,7 +140,8 @@ test('broad ECS operations apply only to owned application ARNs', () => {
     }
   }
   for (const action of ['StartTask', 'ExecuteCommand',
-    'CreateExpressGatewayService', 'UpdateExpressGatewayService', 'CreateTaskSet', 'UpdateTaskSet',
+    'CreateExpressGatewayService', 'UpdateExpressGatewayService', 'DeleteExpressGatewayService',
+    'CreateTaskSet', 'UpdateTaskSet',
     'UpdateServicePrimaryTaskSet', 'RegisterContainerInstance', 'DeregisterContainerInstance', 'SubmitTaskStateChange',
     'UpdateCluster', 'PutClusterCapacityProviders', 'UntagResource', 'TagResource']) {
     for (const arn of [cluster, task, service, definition]) {
@@ -148,6 +150,23 @@ test('broad ECS operations apply only to owned application ARNs', () => {
   }
   for (const action of ['PutAccountSettingDefault', 'PutAccountSetting', 'DeleteAccountSetting']) {
     assert.ok(!allowed('ecs:' + action, '*', owned));
+  }
+});
+
+test('new ECS services and tasks require the matching creation action, workload ARN and all ownership tags', () => {
+  for (const [create, arn, other] of [['CreateService', service, task], ['RunTask', task, service]]) {
+    const context = { ...request, 'ecs:CreateAction': create };
+    const tag = (resource, values) => allowed('ecs:TagResource', resource, values);
+    assert.ok(tag(arn, context), create);
+    for (const key of Object.keys(context)) {
+      assert.ok(!tag(arn, { ...context, [key]: undefined }), key);
+      assert.ok(!tag(arn, { ...context, [key]: 'other' }), key);
+    }
+    for (const foreign of [other, arn.replace(prefix, 'employee-'), arn.replace(account, '222222222222'),
+      arn.replace(region, 'eu-west-1'), arn.replace(prefix + 'socket', 'personal')]) {
+      if (foreign !== arn) assert.ok(!tag(foreign, context), create);
+    }
+    assert.ok(!tag(arn, { ...request, ...owned }));
   }
 });
 

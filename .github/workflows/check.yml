@@ -30,12 +30,10 @@ jobs:
           cache: npm
       - run: npm install --global npm@11.9.0
       - run: npm ci
-      - name: Employee AWS access contract
-        env:
-          EMPLOYEE_ACCESS_BASELINE_SHA256: ${{ vars.EMPLOYEE_ACCESS_BASELINE_SHA256 }}
+      - name: Check employee permissions and isolation
         run: |
-          node --test test/employee-access-gate.test.mjs
-          node scripts/employee-access-gate.mjs
+          node --test test/employee-access-gate.test.mjs test/employee-delivery.test.mjs test/check-employee-capabilities.test.mjs
+          node scripts/check-employee-capabilities.mjs --report
       - run: npx --no-install playwright-core install --with-deps chromium
       - name: Start disposable versioned S3 emulator
         shell: bash
@@ -54,6 +52,16 @@ jobs:
           cdk.hosted.out/Hosted.template.json cdk.out/Foundation.template.json
           infra/runtime-bootstrap.yaml infra/github-pat.yaml infra/payment-method.yaml infra/founder-mail-secret.yaml infra/mail-domain.yaml infra/inbound-email.yaml infra/pilot-network.yaml infra/assessment-budget.yaml
           test/hosted/browser-profile-fixture.yaml infra/examples/public-https.json
+      - name: Verify the approved employee AWS test baseline
+        if: always() && !cancelled()
+        env:
+          EMPLOYEE_ACCESS_BASELINE_SHA256: ${{ vars.EMPLOYEE_ACCESS_BASELINE_SHA256 }}
+        run: |
+          if [ -z "$EMPLOYEE_ACCESS_BASELINE_SHA256" ]; then
+            echo "::error::Set the EMPLOYEE_ACCESS_BASELINE_SHA256 repository variable to the independently reviewed digest. See infra/EMPLOYEE-AWS-ACCESS.md."
+            exit 1
+          fi
+          node scripts/employee-access-gate.mjs
   runtime-image:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

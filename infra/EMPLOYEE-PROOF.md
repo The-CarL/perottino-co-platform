@@ -2,7 +2,28 @@
 
 [Employee AWS requirements](EMPLOYEE-AWS-ACCESS.md) assign each direct operation to the employee task role. Use an authorized disposable installation or test window. This procedure never commissions an employee, sends a message, resumes a company, or changes a running employee. Keep account details, receipts, fixture data and unredacted logs in the private release workspace. The public function, Fargate tasks, IPv4 addresses, storage, requests and logs may incur charges.
 
-## Operator preparation
+## Choose the claim
+
+| Mode | What passing establishes | Can approve a release |
+| --- | --- | --- |
+| `discovery` | Five direct worker reads with corresponding IAM evidence | No |
+| `delivery` | One worker published, updated, rolled back and removed a disposable public HTTPS application | No |
+| `promote` | All direct requirements, complete IAM reports, independent protection and cleanup, plus the HTTPS transcript from that same task | Yes, subject to external release controls |
+
+Every mode checks the independent baseline and the seal of the exact capture. Keep the verification window under an hour. The verifier does not call AWS. The operator must authenticate the source of every input, confirm the selected deployment, read the complete stream and seal the bundle. Never transfer observations between proof runs.
+
+## Standalone public delivery check
+
+Use this smaller check to isolate the delivery path from DNS, queues and ECS service placement. The reviewed operator can import [employee-delivery.py](../scripts/employee-delivery.py) with Python 3 `runpy.run_path`. It builds an override and validates a capture. It never provisions infrastructure itself.
+
+1. Select a suspended, idle installation. Bind the deployed ECS revision, image digest, release, role ID, region, account, policies, security group and subnets to independent operator records. Reserve one unused eight-hex suffix and the full derived resource names. Inspect the public template. Authorize the exact synthetic inventory, including cleanup. No existing resource may serve as the protection test.
+2. Create one empty, pay-per-request DynamoDB table outside the project prefix, named `factory-<scope>-r-guard-<eight hex>`, with string hash key `pk`. Set purpose tag `perottino:purpose=platform-delivery-guard` and a fresh 32-hex `perottino:fixture`. Omit the assessment tag. Capture its unique table ID, ARN, tags, name, nonce, scope, release, approved run suffixes and consistent count. Re-read all bindings before launch.
+3. Supply the verified identity, guard snapshot and source metadata to `override`. Launch one standalone Fargate task with that exact command on the installed worker definition. Supply no employee identity, capability, role override or operator credentials. Save the launch intent, client token and task ARN privately. Reconcile any uncertain launch by its original ID. Never start another worker just to find out if the first completed.
+4. Compare ECS task metadata and STS session to the operator receipt. The first two CloudWatch rows bind the worker and record an expected DynamoDB access denial. The remaining ten rows are the delivery transcript below. Check that the rejected Lambda version failed on its deliberate code hash mismatch. Reconcile by immutable stack ID and proof nonce. Check every stack resource, the function and URL, log group and table independently. A denied lookup cannot establish absence.
+5. After the task exits, require zero running and pending tasks. Confirm the protected table ID, tags and consistent empty count, remove only that table and verify absence. Retain the original evidence privately. Use `capture` with the ordered stream, trusted target, initial guard record, independent stack nonce hash and final inventory. The [capture tests](../test/employee-delivery.test.mjs) specify the field names. For this limited check, `policyDigest` identifies the verified installation policy inventory. Full promotion requires the IAM simulation digest instead.
+6. Seal exactly `{target,delivery,cleanup}` and invoke the independently pinned verifier with `--mode delivery`. The result always includes `promoted:false`. A failed or incomplete attempt must retain its original records and be reported separately.
+
+## Full operator preparation
 
 1. Capture the candidate runtime commit and IAM source commit. Run the [read-only IAM release check](PORTABILITY.md#read-only-iam-release-check) against the candidate stack with the expected `--boundary-arn`, `--worker-boundary-arn` and delegated `--zone-id`. Retain the complete private result. An absent `evidenceDigest`, mismatched worker revision, or unknown boundary leaves the check unverified.
 2. Supply a fresh eight-character lowercase hex `run`, the installed `prefix` and `scope`, delegated `zoneId` and `domain`, runtime `commit`, installed project ECS `executionRole` ARN and an approved public `image` pinned as `public.ecr.aws/docker/library/nginx@sha256:<64 hex>`. Use the matching fields from the candidate task definition. Reserve unused names including the Lambda name truncated to 64 characters, the full stack name, the DNS seed, the test record and the guard table. Inspect the generated template for the exact names. Stop on a collision or incomplete inventory.
@@ -49,7 +70,8 @@ The independent operator assembles a private bundle for the [release verifier](.
 
 - `before` and `after` contain both complete IAM reports for the same deployment.
 - `target` contains `account`, `region`, `release`, `workerSource`, `proof` (the run suffix), `role` (worker role name), `startedAt`, `finishedAt`, numeric `exitCode`, `taskInstanceHash`, `sessionArnHash`, `fixtureDigest`, `policyDigest` (the IAM evidence digest), `roleIdHash`, `taskArnHash`, `imageDigest` and `zoneIdHash`. Derive these from the independent operator records. Use lowercase hex digests and UTC ISO timestamps.
-- `guard` contains the independent `verify-guard` result. `cleanup` contains `caller=operator`, `fixtureDigest`, SHA-256 `inventoryDigest` of the private cleanup inventory, and booleans `complete` and `pending`. Record any outstanding resources honestly. The full check requires complete cleanup with nothing pending.
+- `delivery` contains the original worker rows in stream order, excluding the separate requirement events. Add only `observedAt` from each CloudWatch timestamp and `taskInstanceHash` from the ECS task ARN. Require identity, first stack, tags, first HTTPS verification, second stack, second HTTPS verification, rejected stack rollback, restored second HTTPS verification, removal and pass. The worker checks each request ID against DynamoDB and CloudWatch internally. The transcript records the outcomes without raw IDs. Require all four lifecycle booleans on the corresponding requirement event.
+- `guard` contains the independent `verify-guard` result. `cleanup` contains `caller=operator`, `fixtureDigest`, SHA-256 `inventoryDigest` of the private cleanup inventory, the same `taskInstanceHash`, a fresh `observedAt` after task exit and booleans `complete` and `pending`. Record any outstanding resources honestly. The full check requires complete cleanup with nothing pending.
 
 Seal the bundle outside the candidate repository. Use the approved verifier with `--mode promote` for the complete check or `--mode discovery` for the five reads only. A discovery result cannot promote a release. Local tests exercise the protocol with simulated AWS responses only.
 
