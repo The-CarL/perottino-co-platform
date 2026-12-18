@@ -63,14 +63,15 @@ Track open platform features and their next steps here. Keep the item numbers st
 
    [Implementation design and acceptance criteria](infra/EMPLOYEE-AWS-ACCESS.md) · The platform now has direct discovery grants, broader ownership-scoped service grants, bounded role references, delegated DNS reservations and independent worker proof tooling. The [boundary migration](infra/WORKER-BOUNDARY.md) and [operator proof](infra/EMPLOYEE-PROOF.md) run separately. Full proof and enforcement by the independently maintained factory remain open.
 
-   - [ ] Require the worker to call `cloudformation:ListStacks`, `ecs:DescribeTaskDefinition` and delegated-zone `route53:ListResourceRecordSets` directly. Correct tests that expect denials. Verify both role policy and effective boundary.
+   - [x] Require and verify direct worker calls to `cloudformation:ListStacks`, `ecs:DescribeTaskDefinition` and delegated-zone `route53:ListResourceRecordSets`. Correct inverted tests. The live read-only probe on 18 December 2026 passed all three calls and both service-linked role reads under the actual worker identity. See [deployment evidence](infra/EMPLOYEE-AWS-ACCESS.md#live-discovery-migration).
    - [ ] Migrate broad workload access across service families. Resolve each mandatory dependency on `application.role`, `application.ecs` and `application.mapping`. Keep direct access and any approved exception separately visible.
    - [ ] Protect the owner requirements independently of the candidate branch. Block release and assessment readiness claims on unverified required operations, missing protection evidence or an unapproved reduction in authority.
 
    **Historical baseline** — The hosted [IAM simulation](scripts/smoke-release-iam.mjs) for release `cf0ea2b` returned 75 passes, three explicit boundary denials and 12 inconclusive results. The shared boundary still blocks the employee API from calling `ecs:DeregisterTaskDefinition` and employees from reading the ECS and load balancer service-linked roles with `iam:GetRole`. The latter two checks concern discovery. They do not establish that deployment will fail.
 
    - [ ] Verify the effective boundaries of the worker, employee API and application roles. Resolve retirement of unused workload revisions while protecting unrelated task definitions. Document the scope and authority for any retained exception. Keep account-wide deregistration unavailable to employees in the shared account.
-   - [ ] Resolve the two role lookups or verify that employees can proceed without them. Recheck the 12 inconclusive results, including child-zone discovery and protection of unrelated resources. Record missing evidence separately from confirmed denials.
+   - [x] Verify the two exact service-linked role lookups in AWS.
+   - [ ] Recheck unresolved simulation cases, including protections for unrelated resources. A direct child-zone read has passed. Separate incomplete simulations from observed denials.
    - [ ] **Acceptance** — Run the [lifecycle checks](infra/PROJECT-LIFECYCLE.md) and verify a disposable project through deployment, update, rollback and cleanup with the deployed roles. Confirm an unused revision can be deregistered and deleted, and that in-use, platform and unrelated revisions remain protected. Link failures to the caller, operation and available request ID in Activity.
 
 ## Current delivery decisions

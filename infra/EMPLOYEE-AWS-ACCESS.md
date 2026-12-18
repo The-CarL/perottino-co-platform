@@ -138,3 +138,22 @@ An individual deployment can use `--mode discovery` with the five read-only obse
 The employee can use installation-provided workload roles directly. Existing APIs remain available for current consumers. Direct ECS service placement still lacks IAM conditions for all referenced groups and targets. Standalone task placement also lacks complete subnet controls. AWS authorizes revision deregistration on a global resource. Creating a Lambda event source mapping cannot be scoped to an exact source queue through its documented IAM conditions. The simulator keeps the native requirement visible in each case. No new mandatory infrastructure service was introduced.
 
 Native DNS writes are opt-in at installation after checking for existing records and legacy stacks. Reserve an unused delegated prefix and, optionally, vacant exact aliases for creation only. Do not take over an occupied alias during migration. The discovery migration changes no record. A protected account or an active company never gets reset as a response to a failed check.
+
+## Live discovery migration
+
+On 18 December 2026 the installation kept runtime `cf0ea2b`. The scoped migration from `0106034` installed a separate employee-only permissions boundary and a standalone CloudFormation policy with six missing regional reads. The existing account boundary retained its exact default version and document. Only the employee role was attached to the reviewed new boundary. All ten previous managed policies, the original inline policy and the role trust were compared with the pre-change inventory. No employee task was replaced. DNS records were read only.
+
+A standalone Fargate task used the existing task definition, deployed image, employee role, subnets and security group. It launched a bounded AWS CLI read check with no employee assignment or model execution. Operator verification checked the STS role ID and session, ECS task identity, image, exit status and the original six task identities. The task stopped with exit code zero.
+
+| Direct action | Verified observation |
+| --- | --- |
+| `cloudformation:ListStacks` | Returned the exact new discovery stack ID. |
+| `ecs:DescribeTaskDefinition` | Returned the exact deployed worker revision and role. |
+| `route53:ListResourceRecordSets` | Found the existing application CNAME in the delegated child zone. |
+| `iam:GetRole` twice | Exact service-linked role ARNs for ECS and Elastic Load Balancing matched. |
+
+This was a live migration check on the running release. The full candidate fixture additionally requires task tags, a freshly seeded DNS record, the complete policy digest, protection tests, lifecycle operations and cleanup evidence. Do not claim promotion from the five reads. The new image, pre-provisioned service roles, broader workload changes, dashboard updates and native DNS writes still require staged release verification.
+
+**Continuity.** Before the next deployment, read the effective employee boundary from IAM and preserve it in the private `workerPermissionsBoundaryArn` setting. The original hosted stack still describes the shared binding. Reconcile the employee-only override through a reviewed change set, verify drift and follow the [discovery removal procedure](WORKER-BOUNDARY.md) after the permanent policy covers the reads. Keep the retained policy and all earlier role evidence private. Never attach the employee-specific boundary to another role.
+
+The rollout used a separately retained verifier and reviewed digest. The initial GitHub Actions attempt rejected a missing independent baseline. The installation token could not create the required repository variable. Verify the protected pin, the resulting workflow run and enforcement by the independently maintained deployment runner before marking that item complete.

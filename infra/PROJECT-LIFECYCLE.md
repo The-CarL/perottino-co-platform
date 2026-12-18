@@ -20,9 +20,9 @@ The [employee access gate](EMPLOYEE-AWS-ACCESS.md) requires direct employee evid
 | Messaging | Queue and function ownership, subscription and mapping removal, custom event bus and rule targets, Step Functions execution stop |
 | Other application services | CodeBuild, Kinesis shards, S3 Vectors, metrics, alarms, dashboards and schema changes on an already tagged AppSync API |
 
-The [IAM fixture](../test/project-lifecycle-reference.json) records the AWS action and resource combinations exercised by these scenarios. It includes 304 distinct IAM actions across 28 service prefixes. The [test helper](../test/project-lifecycle-iam.mjs) rejects unfamiliar pairs. For example, the ECS service authorizes `DeregisterTaskDefinition` on `*` and `DeleteTaskDefinitions` on a revision ARN. A successful simulation of deletion alone misses a prerequisite. The employee API must validate the revision and check current references before submitting deregistration. The employee task has no direct global grant.
+The [IAM fixture](../test/project-lifecycle-reference.json) records the AWS action and resource combinations exercised by these scenarios. It includes 310 distinct IAM actions across 28 service prefixes. The [test helper](../test/project-lifecycle-iam.mjs) rejects unfamiliar pairs. For example, the ECS service authorizes `DeregisterTaskDefinition` on `*` and `DeleteTaskDefinitions` on a revision ARN. A successful simulation of deletion alone misses a prerequisite. The employee API must validate the revision and check current references before submitting deregistration. The employee task has no direct global grant.
 
-Two other wildcard actions have similar scope limitations. EventBridge `ListRules` and Kinesis `UpdateShardCount` have no resource type. Direct global grants for these actions are absent. For a known rule, the suite checks `DescribeRule` and `ListTargetsByRule`. For a provisioned stream, it checks `SplitShard` and `MergeShards`.
+EventBridge `ListRules` and Kinesis `UpdateShardCount` have no resource type. The worker policy provides regional rule discovery. The stream resize operation would require write authority across streams and remains excluded. The suite checks `DescribeRule`, `ListTargetsByRule`, `SplitShard` and `MergeShards` on scoped targets.
 
 ## Checking the reference
 
