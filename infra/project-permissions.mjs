@@ -1,6 +1,6 @@
 import { projectBalancingStatements } from './project-balancing.mjs';
 import { projectServiceStatements, projectServiceRuntimeStatements } from './project-services.mjs';
-import { projectPassRoleStatements, projectBoundaryStatements } from './project-roles.mjs';
+import { applicationRolePassGrants, projectPassRoleStatements, projectBoundaryStatements } from './project-roles.mjs';
 import { projectDataStatements } from './project-data.mjs';
 import { projectComputeStatements } from './project-compute.mjs';
 import { projectDnsAccess } from './project-dns.mjs';
@@ -15,11 +15,13 @@ const allow = (Action, Resource, Condition) => ({ Effect: 'Allow', Action, Resou
 const namespaced = (service, names) => names.split(/\s+/).map(name => service + ':' + name);
 const keyed = (type, tags) => Object.fromEntries(Object.entries(tags).map(([k, v]) => ['aws:' + type + '/' + k, v]));
 const digest = value => createHash('sha256').update(value).digest('hex').slice(0, 16);
+const inlinePlacement = s => s.Effect === 'Allow' && s.Action === 'ecs:RunTask';
 
 // Only platform IaC assigns namespaces. Resources with caller-chosen names must
 // match a reserved ARN even when tags are missing during a provider's rollback.
 // Never use a tag alone as a grant across arbitrary AWS services.
-export function projectDeploymentAccess({ account, region, scope, resourceNamePrefix, factoryScopedNames, projectDns }) {
+export function projectDeploymentAccess({ account, region, scope, resourceNamePrefix, factoryScopedNames, projectDns, allowEcsPlacement = false }) {
+  if (typeof allowEcsPlacement !== 'boolean') throw new Error('Expected a boolean allowEcsPlacement setting.');
   if (!/^\d{12}$/.test(account) || !/^[a-z]{2}-[a-z]+-\d+$/.test(region)) {
     throw new Error('Project deployment requires an AWS account and commercial region.');
   }
@@ -71,8 +73,12 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow(['logs:CreateLogStream', 'logs:PutLogEvents'], logs + ':log-stream:*'),
     ...ddbData, ...objects, ...messages,
   ];
-  // Inspection and change sets have no dependency on a stack token. Keep them out of
-  // the inline task grant so the resident's own capabilities can evolve.
+  const workloadReads = [
+    allow(['lambda:Get*','lambda:List*'], fn),
+    allow(['dynamodb:Describe*','dynamodb:ListTagsOfResource','dynamodb:GetResourcePolicy'], table),
+  ];
+  // Preserve the original split for installations without direct placement.
+  // Regional discovery always stays in the independently staged grants.
   const inspection = [
     // Resource-free actions need their own grant. Workload ARN wildcards
     // alone cannot authorize these calls, even on an employee-owned stack.
@@ -85,16 +91,15 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow(namespaced('cloudformation', 'DescribeStacks DescribeStackEvents DescribeStackResource DescribeStackResources ' +
       'ListStackResources GetStackPolicy GetTemplate GetTemplateSummary DescribeChangeSet ExecuteChangeSet ' +
       'DeleteChangeSet ListChangeSets'), stack),
-    allow(['lambda:Get*','lambda:List*'], fn),
-    allow(['dynamodb:Describe*','dynamodb:ListTagsOfResource','dynamodb:GetResourcePolicy'], table),
+    ...(allowEcsPlacement ? [] : workloadReads),
   ];
 
-  function workerStatements(runtimeRoleArn) {
+  function workerStatements(runtimeRoleArn, applications = []) {
     const localRole = new RegExp('^arn:aws:iam::' + account + ':role/[A-Za-z0-9/+=,.@_-]+$');
     if (typeof runtimeRoleArn !== 'string' || !(Token.isUnresolved(runtimeRoleArn) || localRole.test(runtimeRoleArn))) {
       throw new Error('Project functions require one exact execution role.');
     }
-    return [
+    const statements = [
       allow(['cloudformation:CreateStack', 'cloudformation:UpdateStack', 'cloudformation:CreateChangeSet'],
         stack, { ...create, ...noRole }),
       allow(['cloudformation:DeleteStack', 'cloudformation:CancelUpdateStack', 'cloudformation:ContinueUpdateRollback',
@@ -114,7 +119,17 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
       ...ddbData,
       tag(['cloudformation:TagResource', 'lambda:TagResource', 'dynamodb:TagResource'], [stack, fn, table]),
       allow(['cloudformation:UntagResource', 'lambda:UntagResource', 'dynamodb:UntagResource'], [stack, fn, table], mutable),
+      ...applicationRolePassGrants(applications),
     ];
+    if (!allowEcsPlacement) return statements;
+    // Keep CloudFormation references inline. The workload reads can share the
+    // same ARN as existing unconditioned access. Only equal PassedToService
+    // conditions can combine the fixed and workload-specific role ARNs.
+    const context = { account, region, scope, prefix, tags, allowEcsPlacement };
+    return combineIdentical(combineIdentical([
+      ...statements, ...workloadReads, ...projectPassRoleStatements(context),
+      ...projectComputeStatements(context).filter(inlinePlacement),
+    ], 'Action'), 'Resource');
   }
   const storage = [
     allow('logs:CreateLogGroup', logs, create),
@@ -300,10 +315,15 @@ export function projectManagedPolicies(options) {
   const extra = [
     ...inspection,
     projectNetworkDiscovery(context), ...compute.filter(s => !logGrant(s)), ...projectDataStatements(context),
-    ...projectEventStatements(context), ...projectPassRoleStatements(context),
+    ...projectEventStatements(context), ...(options.allowEcsPlacement ? [] : projectPassRoleStatements(context)),
     ...projectEdgeStatements({...context,domain:dns.domain}), ...dns.statements,
   ];
-  const groups = packWorkloadStatements({ storage:storageAndLogs, services, api:publicApi, network,
-    balancing:projectBalancingStatements(context), integration:projectServiceStatements(context) }, extra);
+  const families = { storage:storageAndLogs, services, api:publicApi, network,
+    balancing:projectBalancingStatements(context), integration:projectServiceStatements(context) };
+  // Direct placement uses the full ten-document allowance. Combine identical
+  // conditions across service groups before filling the largest grants first.
+  const groups = options.allowEcsPlacement
+    ? packWorkloadStatements({}, [...Object.values(families).flat(), ...extra.filter(s => !inlinePlacement(s))])
+    : packWorkloadStatements(families, extra);
   return Object.entries(groups).map(([purpose,statements])=>managedPolicy(options,'employee-'+purpose,statements));
 }

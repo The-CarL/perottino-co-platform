@@ -47,7 +47,42 @@ function compactDenies(statements, grants) {
 
 export function workerBoundaryCandidate(config, hosted, source, sha256) {
   requireSource(typeof sha256 === 'string' && sha256 === hash(source), 'source SHA-256 mismatch');
-  const { Role, Policy, PolicyVersion } = JSON.parse(source);
+  const input = JSON.parse(source);
+  const { Role, Policy, PolicyVersion, Shared, Previous } = input;
+  if (Shared === undefined && Previous === undefined)
+    return proposal(config, hosted, Role, input, sha256);
+
+  // Upgrade one previously reviewed discovery-only boundary. Both captures
+  // describe actual role bindings. Never substitute a shared ARN on a live role.
+  const current = config.workerPermissionsBoundaryArn;
+  requireSource(config.projectDns?.nativeRecords && current && current !== config.permissionsBoundaryArn &&
+    hosted.Resources.WorkerRole.Properties.PermissionsBoundary === current &&
+    Role?.Arn === Previous?.Role?.Arn && Role?.RoleId && Role.RoleId === Previous?.Role?.RoleId &&
+    Role.PermissionsBoundary?.PermissionsBoundaryArn === current, 'unexpected installed worker or boundary');
+  requireSource(Policy?.Arn === current && Policy.PolicyId && Policy.PermissionsBoundaryUsageCount === 1 &&
+    Policy.AttachmentCount === 0 && currentVersion(input), 'expected the dedicated worker policy in use only by this role');
+  requireSource(Shared?.Policy?.PolicyId && Shared.Policy.PolicyId === Previous?.Policy?.PolicyId &&
+    Shared.Policy.DefaultVersionId === Previous.Policy.DefaultVersionId && currentVersion(Shared) &&
+    isDeepStrictEqual(Shared.PolicyVersion.Document, Previous.PolicyVersion?.Document),
+  'shared policy differs from the original review');
+
+  // Reconstruct the exact old ARN and document before adding native DNS.
+  const discovery = { ...config.projectDns };
+  delete discovery.nativeRecords;
+  const previous = proposal({ ...config, projectDns: discovery }, hosted, Previous.Role, Previous, sha256);
+  const expected = previous.Resources.WorkerBoundary.Properties;
+  requireSource(isDeepStrictEqual(PolicyVersion.Document, expected.PolicyDocument),
+    'installed policy differs from the reviewed discovery boundary');
+  return proposal(config, hosted, Role, Shared, sha256, Policy);
+}
+
+function currentVersion({ Policy, PolicyVersion }) {
+  return /^v[1-9][0-9]*$/.test(Policy?.DefaultVersionId) &&
+    PolicyVersion?.VersionId === Policy.DefaultVersionId && PolicyVersion.IsDefaultVersion === true;
+}
+
+function proposal(config, hosted, Role, shared, sha256, installed) {
+  const { Policy, PolicyVersion } = shared;
   const { account, permissionsBoundaryArn, projectDns } = config;
   const worker = hosted.Resources.WorkerRole.Properties;
   const tags = Object.fromEntries(worker.Tags.map(t => [t.Key,t.Value]));
@@ -58,10 +93,9 @@ export function workerBoundaryCandidate(config, hosted, source, sha256) {
   requireSource(Role?.Arn === path + scope + '/' + Role.RoleName && /^[\w+=,.@-]{1,64}$/.test(Role.RoleName) &&
     Role.Path === worker.Path && ['factory:s','Name','factory:managed-by'].every(key =>
       Role.Tags?.some(t => t.Key === key && t.Value === tags[key])), 'unexpected employee role');
-  requireSource(Role.PermissionsBoundary?.PermissionsBoundaryArn === permissionsBoundaryArn &&
-    Policy?.Arn === permissionsBoundaryArn && /^v[1-9][0-9]*$/.test(Policy.DefaultVersionId) &&
-    PolicyVersion?.VersionId === Policy.DefaultVersionId && PolicyVersion.IsDefaultVersion === true,
-  'expected the bound shared policy and its current default version');
+  requireSource(Role.PermissionsBoundary?.PermissionsBoundaryArn === (installed?.Arn ?? permissionsBoundaryArn) &&
+    Policy?.Arn === permissionsBoundaryArn && currentVersion(shared),
+  'expected the shared policy and its current default version');
   const document = PolicyVersion.Document;
   requireSource(document?.Version === '2012-10-17' && Array.isArray(document.Statement) && size(document) <= maxSize,
     'unsupported source policy');
@@ -116,13 +150,15 @@ export function workerBoundaryCandidate(config, hosted, source, sha256) {
   const name = infrastructureNames(scope, config).label('employee-boundary-' + digest.slice(0,16));
   const policyPath = '/factory-boundaries/' + scope + '/';
   const arn = 'arn:aws:iam::' + account + ':policy' + policyPath + name;
-  requireSource(!config.workerPermissionsBoundaryArn || config.workerPermissionsBoundaryArn === arn,
+  requireSource(installed ? arn !== installed.Arn : !config.workerPermissionsBoundaryArn || config.workerPermissionsBoundaryArn === arn,
     'configured ARN does not match reviewed output');
   return {
     AWSTemplateFormatVersion:'2010-09-09',
     Description:'Detached worker boundary for operator review. Does not attach to any principal.',
     Metadata:{ SourceSHA256:sha256, PolicySHA256:digest, SourcePolicy:Policy.Arn,
-      SourceVersion:Policy.DefaultVersionId, WorkerRole:Role.Arn, Scope:scope },
+      SourceVersion:Policy.DefaultVersionId, WorkerRole:Role.Arn, Scope:scope,
+      ...(installed && { WorkerRoleId:Role.RoleId, PreviousPolicy:installed.Arn,
+        PreviousPolicyId:installed.PolicyId, PreviousVersion:installed.DefaultVersionId }) },
     Resources:{ WorkerBoundary:{ Type:'AWS::IAM::ManagedPolicy', DeletionPolicy:'Retain', UpdateReplacePolicy:'Retain',
       Properties:{ ManagedPolicyName:name, Path:policyPath, PolicyDocument:document } } },
     Outputs:{ WorkerPermissionsBoundaryArn:{ Value:{Ref:'WorkerBoundary'} } },

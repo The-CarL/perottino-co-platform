@@ -10,9 +10,16 @@ Read `ENGINEERING.md` before implementation. These shared rules apply to any sel
 
 ## Employee autonomy
 
-Employees decide what to use and how to build, deploy and operate their products. This is a standing owner decision. Apply it when designing the platform, writing employee instructions, drafting founder messages and evaluating the team's work.
+Check the [owner’s standing design](ENGINEERING.md#product-architecture-decisions) at the start of every update and again before committing, deploying or declaring readiness. Use these six decisions for design, implementation, instructions, testing and reporting.
 
-Employees use native AWS CLI, SDK and IaC with broad service-level authority over company application resources, including public infrastructure. Protect existing and unrelated infrastructure, platform resources, credentials and account controls. Read [Employee access to AWS](infra/EMPLOYEE-AWS-ACCESS.md) before changing permissions, infrastructure tools, employee guidance or release checks. A current deny, test expectation or helper reflects the existing implementation. Never treat it as an owner requirement. Surface a genuine AWS conflict before making a helper mandatory, narrowing an agreed capability or expanding access to protected resources. Verify direct actions as the employee. A fallback using another role leaves the original requirement open.
+1. Employees choose their tools, architecture and operating methods. Each active employee owns its work and runs in a dedicated Fargate task.
+2. Grant broad native AWS CLI, SDK and IaC access by default, including public deployment. Prefer service-wide actions on owned workloads.
+3. Protect existing and unrelated resources, the platform, credentials and account controls with narrowly scoped restrictions. Check the effective boundary as well as role grants.
+4. Never require a platform intermediary for infrastructure without Carlo’s explicit agreement. Existing helpers, examples and prior releases do not establish such agreement.
+5. Surface genuine AWS conflicts with the affected action, ownership risk and decisions needed. Keep the direct requirement open when a helper succeeds or verification is unavailable.
+6. Keep changes within the requested architecture. Do not add a service, workflow, CI check or approval requirement without an explicit request.
+
+For each affected path compare the requested outcome, actual caller, permitted operations and protected resources. Correct implementation and tests that contradict the design. Read [Employee access to AWS](infra/EMPLOYEE-AWS-ACCESS.md) before changing permissions, infrastructure tools, employee guidance or release checks. Verify direct calls with the employee identity and distinguish branch changes from live results. Use local checks and existing documentation for this review.
 
 Brief the team on the desired outcome, acceptance criteria and actual constraints. Before prescribing a technology or workflow, identify the owner's explicit requirement or the technical dependency that makes it necessary. Otherwise leave the choice to employees. A platform default, shared resource, example or previous assessment creates no such requirement. Preserve budget, security and resource ownership boundaries. See [Product architecture decisions](ENGINEERING.md#product-architecture-decisions).
 

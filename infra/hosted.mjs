@@ -191,7 +191,8 @@ export function synthHosted(config, provenance, outdir) {
   } });
   // X-Ray's ingestion API authorizes only Resource '*'. No app role needs trace read or administration.
   const traceWrite = allow('xray:PutTraceSegments', '*');
-  const projectOptions = {account, region, scope, resourceNamePrefix: config.resourceNamePrefix,
+  requireField(config.allowEcsPlacement === undefined || typeof config.allowEcsPlacement === 'boolean', 'allowEcsPlacement');
+  const projectOptions = {account, region, scope, allowEcsPlacement: config.allowEcsPlacement, resourceNamePrefix: config.resourceNamePrefix,
     factoryScopedNames: config.factoryScopedNames, projectDns: config.projectDns};
   const projects = projectDeploymentAccess(projectOptions);
   const dns = projectDnsAccess({...projectOptions, ...projects});
@@ -216,10 +217,18 @@ export function synthHosted(config, provenance, outdir) {
   });
   const roleEnv = entries => Object.fromEntries(entries.map(entry => [entry.env,entry.arn]));
   const applicationEcs = applications.filter(entry => entry.service === 'ecs');
-  const workerRole = role('WorkerRole', ecs, [traceWrite, ...projects.workerStatements(arn(projectRuntime)),
-    ...applicationRolePassGrants(applications),
-    allow('lambda:InvokeFunction', functionArn('ManagerFn')),
-    ...bedrock.worker], ecsArn + '*');
+  const runtimeArn = arn(projectRuntime);
+  const workerGrants = [traceWrite, ...projects.workerStatements(runtimeArn, applications),
+    allow('lambda:InvokeFunction', functionArn('ManagerFn')), ...bedrock.worker];
+  if (config.allowEcsPlacement) {
+    // Count the rendered role ARNs, including the longest CloudFormation name.
+    // Any separately installed inline policies also consume this quota.
+    const paths = new Map([[runtimeArn, '/factory/' + scope + '/'], ...applications.map(a => [a.arn, a.path])]);
+    const projected = JSON.stringify({ Version:'2012-10-17', Statement:workerGrants }, (_, value) =>
+      paths.has(value) ? 'arn:aws:iam::' + account + ':role' + paths.get(value) + 'x'.repeat(64) : value);
+    requireField(projected.length <= 10240, 'worker inline policy exceeds 10,240 characters');
+  }
+  const workerRole = role('WorkerRole', ecs, workerGrants, ecsArn + '*');
   workerRole.addPropertyOverride('ManagedPolicyArns', projectManagedPolicies(projectOptions).map(p => p.arn));
   const [cpu, memory] = workerSizes[config.workerSize ?? 'small'];
   // Preserve the deployed task's environment order for static installs.
@@ -235,6 +244,7 @@ export function synthHosted(config, provenance, outdir) {
         ...(config.employeeRuntime === 'codex' && { PEROTTINO_EMPLOYEE_RUNTIME: 'codex' }),
         PEROTTINO_WORKSPACE: '/work', PEROTTINO_PROJECTS_REPOSITORY: projectsRepo,
         PEROTTINO_PROJECT_AWS_PREFIX: projects.prefix, PEROTTINO_PROJECT_AWS_SCOPE: scope,
+        ...(config.allowEcsPlacement && { PEROTTINO_PROJECT_ECS_PLACEMENT: 'direct' }),
         ...dns.env, ...products.env,
         PEROTTINO_PROJECT_BUCKET_PREFIX: projects.bucketPrefix,
         PEROTTINO_PROJECT_BALANCER_PREFIX: projectBalancerPrefix({...projectOptions, ...projects}),

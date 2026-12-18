@@ -316,3 +316,13 @@ test('staging proves native DNS vacancy before IAM writes and verifies the previ
   records.push(existing);
   assert.deepEqual(await stageHostedTemplate(o,request),receipt);
 });
+
+test('direct placement is carried into the deployed task and the exact staged policy set', async t => {
+  const o=await assembly(t,{allowEcsPlacement:true,factoryScopedNames:true});
+  const s=provider(o);
+  const {Resources}=JSON.parse(o.content);
+  assert.deepEqual(Resources.WorkerTask.Properties.ContainerDefinitions[0].Environment
+    .filter(({Name})=>Name==='PEROTTINO_PROJECT_ECS_PLACEMENT'),[{Name:'PEROTTINO_PROJECT_ECS_PLACEMENT',Value:'direct'}]);
+  const receipt=await stageHostedTemplate(o,s.request);
+  assert.deepEqual(receipt.workerPolicyArns,Resources.WorkerRole.Properties.ManagedPolicyArns);
+});

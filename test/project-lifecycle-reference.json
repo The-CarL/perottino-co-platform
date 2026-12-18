@@ -58,8 +58,8 @@
     "arn:${Partition}:ecs:${Region}:${Account}:cluster/${ClusterName}": "CreateCluster DeleteCluster DescribeClusters TagResource",
     "arn:${Partition}:ecs:${Region}:${Account}:container-instance/${ClusterName}/${ContainerInstanceId}": "ListTasks",
     "arn:${Partition}:ecs:${Region}:${Account}:service/${ClusterName}/${ServiceName}": "CreateService DeleteService DescribeServices TagResource UpdateService",
-    "arn:${Partition}:ecs:${Region}:${Account}:task-definition/${TaskDefinitionFamilyName}:${TaskDefinitionRevisionNumber}": "DeleteTaskDefinitions ListTagsForResource RegisterTaskDefinition TagResource",
-    "arn:${Partition}:ecs:${Region}:${Account}:task/${ClusterName}/${TaskId}": "DescribeTasks"
+    "arn:${Partition}:ecs:${Region}:${Account}:task-definition/${TaskDefinitionFamilyName}:${TaskDefinitionRevisionNumber}": "DeleteTaskDefinitions ListTagsForResource RegisterTaskDefinition RunTask TagResource",
+    "arn:${Partition}:ecs:${Region}:${Account}:task/${ClusterName}/${TaskId}": "DescribeTasks TagResource"
   },
   "elasticfilesystem": {
     "*": "CreateFileSystem",

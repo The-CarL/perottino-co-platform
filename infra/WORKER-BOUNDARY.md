@@ -19,13 +19,27 @@ The command writes a separate `worker-boundary.review.json`. Its only resource i
 
 The generator checks the IAM quota of 6,144 characters. If the candidate would exceed it, the generator can strengthen conditional exclusions for Auto Scaling, Service Catalog and Systems Manager into unconditional service denies when the worker has no matching identity grants. The generator rejects any remaining overflow. Review those differences and verify that every other explicit denial, including the private protected inventory, remains effective. An offline digest check verifies file integrity only. Verify the current default version, source hash and worker identity again before applying.
 
+## Upgrade a dedicated discovery boundary to direct DNS
+
+Use the same command above with an expanded private source file. Keep `workerPermissionsBoundaryArn` set to the **installed** worker boundary for this review. Set `projectDns.nativeRecords` to the intended reservation. For an existing mapped HTTPS host outside the reserved prefix, include its vacant label in `createOnly`. Verify the entire zone inventory and absence of active legacy application DNS stacks before enabling direct writes.
+
+| Input in the reviewed source file | Evidence |
+| --- | --- |
+| `Role`, `Policy`, `PolicyVersion` | Fresh employee role, attached dedicated policy and its current default version. Verify that the policy is used as a boundary only by this role and has zero ordinary attachments. |
+| `Shared.Policy`, `Shared.PolicyVersion` | Fresh factory policy and its current default version from `permissionsBoundaryArn`. |
+| `Previous` | The entire original private source object from the approved shared-to-dedicated migration, with its original JSON key order for content hashing. Verify its archived digest before including it. |
+
+Hash and review the combined file. The generator compares permanent role IDs and ARNs, checks the shared policy identity, version and document, and reconstructs the installed discovery boundary from the original capture. The reconstructed ARN and document must match the dedicated binding and its live default version. A discrepancy requires a new review. Keep both role captures as returned by AWS.
+
+This first assembly keeps the old binding and is for review only. After approval and separate provisioning, run the ordinary hosted synthesis again with the new worker boundary ARN, omitting the two boundary review flags. Check the role and both policy versions again immediately before deploying. The generator makes no IAM or DNS calls.
+
 ## Bind and verify
 
 1. An authorized operator reviews the detached template and the proposed role change separately. Confirm the current provisioning role and factory controls permit the intended attachment. A factory restriction to one shared boundary can prevent the deployment role from managing an alternative. Record that conflict and require separately authorized provisioning. Never remove the existing boundary as an intermediate step.
-2. If approved, provision the reviewed policy separately and compare its actual document with the candidate. Record the returned ARN in the private hosted setting `workerPermissionsBoundaryArn`. Confirm the change set assigns it only to the existing `WorkerRole`. The standalone review template itself does not change any role. Preserve the original shared binding and policy version for rollback.
-3. Verify actual policies, boundary versions and IAM simulation on all affected roles. Exercise ordinary AWS discovery, owned workload operations and protected negative checks using the real task role. Record any denial separately. A successful simulation alone cannot certify service behavior. For rollback, restore the recorded shared binding directly and verify protection before retiring the detached policy.
+2. If approved, provision the reviewed policy separately and compare its actual document with the candidate. Record the returned ARN in the private hosted setting `workerPermissionsBoundaryArn`. Confirm the change set assigns it only to the existing `WorkerRole`. The standalone review template itself does not change any role. Preserve the previous binding and policy version for rollback.
+3. Verify actual policies, boundary versions and IAM simulation on all affected roles. Exercise ordinary AWS discovery, owned workload operations and protected negative checks using the real task role. Record any denial separately. A successful simulation alone cannot certify service behavior. For rollback, restore the previous worker binding and matching task configuration. Verify protection before retiring the detached policy.
 
-The generator accepts an employee currently bound to the shared policy. For later changes to an already dedicated boundary, reconcile the installed policy with the factory's current protections before rollout. Keep the active boundary in place during review. Never reuse an exported policy without comparing it to the live default version.
+Keep the active boundary in place during review. Never reuse an exported policy without comparing it to the live default version.
 
 ## Add missing reads to an existing worker
 

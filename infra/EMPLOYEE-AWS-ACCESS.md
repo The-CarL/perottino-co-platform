@@ -157,15 +157,17 @@ On 18 December 2026 a single standalone Fargate task on release `9bc89cc` ran fo
 
 The capture passed `delivery`. It lacked the evidence for the broader `promote` check. This result covers the deployed release only. The private capture includes the identity and resource bindings. The public record omits ARNs, tokens, links, request IDs and table names.
 
-### Proposed policy and verification changes
+### Employee access review
 
-The proposed policy allows a tagged workload's ECS Express service to be described. It retains the create, update and delete restrictions for that service type. Two dependent ECS tagging grants require the matching creation action, workload ARN and all three ownership tags. They cannot start a task, place a service or retag an existing resource. Combining equivalent log grants kept the installation at ten attachments. Five policy documents require replacement. Compare the grants and use the established rotation procedure before any rollout.
+Review the employee's direct path on every relevant update. Use the [standing instructions](../AGENTS.md#employee-autonomy) and check what the employee actually receives in its task environment, inline policies, attached policies and permissions boundary. Compare against a current installation export. Keep live service responses separate from offline results. A successful call using an operator or helper role covers that role alone.
 
-The offline check exercised 113 cases. The installed release export had 13 unmet expectations. With the proposed changes and the same installation settings, ten remain. The representative configuration with native DNS reserved has six. These counts describe policy checks, including dependent actions, and do not represent observed AWS failures.
+The 18 December offline rehearsal used the installed configuration, retained policy snapshots and the worker template for `9bc89cc`. It checked 119 employee requests and protections. The installed identity policies had 13 unmet expectations. The branch with the same configuration had ten. Enabling direct placement and native DNS in the candidate reduced that to three. These counts describe the worker identity policy. They exclude live permissions boundaries, service checks, organization policies and resource policies.
 
-| Remaining direct operations | Reason and next step |
+| Direct operation | Branch behavior and remaining evidence |
 | --- | --- |
-| ECS service creation, service updates and standalone task launch | Shared-account IAM cannot validate every network attachment. Keep the requirement open until placement can isolate unrelated resources. |
-| ECS revision deregistration | The action requires global resource scope. Use an isolated workload account or an explicitly reviewed exception before claiming retirement. |
-| Lambda event source mapping creation and mapping tags | Current conditions cannot bind the creation to the intended queue or safely distinguish a new mapping from another mapping. |
-| Route 53 create, change, delete and propagation checks | This installation still uses the delegated DNS role. Inventory existing records and stacks before opting in to a vacant native reservation. No direct DNS writes were attempted. |
+| ECS service creation, scale, revision update and standalone task launch | [Direct placement](DELIVERY.md#direct-ecs-placement) supports AWS calls with matching workload names and ownership. The code includes tag-on-create permissions and inspection of owned Express services. Verify the installation decision, referenced network resources and actual worker calls. |
+| Application DNS | [Upgrade the dedicated worker boundary](WORKER-BOUNDARY.md) after checking the current role, original and live policies, delegated zone, reservations and old CloudFormation stacks. Verify creation, propagation, changes and removal on a disposable reserved record. Existing records and parent DNS stay protected. |
+| ECS revision deregistration | AWS evaluates `ecs:DeregisterTaskDefinition` against all revisions. Granting it directly would also cover unrelated task definitions. Deletion of an inactive owned revision is a different permission. Keep retirement open in the shared account. |
+| Lambda mapping creation and tagging | IAM can check the destination function on creation. The source queue is outside that check. A wildcard `lambda:TagResource` grant for new mapping UUIDs could claim an existing untagged mapping. Keep both direct checks open. This limitation concerns event source mappings. Ordinary function deployment and public URLs have separate grants. |
+
+A new run needs current employee-role evidence for the paths it exercises. Never report the entire permission set verified from one public URL test, a partial diagnostic, the optional employee API or an earlier release.

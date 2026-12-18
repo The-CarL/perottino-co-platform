@@ -55,6 +55,15 @@ export function projectComputeStatements(options) {
   const { resource, cluster, service, definition, allow, request, owned } = computeScope(options);
   const deployment = kind => resource('ecs', kind + '/') + '/' + prefix + '*/*';
   const task = resource('ecs', 'task/') + '/*';
+  const placement = options.allowEcsPlacement === true;
+  // ECS has no launch-type condition. Only Fargate-compatible revisions can
+  // be registered here. The installation reserves this namespace and excludes
+  // custom capacity providers and container instances from these clusters.
+  const revision = definition + ':*';
+  const binding = { 'ecs:cluster': cluster, 'ecs:task-definition': revision };
+  const launch = { 'ecs:enable-execute-command': 'false', 'ecs:enable-ebs-volumes': 'false' };
+  const features = { ...launch, 'ecs:enable-service-connect': 'false', 'ecs:enable-vpc-lattice': 'false' };
+  const absent = { 'ecs:capacity-provider': 'true', 'ecs:namespace': 'true' };
   const code = resource('codebuild', 'project/');
   const groups = ['/aws/codebuild/', '/ecs/'].map(path => resource('logs', 'log-group:' + path));
   const build = {
@@ -125,18 +134,33 @@ export function projectComputeStatements(options) {
     allow('ecs', 'TagResource', service, { StringEquals: { ...request, 'ecs:CreateAction': 'CreateService' } }),
     allow('ecs', 'TagResource', task, { StringEquals: { ...request, 'ecs:CreateAction': 'RunTask' } }),
 
-    // Fargate services propagate ownership to their tasks. Both segments of
-    // a long service ARN must be in the installation's workload namespace.
-    allow('ecs', '*', [cluster, service, task, deployment('service-deployment'), deployment('service-revision')], {
+    // The opt-in accepts indirect placement risk. Service authorization does
+    // not expose security groups or target groups, and RunTask cannot check
+    // subnets. The long service ARN itself binds both cluster and service.
+    ...(placement ? [
+      allow('ecs', 'CreateService', service, {
+        ArnLike: binding, StringEquals: request, StringEqualsIfExists: { ...owned, ...features }, Null: absent,
+      }),
+      // A scale-only update can omit the revision. Any supplied revision must
+      // be in the workload namespace. Read and lifecycle actions are separate.
+      allow('ecs', 'UpdateService', service, {
+        StringEquals: owned, StringLikeIfExists: { ...binding, ...features }, Null: absent,
+      }),
+      allow('ecs', 'RunTask', revision, {
+        ArnLike: { 'ecs:cluster': cluster }, StringEquals: { ...request, ...owned },
+        StringEqualsIfExists: launch, Null: { 'ecs:capacity-provider': 'true' },
+      }),
+      allow('ecs', 'Describe* List* ContinueServiceDeployment StopServiceDeployment DeleteService', service,
+        { StringEquals: owned }),
+    ] : []),
+    // Keep services outside the wildcard when placement is enabled. Otherwise
+    // an existing tag could bypass the update checks on the revision.
+    allow('ecs', '*', [cluster, ...(placement ? [] : [service]), task, deployment('service-deployment'), deployment('service-revision')], {
       StringEquals: owned, Null: { 'ecs:capacity-provider': 'true', 'ecs:fargate-ephemeral-storage-kms-key': 'true' },
     }),
-    // Open direct placement gap. ECS checks ecs:subnet on Create/UpdateService
-    // but has no IAM keys for the security groups or target groups its
-    // service-linked role uses. RunTask lacks even the subnet condition.
-    // A scoped service or cluster ARN alone cannot protect these references.
     { Effect: 'Deny', Resource: '*', Action: [
-      'ecs:RunTask', 'ecs:StartTask', 'ecs:ExecuteCommand', 'ecs:CreateService', 'ecs:UpdateService',
-      // DescribeExpressGatewayService honors the tagged service ARN above.
+      ...(placement ? [] : ['ecs:RunTask']), 'ecs:StartTask', 'ecs:ExecuteCommand',
+      ...(placement ? [] : ['ecs:CreateService', 'ecs:UpdateService']),
       'ecs:CreateExpressGatewayService', 'ecs:UpdateExpressGatewayService', 'ecs:DeleteExpressGatewayService',
       'ecs:CreateTaskSet', 'ecs:UpdateTaskSet', 'ecs:UpdateServicePrimaryTaskSet',
       'ecs:PutClusterCapacityProviders', 'ecs:UpdateCluster', 'ecs:*ContainerInstance',

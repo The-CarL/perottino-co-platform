@@ -354,6 +354,8 @@ function scenarios({ account, region, scope, zoneId, subnetIds }, { prefix, plat
   worker('service inventory','ecs:ListServices','*',{'ecs:cluster':task['ecs:cluster']});
   worker('task inventory','ecs:ListTasks',arn('ecs','container-instance/'+name+'/'+'1'.repeat(32)),{'ecs:cluster':task['ecs:cluster']});
   worker('direct standalone task','ecs:RunTask',def,{...owned,...create,'ecs:cluster':task['ecs:cluster']});
+  worker('standalone task tags','ecs:TagResource',arn('ecs','task/'+name+'/'+'1'.repeat(32)),
+    {...create,'ecs:CreateAction':'RunTask'});
   worker('foreign cluster','ecs:CreateService',arn('ecs','service/'+foreign+'/'+name),{...create,...placement,
     'ecs:cluster':arn('ecs','cluster/'+foreign)},'deny');
   worker('foreign service revision','ecs:UpdateService',service,{...owned,...placement,

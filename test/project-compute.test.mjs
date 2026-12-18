@@ -183,6 +183,84 @@ test('direct service and standalone task placement exclude foreign clusters and 
   assert.ok(!allowed('ecs:RunTask', definition, { ...local, 'ecs:cluster': foreign(cluster) }));
 });
 
+test('native placement is opt-in and applies only to the direct employee', () => {
+  const binding = { 'ecs:cluster': cluster, 'ecs:task-definition': definition };
+  for (const value of [undefined, false, 'true', 1]) {
+    const policy = projectComputeStatements({ ...options, allowEcsPlacement:value });
+    assert.deepEqual(policy, statements);
+    assert.ok(!allowed('ecs:CreateService', service, { ...request, ...binding }, policy));
+    assert.ok(!allowed('ecs:UpdateService', service, { ...owned, ...binding }, policy));
+    assert.ok(!allowed('ecs:RunTask', definition, { ...owned, ...request, 'ecs:cluster':cluster }, policy));
+  }
+  assert.deepEqual(projectEcsBrokerStatements({ ...options, allowEcsPlacement:true }), projectEcsBrokerStatements(options));
+});
+
+test('direct service deployment requires the owned cluster and service, and only accepts a project revision', () => {
+  const policy = projectComputeStatements({ ...options, allowEcsPlacement:true });
+  const binding = { 'ecs:cluster':cluster, 'ecs:task-definition':definition };
+  const grant = (action, resource, context) => allowed('ecs:' + action, resource, context, policy);
+  for (const [op, required] of [['CreateService',request], ['UpdateService',owned]]) {
+    const values = { ...required, ...binding };
+    assert.ok(grant(op, service, values));
+    for (const key of Object.keys(required)) {
+      assert.ok(!grant(op, service, { ...values, [key]:undefined }));
+      assert.ok(!grant(op, service, { ...values, [key]:'another-project' }));
+    }
+    for (const change of [s => s.replace(prefix, 'platform-'), s => s.replace(region, 'eu-west-1'),
+      s => s.replace(account, '222222222222')]) {
+      assert.ok(!grant(op, change(service), values));
+      assert.ok(!grant(op, service, { ...values, 'ecs:cluster':change(cluster) }));
+      assert.ok(!grant(op, service, { ...values, 'ecs:task-definition':change(definition) }));
+    }
+    assert.ok(!grant(op, service.replace(prefix + 'socket', 'other'), values));
+    for (const key of ['enable-service-connect','enable-vpc-lattice','namespace']) {
+      assert.ok(!grant(op, service, { ...values, ['ecs:' + key]:'true' }));
+    }
+  }
+  assert.ok(!grant('CreateService', service, { ...request, 'ecs:cluster':cluster }));
+  assert.ok(!grant('CreateService', service, { ...request, ...binding, 'aws:ResourceTag/factory:s':'foreign' }));
+  // A scale-only update carries no task-definition condition key.
+  assert.ok(grant('UpdateService', service, { ...owned, 'ecs:cluster':cluster }));
+  assert.ok(!grant('UpdateService', service, request));
+  for (const op of ['DescribeServices','DescribeExpressGatewayService','ListServiceDeployments',
+    'ContinueServiceDeployment','StopServiceDeployment','DeleteService']) {
+    assert.ok(grant(op, service, owned));
+    assert.ok(!grant(op, service.replace(prefix, 'platform-'), owned));
+  }
+});
+
+test('standalone launches require a tagged workload revision, workload cluster and tagged task', () => {
+  const policy = projectComputeStatements({ ...options, allowEcsPlacement:true });
+  const launch = { ...request, ...owned, 'ecs:cluster':cluster };
+  const run = (revision, context) => allowed('ecs:RunTask', revision, context, policy);
+  assert.ok(run(definition, launch));
+  for (const key of Object.keys(launch)) {
+    assert.ok(!run(definition, { ...launch, [key]:undefined }));
+    assert.ok(!run(definition, { ...launch, [key]:'other' }));
+  }
+  for (const change of [s => s.replace(prefix, 'employee-'), s => s.replace(region, 'eu-west-1'),
+    s => s.replace(account, '222222222222')]) {
+    assert.ok(!run(change(definition), launch));
+    assert.ok(!run(definition, { ...launch, 'ecs:cluster':change(cluster) }));
+  }
+  assert.ok(!run(definition.replace(':1',''), launch));
+  for (const [op, resource, context] of [
+    ['RunTask',definition,launch], ['CreateService',service,{ ...request, 'ecs:cluster':cluster, 'ecs:task-definition':definition }],
+    ['UpdateService',service,{ ...owned, 'ecs:cluster':cluster }],
+  ]) {
+    for (const key of ['enable-execute-command','enable-ebs-volumes','capacity-provider']) {
+      assert.ok(!allowed('ecs:' + op, resource, { ...context, ['ecs:' + key]:'true' }, policy), key);
+    }
+  }
+  for (const [op, resource] of [['DeregisterTaskDefinition','*'],['StartTask',definition],['ExecuteCommand',task],
+    ['CreateExpressGatewayService',service],['RegisterContainerInstance',cluster],['PutClusterCapacityProviders',cluster],
+    ['UpdateCluster',cluster],['TagResource',service],['UntagResource',service]]) {
+    assert.ok(!allowed('ecs:' + op, resource, launch, policy), op);
+  }
+  assert.ok(!allowed('ecs:RegisterTaskDefinition', definition,
+    { ...request, 'ecs:compute-compatibility':['EC2','FARGATE'] }, policy));
+});
+
 test('employees register only tagged, unprivileged Fargate revisions and can operate their own services', () => {
   const context = { ...request, 'ecs:compute-compatibility': ['FARGATE'] };
   assert.ok(allowed('ecs:RegisterTaskDefinition', definition, context));

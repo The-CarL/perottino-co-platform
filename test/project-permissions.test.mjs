@@ -129,6 +129,35 @@ test('release packing uses spare document capacity and preserves statement condi
   assert.throws(()=>managedPolicy(target,'empty',[]),/Invalid IAM policy size/);
 });
 
+test('placement repacking changes only the effective compute grants, including each pass-role destination', () => {
+  const installed = ['ecs-tasks', 'ecs-tasks', 'codebuild', 'states'].map((service, i) => ({
+    principal: service + '.amazonaws.com', arn: role + '-' + i,
+  }));
+  // A multi-action statement applies to every resource. Expand both axes to
+  // catch cross-products, condition loss and omitted or widened denies.
+  const expand = rows => rows.flatMap(s => [s.Action].flat().flatMap(action =>
+    [s.Resource].flat().map(resource => JSON.stringify([s.Effect, action, resource, s.Condition]))));
+  const project = config => {
+    const access = projectDeploymentAccess(config);
+    return {
+      inline: access.workerStatements(role, installed),
+      managed: projectManagedPolicies(config).flatMap(p => p.document.Statement),
+      compute: projectComputeStatements({ ...config, ...access }),
+    };
+  };
+  assert.throws(() => project({ ...target, allowEcsPlacement: 'false' }), /allowEcsPlacement/);
+  for (const config of [target, { ...target, projectDns: { domain:'apps.co.example.org', zoneId:'ZEXAMPLE',
+    nativeRecords:{ createOnly:['game'] } } }]) {
+    const base = project(config), active = project({ ...config, allowEcsPlacement:true });
+    assert.deepEqual(base, project({ ...config, allowEcsPlacement:false }));
+    const expected = new Set(expand([...base.inline, ...base.managed]));
+    for (const entry of expand(base.compute)) expected.delete(entry);
+    for (const entry of expand(active.compute)) expected.add(entry);
+    assert.deepEqual(new Set(expand([...active.inline, ...active.managed])), expected);
+    assert.equal(occurrences([...active.inline, ...active.managed], 'ecs:RunTask').length, 1);
+  }
+});
+
 test('longer region and installation names compact only equivalent grants without widening authority',()=>{
   const staging={...target,region:'ap-southeast-2',scope:target.scope.replace('-dev','-staging'),resourceNamePrefix:'a'.repeat(32)};
   const full={...target,projectDns:{domain:'apps.co.example.org',zoneId:'ZEXAMPLE',
@@ -136,7 +165,8 @@ test('longer region and installation names compact only equivalent grants withou
     sites:[{host:'game',functionName:access.prefix+'game'}]}};
   const native={...full,projectDns:{...full.projectDns,zoneId:'ZEXAMPLE0123456789543',
     nativeRecords:{createOnly:['game']}}};
-  for (const config of [staging,full,native]) {
+  for (const original of [staging,full,native]) for (const allowEcsPlacement of [false,true]) {
+    const config = { ...original, allowEcsPlacement };
     const runtime=applicationRolePolicy(config).document;
     assert.ok(JSON.stringify(runtime).length<=6144);
     const policies=projectManagedPolicies(config);

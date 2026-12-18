@@ -13,7 +13,7 @@ const account = '111111111111', region = 'us-east-1', scope = '11111111-1111-411
 const domain = 'apps.co.example.org', zoneId = 'ZEXAMPLE', id = '22222222-2222-4222-8222-222222222222';
 const arn = (service, path) => 'arn:aws:' + service + ':' + region + ':' + account + ':' + path;
 const certificateArn = arn('acm', 'certificate/' + id);
-const config = { account, region, scope, factoryScopedNames:true, projectDns:{ domain, zoneId, certificateArn } };
+const config = { account, region, scope, factoryScopedNames:true, allowEcsPlacement:true, projectDns:{ domain, zoneId, certificateArn } };
 const access = projectDeploymentAccess(config);
 const prefix = 'factory-' + scope + '-r-work-', name = prefix + 'web';
 const tags = { 'factory:s':scope, 'perottino:assessment':scope, 'perottino:purpose':'project-workload' };
@@ -148,7 +148,14 @@ test('Fargate lifecycle includes retirement preflight and AWS global deregistrat
   check('ecs','TagResource',service,{ ...create, 'ecs:CreateAction':'CreateService' },'broker');
   check('ecs','DescribeServices',service,{});
   check('ecs','UpdateService',service,{ ...owned, ...binding },'broker');
-  denied('ecs','CreateService UpdateService',service,{ ...owned, ...create, ...binding });
+  check('ecs','CreateService',service,{ ...create, ...binding });
+  check('ecs','TagResource',service,{ ...create, 'ecs:CreateAction':'CreateService' });
+  check('ecs','UpdateService',service,{ ...owned, ...binding });
+  check('ecs','UpdateService',service,{ ...owned, 'ecs:cluster':cluster });
+  check('ecs','RunTask',revision,{ ...create, ...owned, 'ecs:cluster':cluster });
+  check('ecs','TagResource',task,{ ...create, 'ecs:CreateAction':'RunTask' });
+  denied('ecs','CreateService UpdateService',service,{ ...owned, ...create, ...binding,
+    'ecs:task-definition':revision.replace(name,'unrelated') });
   check('ecs','DescribeTasks',task);
   check('ecs','DeleteService',service);
   check('ecs','ListClusters','*',{},'broker');

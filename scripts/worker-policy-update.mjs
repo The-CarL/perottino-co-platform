@@ -24,7 +24,7 @@ export function buildWorkerPolicyUpdate({
   check(role?.Type === 'AWS::IAM::Role' && task?.Type === 'AWS::ECS::TaskDefinition',
     'Expected the hosted employee role and task.');
   const { account, region, resourceNamePrefix, factoryScopedNames, projectDns } = config;
-  const target = { account, region, resourceNamePrefix, factoryScopedNames, projectDns, scope };
+  const target = { account, region, resourceNamePrefix, factoryScopedNames, projectDns, scope, allowEcsPlacement:config.allowEcsPlacement };
   const path = 'arn:aws:iam::' + account + ':policy/factory/' + scope + '/' +
     infrastructureNames(scope, config).label('employee') + '-';
   check(Array.isArray(previousPolicyArns) && previousPolicyArns.length > 0 && previousPolicyArns.length <= 10 &&

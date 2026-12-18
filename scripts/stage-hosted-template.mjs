@@ -117,7 +117,10 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
         'Application certificate must be issued and DNS validated for the application wildcard only.');
     }
     const applicationRolePolicyArn=resources.ManagerFn?.Properties.Environment.Variables.PEROTTINO_PROJECT_ROLE_POLICY_ARN;
-    await stageProjectPolicies({account,region,scope,source,resourceNamePrefix,factoryScopedNames,projectDns,
+    const placement = vars.PEROTTINO_PROJECT_ECS_PLACEMENT;
+    requireValue(placement === undefined || placement === 'direct', 'Invalid employee placement setting.');
+    const allowEcsPlacement = placement === 'direct';
+    await stageProjectPolicies({account,region,scope,source,resourceNamePrefix,factoryScopedNames,projectDns,allowEcsPlacement,
       applicationRolePolicyArn,apiPolicyArns},role,identity,request);
   }
   const checksum=createHash('sha256').update(bytes).digest(), sha256=checksum.toString('hex');

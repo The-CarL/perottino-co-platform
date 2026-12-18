@@ -10,13 +10,13 @@ import { compareEmployeeAccess } from './compare-employee-access.mjs';
 import { allows } from './employee-policy-eval.mjs';
 import requirements from '../test/employee-access-requirements.json' with { type: 'json' };
 
-export async function compileExample() {
+export async function compileExample({ allowEcsPlacement } = {}) {
   const { synthHosted } = await import('../infra/hosted.mjs');
   const { projectManagedPolicies } = await import('../infra/project-permissions.mjs');
   const example = name => JSON.parse(readFileSync(new URL('../infra/example-' + name + '.json', import.meta.url)));
   const provenance = example('provenance');
   const scope = provenance.tags['factory:project-id'] + '-' + provenance.tags['factory:environment'];
-  const config = { ...example('hosted'), factoryScopedNames:true, mailDomain:'co.example.test',
+  const config = { ...example('hosted'), allowEcsPlacement, factoryScopedNames:true, mailDomain:'co.example.test',
     projectDns:{ domain:'apps.co.example.test', zoneId:'ZEXAMPLE', nativeRecords:{ createOnly:['play'] } } };
   const dir = mkdtempSync(join(tmpdir(), 'employee-check-'));
   try {
@@ -91,6 +91,9 @@ const gaps = {
 
 export function checkEmployeeCapabilities(snapshot) {
   const { resources, env, account, scope, prefix, region, iam, role, statements, principal, tableName } = bind(snapshot);
+  const mode = env.PEROTTINO_PROJECT_ECS_PLACEMENT;
+  assert.ok(mode === undefined || mode === 'direct');
+  const ecsPlacement = mode === 'direct';
   const checks = [];
   const denies = statements.filter(s => s.Effect === 'Deny').map(s => ({ ...s, Effect:'Allow' }));
   function probe(label, actions, resource, context = {}, expect = 'allow', limitation) {
@@ -103,8 +106,11 @@ export function checkEmployeeCapabilities(snapshot) {
       const allowed = decision === 'allowed';
       let issue;
       if (expect === 'deny' && allowed) issue = 'missingProtection';
-      if (expect === 'allow' && !allowed) issue = limitation ? 'blocked' : 'missingCapability';
-      if (allowed && limitation) issue = 'unverifiedIsolation';
+      // An installed choice to allow placement makes its absence a regression.
+      // IAM still cannot verify every indirect attachment. Keep this visible on each allowed row.
+      const placementEnabled = ecsPlacement && ['ecs:CreateService','ecs:UpdateService','ecs:RunTask'].includes(action);
+      if (expect === 'allow' && !allowed) issue = limitation && !placementEnabled ? 'blocked' : 'missingCapability';
+      if (allowed && limitation && !placementEnabled) issue = 'unverifiedIsolation';
       checks.push({ label, action, expect, decision, ...(issue && { issue }), ...(limitation && { limitation }) });
     }
   }
@@ -208,6 +214,12 @@ export function checkEmployeeCapabilities(snapshot) {
   protect('foreign revision', 'ecs:UpdateService', service,
     { ...placement, ...owned, 'ecs:task-definition':revision.replace(name, foreign) });
   protect('foreign standalone revision', 'ecs:RunTask', revision.replace(name, foreign), run);
+  protect('unowned service update', 'ecs:UpdateService', service, placement);
+  protect('foreign standalone cluster', 'ecs:RunTask', revision, { ...run, 'ecs:cluster':cluster.replace(name,foreign) });
+  protect('untagged standalone task', 'ecs:RunTask', revision, { ...owned, 'ecs:cluster':cluster });
+  protect('create with foreign task definition', 'ecs:CreateService', service,
+    { ...placement, ...create, 'ecs:task-definition':revision.replace(name,foreign) });
+  protect('untagged service', 'ecs:CreateService', service, placement);
   protect('foreign revision deletion', 'ecs:DeleteTaskDefinitions', revision.replace(name, foreign), owned);
   protect('global revision retirement', 'ecs:DeregisterTaskDefinition', '*');
 
@@ -223,6 +235,8 @@ export function checkEmployeeCapabilities(snapshot) {
     mapping, { ...keys('Resource',integration), ...target });
   protect('foreign mapping target', 'lambda:CreateEventSourceMapping', '*',
     { ...request(integration), 'lambda:FunctionArn':fn.replace(name,foreign) });
+  // A stand-alone TagResource may be indistinguishable from tag-on-create.
+  protect('claim unrelated untagged mapping', 'lambda:TagResource', arn('lambda','event-source-mapping:22222222-2222-4222-8222-222222222222'), request(integration));
   protect('unowned mapping', 'lambda:UpdateEventSourceMapping', mapping, target);
 
   const zoneId = env.PEROTTINO_PROJECT_ZONE_ID, domain = env.PEROTTINO_PROJECT_DOMAIN;

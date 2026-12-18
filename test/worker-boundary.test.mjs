@@ -117,3 +117,85 @@ test('decline unverified inputs, policy changes, digest drift and quotas instead
   assert.ok(!allows(dns,'route53:ChangeResourceRecordSets',parent,ctx));
   assert.ok(!allows(dns,'route53:ChangeResourceRecordSets',child,{...ctx,'route53:ChangeResourceRecordSetsActions':['UPSERT']}));
 });
+
+function upgradeInput() {
+  const Previous = source();
+  Previous.Role.RoleId = 'AROA123456789EXAMPLE';
+  Previous.Policy.PolicyId = 'ANPA123456789EXAMPLE';
+  const discovery = render(Previous).Resources.WorkerBoundary.Properties;
+  const Arn = iam + 'policy' + discovery.Path + discovery.ManagedPolicyName;
+  const Role = structuredClone(Previous.Role);
+  Role.PermissionsBoundary.PermissionsBoundaryArn = Arn;
+  const input = { Role, Previous,
+    Shared:structuredClone({ Policy:Previous.Policy, PolicyVersion:Previous.PolicyVersion }),
+    Policy:{ Arn, PolicyId:'ANPA987654321EXAMPLE', DefaultVersionId:'v1',
+      AttachmentCount:0, PermissionsBoundaryUsageCount:1 },
+    PolicyVersion:{ VersionId:'v1', IsDefaultVersion:true, Document:discovery.PolicyDocument } };
+  const destination = { ...config, workerPermissionsBoundaryArn:Arn,
+    projectDns:{ ...config.projectDns, nativeRecords:{ createOnly:['trial'] } } };
+  const stack = structuredClone(hosted);
+  stack.Resources.WorkerRole.Properties.PermissionsBoundary = Arn;
+  return { input, destination, stack };
+}
+
+function upgrade({ input, destination, stack }) {
+  const b = Buffer.from(JSON.stringify(input));
+  return workerBoundaryCandidate(destination, stack, b, digest(b));
+}
+
+test('direct DNS upgrade independently reconstructs the installed worker boundary and preserves protections', () => {
+  const fixture = upgradeInput(), before = structuredClone(fixture);
+  const { input, destination } = fixture;
+  const result = upgrade(fixture);
+  assert.deepEqual(fixture, before);
+  assert.equal(result.Metadata.PreviousPolicy, input.Policy.Arn);
+  assert.equal(result.Metadata.PreviousPolicyId, input.Policy.PolicyId);
+  assert.equal(result.Metadata.PreviousVersion, input.PolicyVersion.VersionId);
+  assert.equal(result.Metadata.WorkerRoleId, input.Role.RoleId);
+  const expected = render(input.Previous, { ...config, projectDns:destination.projectDns });
+  assert.deepEqual(result.Resources, expected.Resources);
+  const proposed = result.Resources.WorkerBoundary.Properties;
+  assert.notEqual(iam + 'policy' + proposed.Path + proposed.ManagedPolicyName, input.Policy.Arn);
+  const statements = proposed.PolicyDocument.Statement;
+  for (const old of input.PolicyVersion.Document.Statement)
+    assert.ok(statements.some(row => JSON.stringify(row) === JSON.stringify(old)));
+  const dns = statements.filter(s => s.Effect === 'Allow' && !s.NotAction);
+  const ctx = { 'route53:ChangeResourceRecordSetsNormalizedRecordNames':['trial.apps.co.example.test'],
+    'route53:ChangeResourceRecordSetsRecordTypes':['CNAME'], 'route53:ChangeResourceRecordSetsActions':['CREATE'] };
+  assert.ok(allows(dns,'route53:ChangeResourceRecordSets',child,ctx));
+  assert.ok(!allows(dns,'route53:ChangeResourceRecordSets',parent,ctx));
+  assert.ok(!allows(dns,'route53:ChangeResourceRecordSets',child,
+    { ...ctx, 'route53:ChangeResourceRecordSetsActions':['DELETE'] }));
+});
+
+test('rejects changes to the prior review, live shared or attached policy, worker identity and DNS scope', () => {
+  for (const mutate of [
+    ({input}) => delete input.Previous,
+    ({input}) => delete input.Shared,
+    ({input}) => delete input.Role.RoleId,
+    ({input}) => input.Role.RoleId += 'changed',
+    ({input}) => input.Role.Arn += 'changed',
+    ({input}) => input.Role.PermissionsBoundary.PermissionsBoundaryArn = config.permissionsBoundaryArn,
+    ({input}) => input.Previous.Role.PermissionsBoundary.PermissionsBoundaryArn = input.Policy.Arn,
+    ({input}) => input.Previous.PolicyVersion.Document.Statement.pop(),
+    ({input}) => input.Shared.Policy.PolicyId += 'changed',
+    ({input}) => input.Shared.Policy.Arn += 'changed',
+    ({input}) => input.Shared.PolicyVersion.IsDefaultVersion = false,
+    ({input}) => input.Shared.Policy.DefaultVersionId = input.Shared.PolicyVersion.VersionId = 'v4',
+    ({input}) => input.Shared.PolicyVersion.Document.Statement.pop(),
+    ({input}) => input.Policy.PermissionsBoundaryUsageCount = 2,
+    ({input}) => input.Policy.AttachmentCount = 1,
+    ({input}) => input.Policy.Arn += 'changed',
+    ({input}) => input.Policy.DefaultVersionId = 'v2',
+    ({input}) => input.PolicyVersion.IsDefaultVersion = false,
+    ({input}) => input.PolicyVersion.Document.Statement.pop(),
+    ({input}) => input.PolicyVersion.Document.Statement.push({Effect:'Allow',Action:'*',Resource:'*'}),
+    ({stack}) => stack.Resources.WorkerRole.Properties.PermissionsBoundary += 'changed',
+    ({destination}) => delete destination.projectDns.nativeRecords,
+    ({destination}) => destination.projectDns.zoneId = 'ZDIFFERENT',
+  ]) {
+    const fixture = upgradeInput();
+    mutate(fixture);
+    assert.throws(() => upgrade(fixture), /review required/, String(mutate));
+  }
+});

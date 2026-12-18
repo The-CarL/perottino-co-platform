@@ -8,9 +8,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { createEmployeeSession } from '../src/agent.mjs';
 import { activeEmployeeTurn, withEmployeeTurn } from '../src/company-events.mjs';
 import { createCompanyService } from '../src/company-service.mjs';
 import { runCompanyPulse } from '../src/company-worker.mjs';
+import { runEmployeeTurn } from '../src/employee-turn.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { startWorkspaceRuntime } from '../src/workspace-runtime.mjs';
 
@@ -79,7 +81,58 @@ test('only the current parent thread may use the employee command channel',async
   assert.throws(()=>runtime.bindCompanyTools(handler),/Cannot bind/);
 });
 
+const placement='PEROTTINO_PROJECT_ECS_PLACEMENT';
+function placementFixture(t) {
+  const previous=process.env[placement];
+  const set=value=>{if(value===undefined) delete process.env[placement]; else process.env[placement]=value;};
+  t.after(()=>set(previous));
+  set(undefined);
+  return set;
+}
+
+test('only an opted-in worker advertises direct Fargate placement, independently of the employee API',async t=>{
+  const base=await mkdtemp(join(tmpdir(),'employee-placement-'));
+  t.after(()=>rm(base,{recursive:true,force:true}));
+  const setPlacement=placementFixture(t);
+  for (const [mode,hasCommand] of [['direct',true],['direct',false],['unknown',true],[undefined,true]]) {
+    setPlacement(mode);
+    const direct=mode==='direct';
+    const session=createEmployeeSession();
+    let help;
+    class Codex {
+      constructor({env,config}) {
+        assert.equal(env[placement],direct ? 'direct' : undefined);
+        assert.equal(config.shell_environment_policy.include_only.includes(placement),direct);
+      }
+      startThread() {
+        return {id:'thread',runStreamed:async()=>({events:[{type:'turn.completed',usage:{input_tokens:2,output_tokens:1}}]})};
+      }
+    }
+    try {
+      await runEmployeeTurn({
+        workspace:{path:join(base,'tester'),bindCompanyTools:()=>()=>{}},
+        ctx:{agent:{id:'tester'},nativeWorkspace:true,kind:'message',conversation:{id:'dm'},runtime:{settings:{}},
+          allowed:hasCommand ? ['pass','application.ecs'] : ['pass']},
+        options:{remainingMs:()=>1000},signal:t.signal,now:Date.now,remaining:()=>2,finish:()=>({finished:true}),
+        session:{async run(ctx,signal,_,protocol) {
+          help=await protocol.tool('help');
+          await protocol.tool('pass');
+          await session.run(ctx,signal,Codex,protocol);
+        }},
+      });
+      if (direct) {
+        assert.match(help.ecs,/CloudFormation directly.*CreateService.*UpdateService.*RunTask/);
+        assert.match(help.ecs,/ownership tags.*cluster, roles, network.*unrelated.*deregistration remains restricted/);
+        assert.doesNotMatch(help.ecs,/restricts direct service placement|RunTask is unavailable/);
+      } else assert.match(help.ecs,/restricts direct service placement.*RunTask is unavailable/);
+      assert.equal(help.ecs.includes('optional employee API'),hasCommand);
+      assert.equal(Object.hasOwn(help.commands,'application.ecs'),hasCommand);
+    } finally { await session.close(); }
+  }
+});
+
 test('employee application.ecs journals create and update submissions and identifies uncertain results',async t=>{
+  placementFixture(t);
   const {runtime,shell}=await setup(t);
   const actor={id:'tester',handle:'tester',role:'Engineer',name:'Tester',desiredState:'active',createdAt:'2020-01-01T00:00:00Z'};
   const store={employee:id=>id===actor.id ? actor : undefined,listEmployees:()=>[actor],ceoId:()=>actor.id};

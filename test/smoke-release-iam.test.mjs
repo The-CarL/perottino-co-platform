@@ -172,7 +172,7 @@ test('only read operations simulate native worker workflows separately from API 
     assert.deepEqual(one('ecs:DescribeTaskDefinition').ResourceArns,['*']);
     assert.ok(one('ecs:CreateService').ContextEntries.some(c=>c.ContextKeyName==='ecs:subnet' && c.ContextKeyType==='stringList'));
     assert.ok(one('dynamodb:Query').ResourceArns[0].endsWith(f.prefix+'test/index/status'));
-    for (const [role,createAction] of [['WorkerRole','CreateCluster'],['ManagerRole','CreateService']]) {
+    for (const [role,createAction] of [['WorkerRole','CreateCluster'],['WorkerRole','CreateService'],['WorkerRole','RunTask'],['ManagerRole','CreateService']]) {
       const probes=f.simulations.filter(s=>s.PolicySourceArn===f.roles[role].Arn);
       assert.ok(probes.some(s=>s.ActionNames.includes('ecs:TagResource') && s.ContextEntries.some(c=>
         c.ContextKeyName==='ecs:CreateAction' && c.ContextKeyValues[0]===createAction)));

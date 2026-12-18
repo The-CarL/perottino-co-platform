@@ -167,6 +167,29 @@ test('existing installations preserve storage, cluster, IAM bindings and their s
     'arn:aws:lambda:us-east-1:111111111111:function:' + r.ManagerFn.Properties.FunctionName);
 });
 
+test('direct placement fits the worker inline quota after rendering full role ARNs', t => {
+  const provenance = fixture('example-provenance.json');
+  provenance.tags['factory:environment'] = 'dev';
+  const c = { ...sample(), factoryScopedNames:true, allowEcsPlacement:true };
+  const r = render(t, { ...c, bedrockCatalog:true }, provenance).template.Resources;
+  const rendered = JSON.stringify(props(r,'WorkerRole').Policies[0].PolicyDocument, (_, value) => {
+    if (!value?.['Fn::GetAtt']) return value;
+    const [id, field] = value['Fn::GetAtt'];
+    assert.equal(field, 'Arn');
+    assert.equal(r[id].Type, 'AWS::IAM::Role');
+    return 'arn:aws:iam::' + c.account + ':role' + props(r,id).Path + 'x'.repeat(64);
+  });
+  assert.ok(rendered.length <= 10240);
+  const additionalBedrockModels = Array.from({length:7}, (_, i) => {
+    const name = 'openai.example-' + i;
+    return { id:'us.' + name, resourceArns:[
+      'arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.' + name,
+      'arn:aws:bedrock:us-east-1::foundation-model/' + name,
+    ] };
+  });
+  assert.throws(() => render(t, { ...c, additionalBedrockModels }, provenance), /inline policy exceeds/);
+});
+
 test('application uses exact preinstalled roles through native AWS calls with separate service trust', t => {
   const c = sample();
   const { Resources:r, Outputs } = render(t, c).template;

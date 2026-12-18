@@ -136,3 +136,38 @@ test('generated state table requires the actual physical name, and it cannot ove
   snapshot.physical.State = '*';
   assert.throws(() => checkEmployeeCapabilities(snapshot));
 });
+
+test('the actual worker must hold each configured ECS grant and stay outside unrelated services', async t => {
+  const candidate = await compileExample({ allowEcsPlacement:true });
+  const report = checkEmployeeCapabilities(candidate);
+  assert.equal(report.liveVerified, false);
+  assert.deepEqual(report.checks.filter(c => c.expect === 'deny' && c.decision === 'allowed'), []);
+  for (const label of ['direct service','direct service update','direct standalone task']) {
+    const row = byLabel(report,label);
+    assert.equal(row.decision,'allowed',label);
+    assert.ok(row.limitation, 'Report indirect attachment risk');
+    assert.equal(row.issue,undefined);
+  }
+  assert.equal(report.regressions,0);
+  for (const label of ['foreign standalone cluster','foreign revision','unowned service update',
+    'create with foreign task definition','untagged standalone task','untagged service','claim unrelated untagged mapping']) {
+    assert.equal(byLabel(report,label).expect,'deny',label);
+  }
+  inline(candidate).push({Effect:'Deny',Action:['ecs:CreateService','ecs:UpdateService','ecs:RunTask'],Resource:'*'});
+  const failed = await runner(t,candidate)('--report');
+  assert.equal(failed.status,1);
+  for (const label of ['direct service','direct service update','direct standalone task']) {
+    assert.equal(byLabel(failed.report,label).issue,'missingCapability',label);
+  }
+});
+
+test('an apparent mapping tag fix must not allow claiming pre-existing mappings', () => {
+  const snapshot = structuredClone(compiled);
+  inline(snapshot).push({Effect:'Allow',Action:'lambda:TagResource',Resource:'arn:aws:lambda:*:*:event-source-mapping:*'});
+  const report = checkEmployeeCapabilities(snapshot);
+  assert.equal(byLabel(report,'claim unrelated untagged mapping').issue,'missingProtection');
+});
+
+test('invalid placement switches are rejected before synthesis', async () => {
+  await assert.rejects(compileExample({ allowEcsPlacement:'true' }), /allowEcsPlacement/);
+});

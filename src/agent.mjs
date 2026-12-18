@@ -269,6 +269,7 @@ async function openClient(base, region, selection, protocol, CodexImplementation
     'PEROTTINO_PROJECT_DOMAIN', 'PEROTTINO_PROJECT_ZONE_ID', 'PEROTTINO_PROJECT_DNS_ROLE_ARN', 'PEROTTINO_PROJECT_DNS_STACK_PREFIX',
     'PEROTTINO_PROJECT_DNS_RECORD_PREFIX', 'PEROTTINO_PROJECT_DNS_CREATE_ONLY',
     'PEROTTINO_PROJECT_CERTIFICATE_ARN', 'PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN', 'PEROTTINO_PROJECT_HTTPS_SITES'];
+  if (process.env.PEROTTINO_PROJECT_ECS_PLACEMENT === 'direct') projectEnv.push('PEROTTINO_PROJECT_ECS_PLACEMENT');
   // Git uses the image's github.com credential helper. Forward the writer token
   // through process environments only; never interpolate it into CLI flags or prompts.
   let shellEnvironment = { inherit: 'none' };

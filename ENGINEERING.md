@@ -4,6 +4,8 @@ Carlo owns the AWS account, company mandate, spending authority and release deci
 
 ## Product architecture decisions
 
+Apply the [six standing decisions](AGENTS.md#employee-autonomy) on every update. Compare each change with the owner’s intended behavior before implementation and again before delivery. Current policies, older tests and examples describe implementation choices. Resolve discrepancies in favor of the owner’s design and surface conflicts with resource ownership before changing access.
+
 Employees own technology selection, architecture, implementation and operation of the products they build. The platform provides dedicated compute, communication, storage, tools and scoped access. Employees can provision their own resources within that authority. Shared services are optional. Their configuration describes how to use them if selected.
 
 The owner requires broad native AWS access for employee applications. Default to service-wide actions on owned workloads and broad infrastructure discovery. Protect pre-existing infrastructure, other projects, DNS outside the delegated scope, credentials and account administration. [Employee access to AWS](infra/EMPLOYEE-AWS-ACCESS.md) defines the migration and the evidence needed to claim delivery. Document and resolve any conflict with the owner before turning a platform-specific command into a requirement.
@@ -72,6 +74,7 @@ Track open platform features and their next steps here. Keep the item numbers st
    - [x] Verify the two exact service-linked role lookups in AWS.
    - [ ] Recheck unresolved simulation cases, including protections for unrelated resources. A direct child-zone read has passed. Separate incomplete simulations from observed denials.
    - [x] **Direct public app delivery.** On 18 December 2026 a standalone task on `9bc89cc` published, updated and rolled back a public Lambda URL, verified three requests in DynamoDB and CloudWatch, and removed the stack. The operator confirmed the protected table stayed empty and all resources were removed. [Evidence and limits](infra/EMPLOYEE-AWS-ACCESS.md#live-public-application-check)
+   - [ ] **Direct placement and DNS rollout.** The branch supports scoped ECS placement and a migration from the installed DNS discovery boundary. The live account needs a fresh review of the dedicated boundary, delegated zone and indirect attachment risks. Track the [remaining direct operations](infra/EMPLOYEE-AWS-ACCESS.md#employee-access-review) separately from the earlier public Lambda deployment.
    - [ ] **Full acceptance.** Complete the remaining [lifecycle checks](infra/PROJECT-LIFECYCLE.md) with all direct requirements on one candidate. Confirm an unused revision can be deregistered and deleted, and that in-use, platform and unrelated revisions remain protected. Link failures to the caller, operation and available request ID in Activity.
 
 ## Current delivery decisions
@@ -263,7 +266,7 @@ For local recovery, stop the service cleanly and preserve the complete `DATA_DIR
 
 ### Permissions and application delivery
 
-The existing factory, owner and employee API functions use different bounded IAM roles. The factory manages resident state, files and compute recovery. Both APIs retain lifecycle permissions for immediate staffing changes. Only the owner API can create payment slots or discover the regional model catalog. Only the employee API receives the application role management, ECS service placement and queue integration grants. Keep the same shared role for employee tasks. Direct AWS tools use the reserved resource names and ownership tags. The employee API checks both endpoints for operations that IAM cannot fully constrain.
+The existing factory, owner and employee API functions use different bounded IAM roles. The factory manages resident state, files and compute recovery. Both APIs retain lifecycle permissions for immediate staffing changes. Only the owner API can create payment slots or discover the regional model catalog. Employees can pass installed roles, manage their application resources and use native AWS tools directly. A hosted installation can enable [direct ECS placement](infra/DELIVERY.md#direct-ecs-placement) for the common employee task role. The employee API still has separate grants for custom roles, ECS operations and queue integrations. Treat missing employee permissions as open work even if an API request succeeds.
 
 **Default for employee infrastructure.** Give the employee role whole-service actions on the company's application resources wherever the service supports isolation. Protect shared resources through reserved ARNs, ownership checks and explicit exceptions. Keep account administration, the workforce itself, unrelated deployments, shared DNS and credential stores outside the grant. Validate both discovery and lifecycle calls, including tag-on-create dependencies, against the role that actually invokes each action. A policy simulation alone does not establish successful delivery. [Role-only updates and checks](infra/DELIVERY.md#policy-capacity-and-rollout)
 
