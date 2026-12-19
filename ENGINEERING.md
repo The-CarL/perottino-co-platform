@@ -21,6 +21,8 @@ When reviewing a brief, prompt, template or acceptance test, ask whether a diffe
 
 Track open platform features and their next steps here. Keep the item numbers stable so we can refer to a feature by number.
 
+Record defects in the [bug tracker](BUGS.md). Follow the [bug tracking rule](AGENTS.md#bug-tracking) before working on a reported issue.
+
 **Current focus** — Expand scoped application delivery, support new models and rate changes without a release, move product bindings out of platform assumptions, keep hiring open and make installs reproducible in other commercial AWS accounts. Retain the existing shared employee role, company data namespace, CEO lifecycle, compute size and projects repository. The owner has deferred identity redesign, independent business queues, payment changes and shared mailboxes.
 
 1. [ ] **Independent GitHub review and merge.** The review tooling is built. Carlo’s next step is to install the reviewer App on the projects repository and enroll its credentials in Secrets Manager. On the next requested hosted run, a peer should test the submitted commit, approve it through the App, and merge the approved commit under branch protection. The CEO should report the merge SHA on that run’s founder thread. [Reviewer App setup](infra/PROJECTS.md#enroll-the-github-reviewer)

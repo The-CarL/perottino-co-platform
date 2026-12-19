@@ -19,9 +19,15 @@ Check the [owner’s standing design](ENGINEERING.md#product-architecture-decisi
 5. Surface genuine AWS conflicts with the affected action, ownership risk and decisions needed. Keep the direct requirement open when a helper succeeds or verification is unavailable.
 6. Keep changes within the requested architecture. Do not add a service, workflow, CI check or approval requirement without an explicit request.
 
-For each affected path compare the requested outcome, actual caller, permitted operations and protected resources. Correct implementation and tests that contradict the design. Read [Employee access to AWS](infra/EMPLOYEE-AWS-ACCESS.md) before changing permissions, infrastructure tools, employee guidance or release checks. Verify direct calls with the employee identity and distinguish branch changes from live results. Use local checks and existing documentation for this review.
+For each affected path compare the requested outcome, actual caller, permitted operations and protected resources. Record any new defects under the bug tracking rule below. Read [Employee access to AWS](infra/EMPLOYEE-AWS-ACCESS.md) before changing permissions, infrastructure tools, employee guidance or release checks. Verify direct calls with the employee identity and distinguish branch changes from live results. Use local checks and existing documentation for this review.
 
 Brief the team on the desired outcome, acceptance criteria and actual constraints. Before prescribing a technology or workflow, identify the owner's explicit requirement or the technical dependency that makes it necessary. Otherwise leave the choice to employees. A platform default, shared resource, example or previous assessment creates no such requirement. Preserve budget, security and resource ownership boundaries. See [Product architecture decisions](ENGINEERING.md#product-architecture-decisions).
+
+## Bug tracking
+
+Record newly discovered platform and assessment bugs in [BUGS.md](BUGS.md) as you find them. Use a stable ID and document the observed behavior, expected behavior, impact and available evidence. Keep private operational details out of the public tracker.
+
+Stop work on each bug after recording it. Wait for Carlo to explicitly authorize design or implementation for that specific bug. Continue unrelated authorized work. This rule takes precedence over general instructions to correct defects autonomously.
 
 ## Platform engineering
 
