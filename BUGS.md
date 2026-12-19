@@ -100,3 +100,23 @@ The client should keep its existing connection when the browser resumes and the 
 **Evidence and impact**
 
 The client lead reproduced two welcome messages during a single local session with no server interruption. With projects commit `0592633`, the same pause produced one welcome, zero closes and 63 subsequent state updates. A separate server restart still triggered reconnection. These local checks leave the rendering delay in BUG-004 open.
+
+## BUG-007 · CEO acts on urgent owner email without promptly acknowledging it
+
+**Open · Awaiting owner direction**
+
+Observed on 2026-12-19 UTC in platform release `71a93c0`.
+
+The owner asked the CEO by email to wrap up work immediately because of rising costs. The CEO relayed the instruction internally but gave the owner no acknowledgment until a later delivery update.
+
+**Expected behavior**
+
+When the CEO receives an urgent change of direction, the owner should promptly hear back on the same email thread that the instruction was understood and what action is underway. The owner should be able to distinguish acknowledgment from confirmation that the team has finished.
+
+**Evidence and impact**
+
+- The owner sent the email at 02:42:59 UTC. The company inbox recorded it at 02:43:05.
+- At 02:44:14 the CEO instructed the team to wrap up in group chat. At 02:48:36 the CEO followed up directly with a team member about stopping a test.
+- The first reply reached the owner's Gmail thread at 02:52:19, 9 minutes 20 seconds after the request. It combined the wrap-up status with the preview handoff.
+
+During that interval the owner could not tell from email whether the team had received the instruction or was continuing to incur costs unchecked. This case confirms receipt and action. The cause of the delayed acknowledgment is unknown.
