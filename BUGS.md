@@ -22,3 +22,21 @@ The CEO should recognize their own role when explaining that a public email cann
 - The reply directed the sender back to the same office. The brief did not initiate work, despite the reported start.
 - A separate send through the founder channel reached the same CEO with `trustedOwner: true`. The public reply issue remains open.
 - The [founder mail instructions](infra/INBOUND-EMAIL.md) describe the distinction between ordinary correspondence and authorized direction.
+
+## BUG-002 · Employees do not recognize the owner by email at their regular addresses
+
+**Open · Awaiting owner direction**
+
+Observed on 2026-12-19 UTC in release `71a93c0`.
+
+The owner's email reached the CEO's regular address as ordinary correspondence. The same sender was recognized as the owner only when using a private address that routes exclusively to the CEO.
+
+**Expected behavior**
+
+The owner can email any employee directly at their regular address. Each recipient recognizes authenticated mail from a trusted owner address and can act on the instructions within their existing authority. The owner suggested a trusted email setting in the admin dashboard.
+
+**Evidence and impact**
+
+- Two deliveries from the same enrolled mailbox to the same CEO recorded `trustedOwner: false` for direct mail and `trustedOwner: true` for the private route.
+- The [inbound mail handler](src/email-ingress.mjs) grants owner recognition only on the CEO route. The owner therefore cannot give another employee a trusted instruction by emailing them directly.
+- BUG-001 concerns the CEO's reply. This issue concerns how every employee recognizes the sender.
