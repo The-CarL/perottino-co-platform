@@ -53,7 +53,9 @@ The hosted game should reject an invalid sign-in with HTTP 401 and allow a valid
 
 **Evidence and impact**
 
-The deployment and identity leads reported HTTP 503 for a synthetic invalid sign-in and confirmed an AWS access denial in the game workload log. The failing AWS operation is unconfirmed. The same build served the guest page and connected two guests over WebSockets. The team withheld public launch pending account verification.
+The deployment and identity leads reported HTTP 503 for a synthetic invalid sign-in and confirmed an AWS access denial in the game workload log. The same build served the guest page and connected two guests over WebSockets. The team withheld public launch pending account verification.
+
+At 02:03 UTC the deployment lead isolated the denial to `secretsmanager:GetSecretValue` for the game workload. A DynamoDB read succeeded and a conditional update reached its expected condition failure without writing. A successful hosted sign-in still needs verification.
 
 ## BUG-004 · First playable frame lags behind multiplayer connection
 
@@ -84,3 +86,17 @@ Two visitors joining a few seconds apart should have a chance to see each other 
 The gameplay lead reported that after a 15-second warmup with eight bots, the first tank was already dead in 41 of 120 trials when the second visitor arrived eight seconds later. Only 67 of 120 trials projected a clear encounter. The test measured simulated arrivals and visibility, without two physical devices.
 
 At 01:58 UTC the gameplay lead reported that a subsequent local candidate kept the first player alive and projected clear encounters in 120 of 120 trials at each delay. Hosted two-device verification remains open.
+
+## BUG-006 · Browser stall causes an unnecessary multiplayer reconnect
+
+**Open · Local retest passed, hosted verification pending**
+
+Observed on 2026-12-19 UTC in the game assessment. A client closed a healthy WebSocket and rejoined the arena when the browser's main thread paused for 8.4 seconds.
+
+**Expected behavior**
+
+The client should keep its existing connection when the browser resumes and the server is still sending game state. It should reconnect when the server actually disconnects.
+
+**Evidence and impact**
+
+The client lead reproduced two welcome messages during a single local session with no server interruption. With projects commit `0592633`, the same pause produced one welcome, zero closes and 63 subsequent state updates. A separate server restart still triggered reconnection. These local checks leave the rendering delay in BUG-004 open.
