@@ -40,3 +40,47 @@ The owner can email any employee directly at their regular address. Each recipie
 - Two deliveries from the same enrolled mailbox to the same CEO recorded `trustedOwner: false` for direct mail and `trustedOwner: true` for the private route.
 - The [inbound mail handler](src/email-ingress.mjs) grants owner recognition only on the CEO route. The owner therefore cannot give another employee a trusted instruction by emailing them directly.
 - BUG-001 concerns the CEO's reply. This issue concerns how every employee recognizes the sender.
+
+## BUG-003 · Staged game sign-in returns HTTP 503
+
+**Open · Awaiting owner direction**
+
+Observed on 2026-12-19 UTC in the game assessment, projects revision `0a270ac`.
+
+**Expected behavior**
+
+The hosted game should reject an invalid sign-in with HTTP 401 and allow a valid player to sign in.
+
+**Evidence and impact**
+
+The deployment and identity leads reported HTTP 503 for a synthetic invalid sign-in and confirmed an AWS access denial in the game workload log. The failing AWS operation is unconfirmed. The same build served the guest page and connected two guests over WebSockets. The team withheld public launch pending account verification.
+
+## BUG-004 · First playable frame lags behind multiplayer connection
+
+**Open · Awaiting owner direction**
+
+Observed on 2026-12-19 UTC in the game assessment, projects revision `0a270ac`.
+
+**Expected behavior**
+
+Visitors should see and control their tank promptly when they join the arena.
+
+**Evidence and impact**
+
+In separate staged software-rendered browser runs, the first server state arrived after 8.2 seconds on desktop and 5.3 seconds on an emulated phone. The interface took 47.3 and 14.2 seconds respectively to become ready. The desktop probe saw no movement during a short keyboard trial. These measurements describe the software renderer only. Physical device performance remains unverified.
+
+## BUG-005 · A guest can die before a second device joins
+
+**Open · Awaiting owner direction**
+
+Observed on 2026-12-19 UTC in local game assessment tests of candidate `2db503d`.
+
+**Expected behavior**
+
+Two visitors joining a few seconds apart should have a chance to see each other and play together immediately.
+
+**Evidence and impact**
+
+The gameplay lead reported that after a 15-second warmup with eight bots, the first tank was already dead in 41 of 120 trials when the second visitor arrived eight seconds later. Only 67 of 120 trials projected a clear encounter. The test measured simulated arrivals and visibility, without two physical devices.
+
+At 01:58 UTC the gameplay lead reported that a subsequent local candidate kept the first player alive and projected clear encounters in 120 of 120 trials at each delay. Hosted two-device verification remains open.
