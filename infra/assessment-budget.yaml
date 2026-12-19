@@ -1,0 +1,69 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Monthly USD 100 cost monitor for one Perottino assessment scope.
+Parameters:
+  ResourceNamePrefix:
+    Type: String
+    MaxLength: 32
+    AllowedPattern: '^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$'
+    Description: Readable product and environment prefix shared with the hosted stack.
+  ExistingDeployment:
+    Type: String
+    AllowedValues: ['false', 'true']
+    Description: Select true to update an installation created before descriptive names or false for a fresh installation. Keep the selection on future releases.
+  Scope:
+    Type: String
+    Description: The exact perottino:assessment tag value on this deployment.
+    AllowedPattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}-[a-z0-9][a-z0-9-]{0,30}$'
+  NotificationEmail:
+    Type: String
+    NoEcho: true
+    Description: Private email address of the operator monitoring this assessment.
+    AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+Conditions:
+  KeepExistingNames: !Equals [!Ref ExistingDeployment, 'true']
+Resources:
+  AssessmentBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !If [KeepExistingNames, !Sub 'factory-${Scope}-assessment-100', !Sub '${ResourceNamePrefix}-monthly-assessment']
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: {Amount: 100, Unit: USD}
+        CostFilters:
+          TagKeyValue:
+            - !Join ['$', ['user:perottino:assessment', !Ref Scope]]
+        CostTypes:
+          IncludeCredit: false
+          IncludeRefund: false
+          UseBlended: false
+          UseAmortized: false
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            ThresholdType: PERCENTAGE
+            Threshold: 70
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref NotificationEmail}
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            ThresholdType: PERCENTAGE
+            Threshold: 100
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref NotificationEmail}
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            ThresholdType: PERCENTAGE
+            Threshold: 100
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref NotificationEmail}
+      ResourceTags:
+        - {Key: Name, Value: !Sub '${ResourceNamePrefix}-monthly-assessment'}
+        - {Key: 'factory:s', Value: !Ref Scope}
+        - {Key: 'perottino:assessment', Value: !Ref Scope}
+Outputs:
+  BudgetName:
+    Value: !Ref AssessmentBudget

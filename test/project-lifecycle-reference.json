@@ -1,0 +1,132 @@
+{
+  "acm": {
+    "arn:${Partition}:acm:${Region}:${Account}:certificate/${CertificateId}": "DeleteCertificate DescribeCertificate ListTagsForCertificate"
+  },
+  "apigateway": {
+    "arn:${Partition}:apigateway:${Region}::/restapis": "POST",
+    "arn:${Partition}:apigateway:${Region}::/restapis/${RestApiId}": "DELETE GET PATCH",
+    "arn:${Partition}:apigateway:${Region}::/restapis/${RestApiId}/deployments": "POST"
+  },
+  "appsync": {
+    "*": "CreateGraphqlApi",
+    "arn:${Partition}:appsync:${Region}:${Account}:apis/${GraphQLAPIId}": "CreateResolver DeleteResolver GetGraphqlApi GetSchemaCreationStatus StartSchemaCreation UpdateResolver"
+  },
+  "cloudformation": {
+    "*": "ListStacks",
+    "arn:${Partition}:cloudformation:${Region}:${Account}:stack/${StackName}/${Id}": "ContinueUpdateRollback CreateStack DeleteStack DescribeStackEvents DescribeStacks GetTemplate ListStackResources TagResource UpdateStack"
+  },
+  "cloudfront": {
+    "arn:${Partition}:cloudfront::${Account}:distribution/${DistributionId}": "CreateInvalidation DeleteDistribution GetDistribution GetInvalidation UpdateDistribution"
+  },
+  "cloudwatch": {
+    "*": "PutMetricData",
+    "arn:${Partition}:cloudwatch:${Region}:${Account}:alarm:${AlarmName}": "DeleteAlarms DescribeAlarms DisableAlarmActions EnableAlarmActions PutMetricAlarm TagResource",
+    "arn:${Partition}:cloudwatch::${Account}:dashboard/${DashboardName}": "DeleteDashboards GetDashboard PutDashboard TagResource"
+  },
+  "codebuild": {
+    "arn:${Partition}:codebuild:${Region}:${Account}:project/${ProjectName}": "BatchGetBuilds BatchGetProjects CreateProject DeleteProject ListBuildsForProject StartBuild StopBuild"
+  },
+  "cognito-idp": {
+    "*": "CreateUserPool DescribeUserPoolDomain",
+    "arn:${Partition}:cognito-idp:${Region}:${Account}:userpool/${UserPoolId}": "CreateUserPoolClient CreateUserPoolDomain DeleteUserPool DeleteUserPoolClient DeleteUserPoolDomain DescribeUserPool DescribeUserPoolClient TagResource UntagResource UpdateUserPool UpdateUserPoolClient"
+  },
+  "dynamodb": {
+    "*": "ListTables",
+    "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}": "CreateBackup CreateTable DeleteItem DeleteTable DescribeTable GetItem PutItem Query TagResource UpdateItem UpdateTable UpdateTimeToLive",
+    "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}/backup/${BackupName}": "DeleteBackup DescribeBackup",
+    "arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}/index/${IndexName}": "Query"
+  },
+  "ec2": {
+    "*": "DescribeAvailabilityZones DescribeInstances DescribeNetworkInterfaces DescribeSecurityGroups DescribeSubnets DescribeVpcs",
+    "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}": "CreateTags RunInstances StartInstances StopInstances TerminateInstances",
+    "arn:${Partition}:ec2:${Region}:${Account}:internet-gateway/${InternetGatewayId}": "AttachInternetGateway CreateInternetGateway CreateTags DeleteInternetGateway DetachInternetGateway",
+    "arn:${Partition}:ec2:${Region}:${Account}:network-interface/${NetworkInterfaceId}": "CreateTags DeleteNetworkInterface RunInstances",
+    "arn:${Partition}:ec2:${Region}:${Account}:route-table/${RouteTableId}": "AssociateRouteTable CreateRoute CreateRouteTable CreateTags DeleteRoute DeleteRouteTable DisassociateRouteTable",
+    "arn:${Partition}:ec2:${Region}:${Account}:security-group-rule/${SecurityGroupRuleId}": "AuthorizeSecurityGroupIngress CreateTags",
+    "arn:${Partition}:ec2:${Region}:${Account}:security-group/${SecurityGroupId}": "AuthorizeSecurityGroupIngress CreateSecurityGroup CreateTags DeleteSecurityGroup RevokeSecurityGroupIngress RunInstances ValidateSecurityGroupQuotasForInterface",
+    "arn:${Partition}:ec2:${Region}:${Account}:subnet/${SubnetId}": "AssociateRouteTable CreateSubnet CreateTags DeleteSubnet DisassociateRouteTable RunInstances",
+    "arn:${Partition}:ec2:${Region}:${Account}:volume/${VolumeId}": "CreateTags DeleteVolume RunInstances",
+    "arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}": "AttachInternetGateway CreateRouteTable CreateSecurityGroup CreateSubnet CreateTags CreateVpc DeleteVpc DetachInternetGateway GetSecurityGroupsForVpc",
+    "arn:${Partition}:ec2:${Region}::image/${ImageId}": "RunInstances"
+  },
+  "ecr": {
+    "*": "GetAuthorizationToken",
+    "arn:${Partition}:ecr:${Region}:${Account}:repository/${RepositoryName}": "BatchCheckLayerAvailability BatchDeleteImage BatchGetImage CompleteLayerUpload CreateRepository DeleteRepository DescribeImages DescribeRepositories GetDownloadUrlForLayer InitiateLayerUpload PutImage TagResource UploadLayerPart"
+  },
+  "ecs": {
+    "*": "DeregisterTaskDefinition DescribeTaskDefinition ListClusters ListServices ListTaskDefinitionFamilies ListTaskDefinitions",
+    "arn:${Partition}:ecs:${Region}:${Account}:cluster/${ClusterName}": "CreateCluster DeleteCluster DescribeClusters TagResource",
+    "arn:${Partition}:ecs:${Region}:${Account}:container-instance/${ClusterName}/${ContainerInstanceId}": "ListTasks",
+    "arn:${Partition}:ecs:${Region}:${Account}:service/${ClusterName}/${ServiceName}": "CreateService DeleteService DescribeServices TagResource UpdateService",
+    "arn:${Partition}:ecs:${Region}:${Account}:task-definition/${TaskDefinitionFamilyName}:${TaskDefinitionRevisionNumber}": "DeleteTaskDefinitions ListTagsForResource RegisterTaskDefinition RunTask TagResource",
+    "arn:${Partition}:ecs:${Region}:${Account}:task/${ClusterName}/${TaskId}": "DescribeTasks TagResource"
+  },
+  "elasticfilesystem": {
+    "*": "CreateFileSystem",
+    "arn:${Partition}:elasticfilesystem:${Region}:${Account}:access-point/${AccessPointId}": "DeleteAccessPoint DescribeAccessPoints TagResource",
+    "arn:${Partition}:elasticfilesystem:${Region}:${Account}:file-system/${FileSystemId}": "ClientMount ClientWrite CreateAccessPoint CreateMountSession DeleteFileSystem DescribeFileSystems PutLifecycleConfiguration TagResource"
+  },
+  "elasticloadbalancing": {
+    "*": "DescribeListeners DescribeLoadBalancers DescribeTags DescribeTargetGroups DescribeTargetHealth",
+    "arn:${Partition}:elasticloadbalancing:${Region}:${Account}:listener-rule/app/${LoadBalancerName}/${LoadBalancerId}/${ListenerId}/${ListenerRuleId}": "AddTags DeleteRule ModifyRule",
+    "arn:${Partition}:elasticloadbalancing:${Region}:${Account}:listener/app/${LoadBalancerName}/${LoadBalancerId}/${ListenerId}": "AddTags CreateRule DeleteListener ModifyListener",
+    "arn:${Partition}:elasticloadbalancing:${Region}:${Account}:listener/net/${LoadBalancerName}/${LoadBalancerId}/${ListenerId}": "AddTags DeleteListener ModifyListener",
+    "arn:${Partition}:elasticloadbalancing:${Region}:${Account}:loadbalancer/app/${LoadBalancerName}/${LoadBalancerId}": "AddTags CreateListener CreateLoadBalancer DeleteLoadBalancer ModifyLoadBalancerAttributes",
+    "arn:${Partition}:elasticloadbalancing:${Region}:${Account}:loadbalancer/net/${LoadBalancerName}/${LoadBalancerId}": "AddTags CreateListener CreateLoadBalancer DeleteLoadBalancer ModifyLoadBalancerAttributes",
+    "arn:${Partition}:elasticloadbalancing:${Region}:${Account}:targetgroup/${TargetGroupName}/${TargetGroupId}": "AddTags CreateTargetGroup DeleteTargetGroup DeregisterTargets ModifyTargetGroup RegisterTargets"
+  },
+  "events": {
+    "*": "ListRules",
+    "arn:${Partition}:events:${Region}:${Account}:event-bus/${EventBusName}": "CreateEventBus DeleteEventBus DescribeEventBus PutEvents TagResource UpdateEventBus",
+    "arn:${Partition}:events:${Region}:${Account}:rule/${EventBusName}/${RuleName}": "DeleteRule DescribeRule DisableRule ListTargetsByRule PutRule PutTargets RemoveTargets TagResource"
+  },
+  "iam": {
+    "arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}": "AttachRolePolicy CreateRole CreateServiceLinkedRole DeleteRole DeleteRolePermissionsBoundary DetachRolePolicy GetRole ListAttachedRolePolicies ListRolePolicies PassRole PutRolePolicy TagRole UpdateAssumeRolePolicy"
+  },
+  "kinesis": {
+    "*": "UpdateShardCount",
+    "arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}": "AddTagsToStream CreateStream DeleteStream DescribeStreamSummary GetRecords GetShardIterator MergeShards PutRecord SplitShard"
+  },
+  "lambda": {
+    "*": "CreateEventSourceMapping ListEventSourceMappings ListFunctions",
+    "arn:${Partition}:lambda:${Region}:${Account}:event-source-mapping:${UUID}": "DeleteEventSourceMapping ListTags TagResource UpdateEventSourceMapping",
+    "arn:${Partition}:lambda:${Region}:${Account}:function:${FunctionName}": "AddPermission CreateAlias CreateFunction CreateFunctionUrlConfig DeleteAlias DeleteFunction DeleteFunctionUrlConfig GetFunction GetFunctionConfiguration GetFunctionUrlConfig InvokeFunctionUrl ListTags PublishVersion RemovePermission TagResource UpdateAlias UpdateFunctionCode"
+  },
+  "logs": {
+    "*": "DescribeLogGroups",
+    "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}": "CreateLogGroup DeleteLogGroup DeleteRetentionPolicy DescribeLogStreams FilterLogEvents PutRetentionPolicy TagResource",
+    "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${LogStreamName}": "CreateLogStream GetLogEvents PutLogEvents"
+  },
+  "rds": {
+    "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}": "AddTagsToResource CreateDBCluster CreateDBInstance DeleteDBCluster DescribeDBClusters EnableInternetAccessGateway ModifyDBCluster",
+    "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}": "AddTagsToResource CreateDBCluster CreateDBInstance DeleteDBInstance DescribeDBInstances"
+  },
+  "rds-db": {
+    "arn:${Partition}:rds-db:${Region}:${Account}:dbuser:${DbiResourceId}/${DbUserName}": "connect"
+  },
+  "route53": {
+    "arn:${Partition}:route53:::hostedzone/${Id}": "ChangeResourceRecordSets GetHostedZone ListResourceRecordSets"
+  },
+  "s3": {
+    "*": "ListAllMyBuckets",
+    "arn:${Partition}:s3:::${BucketName}": "CreateBucket DeleteBucket GetBucketLocation ListBucketMultipartUploads ListBucketVersions PutBucketAcl PutBucketPolicy PutBucketPublicAccessBlock PutBucketVersioning PutLifecycleConfiguration TagResource",
+    "arn:${Partition}:s3:::${BucketName}/${ObjectName}": "AbortMultipartUpload DeleteObject DeleteObjectVersion GetObject PutObject"
+  },
+  "s3vectors": {
+    "arn:${Partition}:s3vectors:${Region}:${Account}:bucket/${BucketName}": "CreateVectorBucket DeleteVectorBucket TagResource",
+    "arn:${Partition}:s3vectors:${Region}:${Account}:bucket/${BucketName}/index/${IndexName}": "CreateIndex DeleteIndex DeleteVectors GetIndex PutVectors QueryVectors TagResource UpdateMetadataConfiguration"
+  },
+  "secretsmanager": {
+    "arn:${Partition}:secretsmanager:${Region}:${Account}:secret:${SecretId}": "CreateSecret DeleteSecret DescribeSecret GetSecretValue ListSecretVersionIds PutSecretValue TagResource UpdateSecretVersionStage"
+  },
+  "sns": {
+    "arn:${Partition}:sns:${Region}:${Account}:${TopicName}": "CreateTopic DeleteTopic Publish Subscribe TagResource Unsubscribe"
+  },
+  "sqs": {
+    "arn:${Partition}:sqs:${Region}:${Account}:${QueueName}": "CreateQueue DeleteMessage DeleteQueue GetQueueAttributes GetQueueUrl ListQueueTags ReceiveMessage SetQueueAttributes TagQueue"
+  },
+  "states": {
+    "arn:${Partition}:states:${Region}:${Account}:execution:${StateMachineName}:${ExecutionId}": "DescribeExecution GetExecutionHistory StopExecution",
+    "arn:${Partition}:states:${Region}:${Account}:stateMachine:${StateMachineName}": "CreateStateMachine DeleteStateMachine DescribeStateMachine StartExecution TagResource UpdateStateMachine"
+  }
+}
