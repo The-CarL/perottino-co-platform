@@ -120,3 +120,21 @@ When the CEO receives an urgent change of direction, the owner should promptly h
 - The first reply reached the owner's Gmail thread at 02:52:19, 9 minutes 20 seconds after the request. It combined the wrap-up status with the preview handoff.
 
 During that interval the owner could not tell from email whether the team had received the instruction or was continuing to incur costs unchecked. This case confirms receipt and action. The cause of the delayed acknowledgment is unknown.
+
+## BUG-008 · Work continues while a manager’s stop messages wait behind earlier conversations
+
+**Open · Awaiting owner direction**
+
+Observed on 2026-12-19 UTC in platform release `71a93c0`. This concerns delivery to an employee after the CEO relayed a decision. BUG-007 covers the acknowledgment back to the owner.
+
+**Expected behavior**
+
+An employee doing ongoing work should see a stop instruction from their manager in time to avoid initiating further work. The owner should be able to distinguish a queued instruction, an acknowledgment and a completed stop.
+
+**Evidence and impact**
+
+- At 03:05:57 the CEO relayed the stop to five leads. Four workers claimed their deliveries within ten seconds. The fifth had 33 older chat deliveries whose individual turns had yet to start, including 19 group deliveries.
+- The employee continued running tests and pushing changes on a separate branch. They confirmed stopping in group chat at 03:53:13. The worker claimed the 03:05 delivery at 03:57:33 and completed it at 03:57:50. The preview stayed on its existing build.
+- The [personal inbox](src/resident-inbox.mjs) exposes up to ten pending items per channel. The [chat preview](src/conversations.mjs) prioritizes the original owner sender. The CEO sent the relay from their own account. The logs show successful inbox commands during the delay but do not record which messages the employee saw.
+
+The employee's acknowledgment preceded formal processing. Neither a successful inbox command nor a delivery timestamp establishes when the instruction was first understood.
