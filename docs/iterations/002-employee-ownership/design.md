@@ -8,6 +8,10 @@ Can employees own an ongoing business outcome, delegate bounded work and remain 
 
 [Feature 9](../../FEATURES.md) covers ownership beyond launch. [Feature 11](../../FEATURES.md) concerns the evidence needed to distinguish parallel work, waiting and delayed reactions. The earlier run raised [BUG-007 and BUG-008](../../../BUGS.md). Their design and implementation remain outside this proposal.
 
+## Prior evidence
+
+[Field Day](../../history/H08-field-day/retrospective.md) delivered a real change with operator help. [Lantern Relay](../../history/H13-lantern-relay/retrospective.md) staffed ten people without demonstrating public multiplayer. [RELAY // IRON](../../history/H15-relay-iron/retrospective.md) reached a first handoff with one employee and temporary helpers, then struggled with follow-through. Different briefs and measurement windows limit comparisons. The [handoff timelines](../../history/performance.md) show why the next question is who follows a decision through to a customer outcome.
+
 ## Success criteria
 
 Proposed measures for owner review. No assessment has been commissioned.

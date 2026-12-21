@@ -57,6 +57,8 @@ The deployment and identity leads reported HTTP 503 for a synthetic invalid sign
 
 At 02:03 UTC the deployment lead isolated the denial to `secretsmanager:GetSecretValue` for the game workload. A DynamoDB read succeeded and a conditional update reached its expected condition failure without writing. A successful hosted sign-in still needs verification.
 
+**Later evidence** — At 02:12:50 UTC on 19 December the identity lead [reported successful sign-in in private staging](docs/iterations/001-iron-meridian/assessment.md) after a change to the game role. That report did not verify sign-in on the final public build.
+
 ## BUG-004 · First playable frame lags behind multiplayer connection
 
 **Open · Awaiting owner direction**
@@ -138,3 +140,87 @@ An employee doing ongoing work should see a stop instruction from their manager 
 - The [personal inbox](src/resident-inbox.mjs) exposes up to ten pending items per channel. The [chat preview](src/conversations.mjs) prioritizes the original owner sender. The CEO sent the relay from their own account. The logs show successful inbox commands during the delay but do not record which messages the employee saw.
 
 The employee's acknowledgment preceded formal processing. Neither a successful inbox command nor a delivery timestamp establishes when the instruction was first understood.
+
+## BUG-009 · Threaded reply loses earlier context after a week
+
+**Historical · Long-horizon testing deferred**
+
+**Expected behavior**
+
+A reply to a known conversation should use earlier authorized correspondence when the founder asks about it.
+
+**Evidence and impact**
+
+[H03 · Real week-later email continuity](docs/history/H03-mail-continuity/assessment.md) — On 5 December the recipient replied on the same thread in 76 seconds but could not recover any of the four exclusions from 28 November. The new question and its automatically quoted reply did not contain the answers. The owner would have had to restate prior instructions. The exchange does not identify where context became unavailable.
+
+## BUG-010 · Project handoffs arrive outside the founder inbox
+
+**Historical · Mailbox placement observed**
+
+**Expected behavior**
+
+A founder monitoring their inbox should receive critical questions and the final handoff there.
+
+**Evidence and impact**
+
+[H05 · Hello World repeat and mailbox placement](docs/history/H05-hello-repeat/assessment.md) — Two responses in the fresh Hello World trial and subsequent [Bad Pitch updates](docs/history/H10-bad-pitch/assessment.md) carried the Spam label at inspection. A delivered message can therefore go unnoticed, including a request blocking a release. Label history and the filtering cause are unknown.
+
+## BUG-011 · Employee goes on standby after reporting only a component
+
+**Historical · Subsequent runtime change recorded**
+
+**Expected behavior**
+
+An unfinished launch request should retain an accountable owner and a next action or an explicit reason for waiting.
+
+**Evidence and impact**
+
+[H14 · Copperline](docs/history/H14-copperline/assessment.md) — On 16 December the employee reported account work while the launch remained unverified. Its saved state showed standby without a next action or wake. Later source revision `de36fa0` addressed open assignments. A successful fresh trial does not establish what would happen on the same interruption.
+
+## BUG-012 · A game update briefly runs two writers for one world
+
+**Historical product · Team report**
+
+**Expected behavior**
+
+One shared game world should have one authoritative writer throughout a release.
+
+**Evidence and impact**
+
+[H16 · Flux Ridge](docs/history/H16-flux-ridge/assessment.md) — On 17 December the team reported that the previous server briefly reappeared alongside the replacement. This risked divergent game state. The team reported stopping the extra server. No player data loss or permanent safeguard was independently verified.
+
+## BUG-013 · Game session state can become inconsistent across browser tabs
+
+**Historical product · Team reported a local reproduction**
+
+**Expected behavior**
+
+A completed sign-out should leave the player signed out across browser tabs.
+
+**Evidence and impact**
+
+[H16 · Flux Ridge](docs/history/H16-flux-ridge/assessment.md) — On 17 December the team reported inconsistent session state in a local reproduction using the playtest identity code. This mattered especially on shared devices. The reported candidate passed local tests. The evidence does not establish a live correction or an affected player.
+
+## BUG-014 · Verified staging handoff leaves public release unresolved
+
+**Historical · Production confirmation missing**
+
+**Expected behavior**
+
+After the owner requests deployment, the person responsible for release should acknowledge receiving QA evidence and report the live revision, a decision to hold or a blocker.
+
+**Evidence and impact**
+
+[H20 · Iron Meridian · public trial and missed handoff](docs/history/H20-meridian-release/assessment.md) — On 18 December QA sent the result directly to both the CEO and operations. Both deliveries were classified as informational. At 23:05 UTC the public route still used `62f042d` while `4aba79a` remained on the QA service. No verified public completion followed in the reviewed evidence. The classification alone cannot establish causation. This differs from BUG-008, which concerns stale work after a stop.
+
+## BUG-015 · Private owner contact detail appeared in project source
+
+**Historical product · Team disclosure**
+
+**Expected behavior**
+
+Owner information used to authorize product administration should remain outside public source and history.
+
+**Evidence and impact**
+
+[H20 · Iron Meridian · public trial and missed handoff](docs/history/H20-meridian-release/assessment.md) — On 18 December the CEO reported that an early project branch had included a private owner contact detail. This created a potential disclosure even if later revisions omitted it. Review of the notice alone cannot establish exposure duration or readership. The value and historical location are intentionally excluded.

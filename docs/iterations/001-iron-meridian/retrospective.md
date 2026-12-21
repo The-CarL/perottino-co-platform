@@ -2,7 +2,7 @@
 
 Status: reconstructed
 
-The team shipped a public preview with founder intervention. Specialists resolved defects directly. The organization took much longer to change course once work was underway. See the [assessment timeline](assessment.md) and [success criteria](design.md).
+The team shipped a public preview with founder intervention. Specialists resolved defects directly. The organization took much longer to change course once work was underway. See the [assessment timeline](assessment.md) and [success criteria](design.md). The [comparison with earlier trials](../../history/performance.md) distinguishes the three companies that used the Iron Meridian name.
 
 ## Scorecard
 

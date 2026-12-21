@@ -4,7 +4,7 @@ Iteration: 002-employee-ownership
 
 Phase: design
 
-Updated: 2026-12-21T12:38Z
+Updated: 2026-12-21T12:57Z
 
 Next: Review the delegation experiment with the owner and decide which single change to evaluate.
 
@@ -23,6 +23,12 @@ Next: Review the delegation experiment with the owner and decide which single ch
 | Last assessment | [001 · Iron Meridian](iterations/001-iron-meridian/assessment.md) · [Retrospective and scorecard](iterations/001-iron-meridian/retrospective.md) |
 
 Historical observations can become stale. Verify the actual target before an operation. No CEO, thread, watch or deployment is bound to iteration 002.
+
+## Earlier trials
+
+[Assessment archive](history/README.md) · [Owner feedback](history/owner-feedback.md) · [Performance comparisons](history/performance.md)
+
+H01–H20 reconstruct the earlier pilots, checks and product trials as of 21 December 2026. Use them for comparison only. The last numbered baseline remains 001.
 
 ## Continue
 
