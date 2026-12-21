@@ -2,7 +2,7 @@
 
 **Feature 12 · Implementation design · 18 December 2026**
 
-**Status** — This design assigns project provisioning to the Fargate task role. A hosted installation requires a release and separate verification. See the [verification procedure](#verification-procedure-for-the-implementation) and the [feature tracker](../ENGINEERING.md#feature-backlog) for release status. The failure analysis below describes the original deployment.
+**Status** — This design assigns project provisioning to the Fargate task role. A hosted installation requires a release and separate verification. See the [verification procedure](#verification-procedure-for-the-implementation) and the [feature tracker](../docs/FEATURES.md) for release status. The failure analysis below describes the original deployment.
 
 ## Decision
 

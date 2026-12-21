@@ -1,6 +1,6 @@
 # One Codex workspace per employee
 
-**Perottino & Co. · [Feature 8](../ENGINEERING.md#feature-backlog) · Design and rollout · 16 December 2026**
+**Perottino & Co. · [Feature 8](../docs/FEATURES.md) · Design and rollout · 16 December 2026**
 
 **Implementation status** — An [opt-in runtime](HOSTED.md#choosing-the-employee-runtime) now supports trusted multi-tool turns in the existing employee task. The [CLI test](../test/employee-codex-integration.test.mjs) uses a local model endpoint. [Communication tests](../test/employee-communications.test.mjs) exercise hiring and delegation. [Worker tests](../test/company-worker.test.mjs) exercise quiet operation and recovery. No hosted cost or product quality claim follows from these checks. The legacy path stays available for comparison and rollback.
 

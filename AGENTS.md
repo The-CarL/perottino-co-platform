@@ -8,6 +8,12 @@ Instruction seed: [factory source `14ed9d222230ae85dd14b9baaf2a754e309b982f`](ht
 
 Read `ENGINEERING.md` before implementation. These shared rules apply to any selected AI engineering client, including Codex and Claude Code. Verify the client loads them and follow applicable nested instructions. The factory is a separate harness; these local rules and pinned references provide this app's shared guidance.
 
+## Project development lifecycle
+
+For work in this repository, use [$perottino-platform-lifecycle](.agents/skills/perottino-platform-lifecycle/SKILL.md). Read its instructions from the checkout even when automatic skill discovery is unavailable. Start with [current state](docs/STATE.md), the requested phase and the [architecture charter](docs/PRINCIPLES.md). Check live facts before acting on a historical record. Apply the skill to the platform operator only. Keep it out of employee instructions and products.
+
+Follow the owner’s current scope. During a read-only watch or discussion, report new findings privately here and defer tracker and milestone writes until the next authorized recording step. Never infer permission to send messages, deploy, launch a test or suspend from a monitoring request. Keep approved milestones in version control, update the [existing numbered backlog](docs/FEATURES.md) for feature requests and apply the bug tracking rule below for defects. Use the existing cumulative platform branch and PR.
+
 ## Employee autonomy
 
 Check the [owner’s standing design](ENGINEERING.md#product-architecture-decisions) at the start of every update and again before committing, deploying or declaring readiness. Use these six decisions for design, implementation, instructions, testing and reporting.
