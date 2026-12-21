@@ -10,7 +10,7 @@ Can employees own an ongoing business outcome, delegate bounded work and remain 
 
 ## Prior evidence
 
-[Field Day](../../history/H08-field-day/retrospective.md) delivered a real change with operator help. [Lantern Relay](../../history/H13-lantern-relay/retrospective.md) staffed ten people without demonstrating public multiplayer. [RELAY // IRON](../../history/H15-relay-iron/retrospective.md) reached a first handoff with one employee and temporary helpers, then struggled with follow-through. Different briefs and measurement windows limit comparisons. The [handoff timelines](../../history/performance.md) show why the next question is who follows a decision through to a customer outcome.
+[Field Day](../014-field-day/retrospective.md) delivered a real change with operator help. [Lantern Relay](../023-lantern-relay/retrospective.md) staffed ten people without demonstrating public multiplayer. [RELAY // IRON](../027-relay-iron/retrospective.md) reached a first handoff with one employee and temporary helpers, then struggled with follow-through. Different briefs and measurement windows limit comparisons. The [handoff timelines](../../history/performance.md) show why the next question is who follows a decision through to a customer outcome.
 
 ## Success criteria
 

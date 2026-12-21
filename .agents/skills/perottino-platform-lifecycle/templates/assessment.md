@@ -2,8 +2,9 @@
 
 Status: planned
 
-
 ## Run record
+
+Record type: Company delivery attempt
 
 Platform release: pending
 

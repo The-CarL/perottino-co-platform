@@ -6,6 +6,8 @@ Platform release: 71a93c03568a093b02889f6a7a3b90a452bdc42f
 
 ## Run record
 
+Record type: Company delivery attempt
+
 | Field | Historical evidence |
 | --- | --- |
 | Date and region | 19 December 2026 UTC, us-east-1 |

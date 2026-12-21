@@ -1,12 +1,12 @@
 // Local structural checks only. No credentials, live operations or dependencies.
-import { readFileSync, readdirSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { join, relative, resolve } from 'node:path'
 
 const phases = ['design', 'build', 'deploy', 'prepare', 'execute', 'monitor', 'analyze', 'capture', 'review']
 const records = {
-  design: ['Objective', 'Success criteria'],
-  assessment: ['Run record', 'Timeline'],
-  retrospective: ['Scorecard', 'Findings'],
+  design: ['Objective', 'Success criteria', 'Scope and decisions', 'Delivery evidence'],
+  assessment: ['Run record', 'Timeline', 'Delivery evidence'],
+  retrospective: ['Scorecard', 'Findings', 'Follow-up'],
 }
 
 export function check(root) {
@@ -40,6 +40,18 @@ export function check(root) {
   ids('Feature', [...read('docs/FEATURES.md').matchAll(/^(\d+)\. \[[ x]\] /gm)].map(m => Number(m[1])))
   ids('Bug', [...read('BUGS.md').matchAll(/^## BUG-(\d+) /gm)].map(m => Number(m[1])))
   const path = 'docs/iterations'
+  const index = read(path + '/README.md')
+  const linked = new Set([...index.matchAll(/\]\(([^)\n#]+)(?:#[^)\n]+)?\)/g)].map(m => m[1]))
+  // Cross-run summaries may link to run records, but must not hold a second set of them.
+  const history = join(root, 'docs/history')
+  if (existsSync(history)) {
+    const names = new Set(Object.keys(records).map(kind => kind + '.md'))
+    for (const entry of readdirSync(history, {recursive: true, withFileTypes: true})) {
+      if (entry.isFile() && names.has(entry.name)) {
+        errors.push('Run record outside docs/iterations/NNN-name: ' + relative(root, join(entry.parentPath, entry.name)))
+      }
+    }
+  }
   let folders
   try {
     folders = readdirSync(join(root, path), { withFileTypes: true })
@@ -65,6 +77,7 @@ export function check(root) {
       if (!required && !files.includes(file)) continue
       const text = read(prefix + file)
       const fail = reason => errors.push(prefix + file + ' — ' + reason)
+      if (!linked.has(dir + '/' + file)) fail('missing link in iteration index')
       if (!text.startsWith('# ' + dir.slice(0, 3) + ' · ')) fail('wrong iteration ID')
       if (/<[A-Z][^<>\n]+>/.test(text)) fail('check for unfilled template fields')
       for (const title of headings) {
@@ -77,7 +90,10 @@ export function check(root) {
       if (historical ? status !== 'reconstructed' : !allowed[kind].includes(status)) fail('invalid status')
       if (kind === 'design' && current && phase !== 'design' && status === 'proposed') fail('design is still proposed')
       if (kind === 'assessment') {
-        if ((historical || status === 'active') && !/^[a-f0-9]{40}$/.test(field(text, 'Platform release'))) {
+        const release = field(text, 'Platform release')
+        if (historical && release === 'unknown') {
+          if (!field(text, 'Release gap')) fail('explain the unknown release in Release gap')
+        } else if (!/^[a-f0-9]{40}$/.test(release) && !(status === 'planned' && release === 'pending')) {
           fail('missing release SHA')
         }
         if (current && phase === 'monitor' && status !== 'active') fail('monitor requires an active run')

@@ -4,7 +4,7 @@ Iteration: 002-employee-ownership
 
 Phase: design
 
-Updated: 2026-12-21T13:55Z
+Updated: 2026-12-21T14:08Z
 
 Next: Review the delegation experiment with the owner and decide which single change to evaluate.
 
@@ -28,7 +28,7 @@ Historical observations can become stale. Verify the actual target before an ope
 
 [Iteration history](iterations/README.md) · [Assessment archive](history/README.md) · [Owner feedback](history/owner-feedback.md) · [Performance comparisons](history/performance.md)
 
-The history covers 17 identifiable delivery attempts, four supporting cases and 12 platform iterations. The numbered process began with the third Iron Meridian trial as its retrospective baseline, 001. The next design, 002, has no assessment yet.
+The history covers 17 identifiable delivery attempts, four supporting cases and 12 platform iterations. The baseline is 001. IDs 003–034 preserve earlier records in the same format. Continue the open proposal in 002. Use a new unused ID for a repeat trial.
 
 ## Continue
 

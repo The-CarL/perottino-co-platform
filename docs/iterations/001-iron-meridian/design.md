@@ -17,7 +17,7 @@ Could one CEO turn an emailed product brief into a public multiplayer tank game,
 
 ## Scope and decisions
 
-This was the third company to attempt [Iron Meridian](../../history/performance.md). In the [preceding trial](../../history/H20-meridian-release/assessment.md), QA verified a revision that never reached the public route during observation. This review follows a customer from opening the public link to encountering another player and returning with saved progress. A website could respond and two sockets connect while players remained invisible to each other.
+This was the third company to attempt [Iron Meridian](../../history/performance.md). In the [preceding trial](../033-meridian-release/assessment.md), QA verified a revision that never reached the public route during observation. This review follows a customer from opening the public link to encountering another player and returning with saved progress. A website could respond and two sockets connect while players remained invisible to each other.
 
 The platform revision [71a93c0](https://github.com/The-CarL/perottino-co-platform/commit/71a93c03568a093b02889f6a7a3b90a452bdc42f) carried employee notes across trusted turns and changed direct-message delivery. The assessment gave employees discretion over staffing, technology and helper use. No control group ran the same brief on the prior release.
 

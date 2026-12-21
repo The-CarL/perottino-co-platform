@@ -13,7 +13,7 @@ Complete the [retrospective](../templates/retrospective.md) even for failed or i
 | Reliability | Report successful and failed attempts with denominators, retries and ultimate business outcomes. Distinguish idle, waiting, active inference and stopped compute. |
 | Economics | State currency, measurement window, model, rate coverage and missing calls. Count helper usage once. Separate provisional inference, tagged AWS charges, reporting lag and excluded services. Exclude overlap before combining costs. Avoid attributing all spending after a request to waste. |
 
-The [assessment archive](../../../../docs/history/README.md) contains reconstructed trials from before numbered iterations. Use its [comparison notes](../../../../docs/history/performance.md) to identify related evidence and incompatible measurement windows. Historical cases never select a live target.
+The [iteration index](../../../../docs/iterations/README.md) links each run to its own design, assessment and retrospective, including reconstructed trials. Update that run’s files before summarizing findings across runs. Use the [comparison notes](../../../../docs/history/performance.md) to identify related evidence and incompatible measurement windows. Historical cases never select a live target.
 
 ## Capture and return to design
 
