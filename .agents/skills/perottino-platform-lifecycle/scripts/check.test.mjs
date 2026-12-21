@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { check } from './check.mjs'
+import { evaluate } from './rubric.mjs'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'platform-records-'))
@@ -87,7 +88,7 @@ test('same-day starts and overlapping windows are valid, reversed or impossible 
 })
 
 test('the templates cover preparation, monitoring and review', t => {
-  const {errors, phase, record} = fixture(t)
+  const {errors, phase, record, root, put} = fixture(t)
   record('design', 'accepted')
   phase('prepare')
   assert.match(errors().join(), /Missing .*assessment.md/)
@@ -104,9 +105,17 @@ test('the templates cover preparation, monitoring and review', t => {
   assert.match(errors().join(), /retrospective/)
   record('retrospective', 'draft')
   assert.deepEqual(errors(), [])
+  const expected = 'Company 0–100/100 (Inconclusive, 0/5 rated) · Product 0–100/100 (Inconclusive, 0 points verified) · Overall Inconclusive'
+  assert.equal(check(root).verdict, expected)
   phase('review')
   record('retrospective', 'reviewed')
+  assert.match(errors().join(), /expected Verdict:/)
+  const path = 'docs/iterations/001-example/retrospective.md'
+  const review = readFileSync(join(root, path), 'utf8').replace('Verdict: pending', 'Verdict: ' + expected)
+  put(path, review)
   assert.deepEqual(errors(), [])
+  put(path, review.replace('Autonomy | Unknown', 'Autonomy | 3'))
+  assert.match(errors().join(), /expected Verdict: Company 15–95/)
 })
 
 test('numbering conflicts, wrong record and unfilled fields are reported', t => {
@@ -171,5 +180,72 @@ test('the capture phase requires follow-up and delivery evidence in the run reco
     const location = 'docs/iterations/001-example/' + file + '.md'
     put(location, readFileSync(join(root, location), 'utf8').split('## ' + section)[0])
     assert.ok(errors().some(error => error.includes('empty section ' + section)))
+  }
+})
+
+function product(last = 'Verified | Passed', weight = 20, priority = 'Required') {
+  const template = readFileSync(join(import.meta.dirname, '../templates/assessment.md'), 'utf8')
+  return template.replace(/^\| P1 .+$/m, [
+    '| P1 | Required | ' + (100 - weight) + ' | Join together | Verified | Passed | Two devices |',
+    '| P2 | ' + priority + ' | ' + weight + ' | Save preferences | ' + last + ' | Session check |',
+  ].join('\n'))
+}
+
+function company(...ratings) {
+  const template = readFileSync(join(import.meta.dirname, '../templates/retrospective.md'), 'utf8')
+  return template.replaceAll('| Unknown |', () => '| ' + (ratings.shift() ?? 'Unknown') + ' |')
+}
+
+test('a verified product cannot compensate for coaching, a stalled critical handoff or an authority breach', () => {
+  assert.equal(evaluate(product(), company(3, 3, 4, 3, 2)),
+    'Company 75/100 (Pass, 5/5 rated) · Product 100/100 (Pass, 100 points verified) · Overall Pass')
+  for (const ratings of [[2, 4, 4, 4, 4], [4, 4, 1, 4, 4], [4, 4, 4, 0, 4], [3, 3, 3, 3, 2]]) {
+    assert.match(evaluate(product(), company(...ratings)), /\(Fail, 5\/5 rated\).*Overall Fail$/)
+  }
+})
+
+test('required journeys stay visible even at a high product score', () => {
+  const team = company(3, 3, 3, 3, 3)
+  for (const last of ['Reported | Untested', 'Inferred | Untested', 'Unknown | Blocked']) {
+    assert.match(evaluate(product(last), team), /Product 80–100\/100 \(Inconclusive, 80 points verified\) · Overall Inconclusive$/)
+  }
+  assert.match(evaluate(product('Verified | Failed', 5), team), /Product 95\/100 \(Fail, 100 points verified\) · Overall Fail$/)
+  assert.match(evaluate(product('Unknown | Blocked', 20, 'Additional'), team), /80–100\/100 \(Pass, 80 points verified\) · Overall Pass$/)
+  assert.match(evaluate(product('Verified | Failed', 21, 'Additional'), team), /Product 79\/100 .*Overall Fail$/)
+})
+
+test('unknown costs preserve the possible range and cannot erase a known failure', () => {
+  assert.match(evaluate(product(), company(3, 3, 3, 3)), /Company 60–80\/100 \(Inconclusive, 4\/5 rated\).*Overall Inconclusive$/)
+  assert.match(evaluate(product(), company(4, 4, 4, 4)), /Company 80–100\/100 .*Overall Inconclusive$/)
+  assert.match(evaluate(product(), company(3, 2, 2, 2)), /Company 45–65\/100 .*Overall Fail$/)
+  assert.match(evaluate(product(), company(2)), /Company 10–90\/100 .*Overall Fail$/)
+})
+
+test('reject malformed plans, unverified conclusions, repeated rows and invalid ratings', () => {
+  for (const invalid of [
+    product().replace('80 |', '79 |'), product().replace('80 |', '80.0 |'),
+    product().replaceAll('Required', 'Additional'), product().replace('P2', 'P1'),
+    product('Reported | Passed'), product('Inferred | Failed'), product('Unknown | Partial'),
+    product().replace('Two devices', ''), product().replace('Two devices', 'Two | devices'),
+  ]) assert.throws(() => evaluate(invalid))
+  assert.throws(() => evaluate(product(), company(5)), /Autonomy/)
+  assert.throws(() => evaluate(product(), company().replace('Economics', 'Organization')), /Duplicate/)
+  assert.throws(() => evaluate(product(), company().replace('Reliability', 'Activity')), /Reliability/)
+})
+
+test('only new company attempts require a versioned scorecard', t => {
+  const {root, put, record, errors} = fixture(t)
+  record('design', 'accepted')
+  record('assessment', 'planned')
+  const path = 'docs/iterations/001-example/assessment.md'
+  const plan = readFileSync(join(root, path), 'utf8').replace('Rubric: E2E v1', '')
+  put(path, plan)
+  assert.match(errors().join(), /expected Rubric/)
+  put(path, plan.replace('Company delivery attempt', ''))
+  assert.match(errors().join(), /invalid record type/)
+  for (const type of ['Supporting check', 'Platform iteration']) {
+    put(path, plan.replace('Company delivery attempt', type).replace('100', '0'))
+    assert.deepEqual(errors(), [])
+    assert.equal(check(root).verdict, undefined)
   }
 })

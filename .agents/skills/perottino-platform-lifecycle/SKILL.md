@@ -20,10 +20,10 @@ Operate from the platform repository root. For example, `$perottino-platform-lif
 | design | Compare findings with the owner’s objective. Propose scope and measurable success. Record the decision before building it. | [Design](references/design.md) |
 | build | Implement agreed changes, test, review the diff and record unresolved gaps and exact source. | [Delivery](references/delivery.md) |
 | deploy | Verify the target, deploy the authorized revision and check live behavior. Preserve company state. | [Delivery](references/delivery.md) |
-| prepare | Check the private inventory, approved cleanup, clean environment, budget, run identity and brief. | [Assessment](references/assessment.md) |
+| prepare | Check the private inventory, approved cleanup, clean environment, budget, run identity and brief. Set customer tests, weights and comparison windows. | [Assessment](references/assessment.md) |
 | execute | On authorization commission once, send once and verify trusted receipt. | [Assessment](references/assessment.md) |
 | monitor | Observe this run only. Distinguish work from idle compute. Report material changes and owner decisions. | [Assessment](references/assessment.md) |
-| analyze | Reconstruct outcomes and interventions. Compare evidence using the same measurement windows. | [Performance](references/performance.md) |
+| analyze | Evaluate company performance and customer outcomes separately. Compare interventions, results and cost over matching windows. | [E2E rubric](references/performance.md) |
 | capture | Link defects, opportunities and limits to the run. Record defects as encountered. In read-only mode flag them for the next authorized record update. | [Performance](references/performance.md) |
 | review | Present the verdict and tradeoffs. Take the owner's priorities into the next design. | [Design](references/design.md) |
 
@@ -41,6 +41,7 @@ When closing an assessment, add at least the draft retrospective, including an i
 
 ## Keep the record resumable
 
+- Use [E2E v1](references/performance.md) for each new company delivery attempt. Set acceptance criteria before the brief, update evidence in the assessment and copy the local checker's verdict into the reviewed retrospective. Back each rating with evidence. Preserve uncertainty and contrary results. For a `Supporting check` or `Platform iteration`, use the relevant measures and omit company grading. Preserve reconstructed records without retroactive scores.
 - Keep one canonical folder per iteration in [docs/iterations](../../../docs/iterations/README.md). Number from 001 in UTC start order with no gaps. The final ID, the active folder in STATE.md and the last dated index row must agree. Continue an existing proposal in its current folder. For a new iteration or repeat trial, use the next consecutive ID and link the prior design. Preserve prior results.
 - For backfills use the original work dates. Merge details of an existing trial into its own records. Insert any distinct earlier iteration in its chronological position, keeping same-day events in their documented order. Update affected folders, headings, references, STATE.md and private evidence keys together. Verify every moved record against its original contents. For scoped maintenance outside a trial, update the relevant existing record without creating a fictional assessment.
 - Maintain the same folder throughout the run. Update [design.md](templates/design.md) with scope, decisions, build and deployment evidence. Add [assessment.md](templates/assessment.md) at preparation and append dated milestones, interventions, handoffs and the end state. Put measured results, limitations and tracker links in [retrospective.md](templates/retrospective.md). Link each file from the iteration index when created. Use this structure for historical reconstructions too.

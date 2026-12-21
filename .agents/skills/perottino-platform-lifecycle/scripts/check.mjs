@@ -1,6 +1,7 @@
-// Local structural checks only. No credentials, live operations or dependencies.
+// Local record and rubric checks only. No credentials, live operations or dependencies.
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
+import { evaluate } from './rubric.mjs'
 
 const phases = ['design', 'build', 'deploy', 'prepare', 'execute', 'monitor', 'analyze', 'capture', 'review']
 const records = {
@@ -42,6 +43,7 @@ function checkTimeline(index, dirs, active, errors) {
 
 export function check(root) {
   const errors = []
+  let verdict
   function read(path) {
     try {
       return readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n')
@@ -102,12 +104,14 @@ export function check(root) {
     const files = readdirSync(join(root, prefix))
     const current = dir === active
     const statuses = {}
+    const docs = {}
     for (const [kind, headings] of Object.entries(records)) {
       const file = kind + '.md'
       const required = kind === 'design' || statuses.design === 'reconstructed' ||
         (current && phases.indexOf(phase) >= phases.indexOf(kind === 'assessment' ? 'prepare' : 'analyze'))
       if (!required && !files.includes(file)) continue
       const text = read(prefix + file)
+      docs[kind] = text
       const fail = reason => errors.push(prefix + file + ' — ' + reason)
       if (!linked.has(dir + '/' + file)) fail('missing link in iteration index')
       if (!text.startsWith('# ' + dir.slice(0, 3) + ' · ')) fail('wrong iteration ID')
@@ -135,8 +139,27 @@ export function check(root) {
         if (status === 'concluded' && !files.includes('retrospective.md')) fail('missing retrospective')
       }
     }
+    if (statuses.design === 'reconstructed' || !docs.assessment) continue
+    const type = field(docs.assessment, 'Record type')
+    if (['Supporting check', 'Platform iteration'].includes(type)) continue
+    if (type !== 'Company delivery attempt') {
+      errors.push(prefix + 'assessment.md — missing or invalid record type')
+      continue
+    }
+    if (field(docs.assessment, 'Rubric') !== 'E2E v1') errors.push(prefix + 'assessment.md — expected Rubric: E2E v1')
+    try {
+      const line = evaluate(docs.assessment, docs.retrospective)
+      if (current) verdict = line
+      if (!line) continue
+      const recorded = field(docs.retrospective, 'Verdict')
+      if (recorded !== line && !(statuses.retrospective === 'draft' && recorded === 'pending')) {
+        errors.push(prefix + 'retrospective.md — expected Verdict: ' + line)
+      }
+    } catch (error) {
+      errors.push(prefix + error.message)
+    }
   }
-  return {active, phase, next: field(state, 'Next'), errors}
+  return {active, phase, next: field(state, 'Next'), errors, verdict}
 }
 
 if (import.meta.main) {
@@ -146,5 +169,6 @@ if (import.meta.main) {
     process.exitCode = 1
   } else {
     console.log(result.active + ' · ' + result.phase + '\nNext — ' + result.next)
+    if (result.verdict) console.log('Verdict: ' + result.verdict)
   }
 }

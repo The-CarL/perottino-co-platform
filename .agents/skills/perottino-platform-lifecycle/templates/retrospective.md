@@ -2,22 +2,27 @@
 
 Status: draft
 
-<Give the outcome, comparison window, baseline and key limitation. Link design.md and assessment.md.>
+<Give the outcome, comparison window, baseline and key limitation.> [Design](design.md) · [Assessment](assessment.md)
 
 ## Scorecard
 
-| Dimension | Baseline | Observed | Coverage and interpretation |
+Verdict: pending
+
+**Product and delivery.** <Cite customer test IDs, target revision, verified outcomes, required misses and remaining uncertainty. Compare time to first usable handoff and follow-up with the baseline.>
+
+**Company.** <Rate each dimension from 0 to 4 or Unknown. Cite dated evidence, adverse examples and any observation gaps.>
+
+| Dimension | Rating | Baseline | Observed evidence and limits |
 | --- | --- | --- | --- |
-| Product and delivery | <Value> | <Value> | <Customer evidence and elapsed time> |
-| Autonomy | <Value> | <Value> | <Interventions and independent decisions> |
-| Organization | <Value> | <Value> | <Ownership, hires and helpers> |
-| Collaboration | <Value> | <Value> | <Message totals, handoff and response times> |
-| Reliability | <Value> | <Value> | <Attempts, failures, recovery and final outcomes> |
-| Economics | <Value> | <Value> | <Estimated inference, missing usage, nonoverlapping AWS charges and lag> |
+| Autonomy | Unknown | <Value> | <Independent decisions, owner approvals and priority changes vs coaching and repairs> |
+| Organization | Unknown | <Value> | <Who owned the outcome, delegated decisions, hires and verified helper results> |
+| Collaboration | Unknown | <Value> | <Message counts, handoff and acknowledgment times, verified action, stale work and actual cessation> |
+| Reliability | Unknown | <Value> | <Attempts, failures, independent recovery, continuity and final effects> |
+| Economics | Unknown | <Value> | <Useful output, rework, quiet time, estimated inference including helpers once, coverage gaps and separate AWS charges with lag> |
 
 ## Findings
 
-<Identify what worked, what failed, counterevidence, unexpected behavior and limits of comparison.>
+<Was the design hypothesis supported, contradicted or unresolved? Identify what worked, what failed, counterevidence, unexpected behavior and limits of comparison.>
 
 ## Follow-up
 

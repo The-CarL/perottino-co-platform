@@ -9,6 +9,7 @@ Status: proposed
 ## Success criteria
 
 - <Define an observable outcome and evidence that would disprove the hypothesis.>
+- <For a company attempt, name the comparison window, success thresholds, permitted assistance and how to verify customer value and independent ownership.>
 
 ## Scope and decisions
 

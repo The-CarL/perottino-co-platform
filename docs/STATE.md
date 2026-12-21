@@ -4,7 +4,7 @@ Iteration: 034-employee-ownership
 
 Phase: design
 
-Updated: 2026-12-21T14:14Z
+Updated: 2026-12-21T14:51Z
 
 Next: Review the delegation experiment with the owner and decide which single change to evaluate.
 
@@ -31,5 +31,7 @@ Historical observations can become stale. Verify the actual target before an ope
 The history covers 17 identifiable delivery attempts, four supporting cases and 12 platform iterations. Iterations 001–033 follow their historical start dates. The last assessed baseline is 033. Continue the open design in 034. The next new iteration or repeat trial will be 035.
 
 ## Continue
+
+Use the [shared E2E rubric](../.agents/skills/perottino-platform-lifecycle/references/performance.md) for the next company delivery attempt. Define the product tests before sending the brief and review company performance separately.
 
 Use the [project skill](../.agents/skills/perottino-platform-lifecycle/SKILL.md). Keep this page short. Preserve dates on historical facts when updating the page. Record changes to decisions and results in their linked files.

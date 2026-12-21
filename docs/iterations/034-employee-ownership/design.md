@@ -16,6 +16,8 @@ Can employees own an ongoing business outcome, delegate bounded work and remain 
 
 Proposed measures for owner review. No assessment has been commissioned.
 
+Use [E2E v1](../../../.agents/skills/perottino-platform-lifecycle/references/performance.md) if this becomes a company assessment. Compare the measures below with 033 where the windows match. Set the customer tests and their weights once the scenario is selected. Keep both verdicts separate from the question of whether the delegation change helped.
+
 - **Ownership.** Trace one continuing responsibility from delegation to a decision made independently after initial delivery. Capture the user outcome and any owner intervention.
 - **Execution.** Trace one bounded helper assignment through acceptance by its parent. Establish whether the parent can receive and act on a message during the assignment. A launch event alone cannot establish concurrent execution.
 - **Responsiveness.** For a change of direction, measure time to acknowledgment and observable action separately. Record any superseded work that starts later. Preserve the original delivery timestamps.
