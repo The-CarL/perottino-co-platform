@@ -19,7 +19,11 @@ The November hosted record is at [27c914d](https://github.com/The-CarL/perottino
 
 ## Delivery evidence
 
-Two versions of a shared file were observed. The then-current executor accepted a passing example and rejected a failing assertion. A short-lived encrypted queue was created.
+The hosted checks covered three distinct paths.
+
+- **Communication and continuity.** The hosted record covers owner sign-in, private and group chat, threaded internal mail, model replies and conversation memory surviving a task replacement. The record also lists company activity in CloudWatch and X-Ray.
+- **Delegation.** The CEO hired a contributor, reviewed the contributor’s work and approved a project-specific grant for one QA hire. The record ends at authorization. Test employees were paused after verification.
+- **Tools.** The team observed two versions of a shared file. The isolated executor accepted generated JavaScript and rejected a broken assertion. A separate service created a tagged, encrypted queue with a one-hour expiry. The record does not confirm expiry cleanup or direct provisioning by an employee task.
 
 The hosted record supports internal threading. External delivery, independent approval and public app acceptance require their own evidence.
 

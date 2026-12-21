@@ -10,10 +10,10 @@ Status: reconstructed
 | --- | --- |
 | Product and delivery | The service and DNS stack existed. The team explicitly described outstanding acceptance. No preserved founder launch handoff proves the full customer experience. |
 | Autonomy | The team provisioned a service and DNS despite discovery failures. A test role could not resolve the open owner verification. |
-| Organization | Six employees worked on the launch. |
-| Collaboration | The CEO surfaced account verification and admin questions. Neither request is evidence that the user completed the check. |
+| Organization | The CEO hired five direct reports covering operations, rendering, QA, identity and gameplay. |
+| Collaboration | The team split admin authorization from game tuning and distinguished a synthetic verified account from an owner login. The CEO escalated the live mailbox and admin checks. |
 | Reliability | CloudFormation ListStacks and ECS DescribeTaskDefinition lacked identity-policy access. The effective boundary blocked Route 53 ListResourceRecordSets. These were different failure layers. |
-| Economics | The early usage result had no priced total. Later billing was not attributable to this run. Cost remains unknown. |
+| Economics | The 20:57 UTC report contained zero recorded calls and no priced total. This does not establish free execution. Later billing was not attributable to this run. Cost remains unknown. |
 
 ## Findings
 

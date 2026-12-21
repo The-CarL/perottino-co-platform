@@ -1,6 +1,6 @@
 # How owner feedback changed the platform
 
-The owner wanted a company that could take a product brief, organize itself and maintain what it shipped. Each trial exposed a different gap between having a capability and using it well. This history reconstructs the feedback in the [assessment archive](README.md). Commit links date changes to the source. Where we have hosted results, we identify the scope of that evidence separately.
+The owner wanted a company that could take a product brief, organize itself and maintain what it shipped. Each trial exposed a different gap between having a capability and using it well. This history reconstructs the feedback in the [assessment archive](README.md) and [chronological record](../iterations/README.md). Commit links date changes to the source. Where we have hosted results, we identify the scope of that evidence separately.
 
 ## The starting point
 
@@ -26,6 +26,12 @@ The development contract also mattered from day one. Keep the platform and emplo
 
 **Work ownership.** The owner challenged the seats, central task transitions and mandatory review queues. [Personal agendas and dedicated compute](https://github.com/The-CarL/perottino-co-platform/commit/278f5d23bd6d6db6e4fa7587d938b10ac7790279) put work decisions and reminders in the resident. The owner can inspect commitments and outcomes. A worker with no worthwhile work can remain available quietly.
 
+## 9–14 December · Separate external mail delivery from founder authority
+
+The founder expected 50–100 messages a day and might initiate contact. The [9 December backlog](https://github.com/The-CarL/perottino-co-platform/commit/2e0ba0f5482d9bf1d2ca839528017ab305367207) still tracked production access, provider rules, complaints and opt-outs. By [14 December](platform/2026-12-14-staffing/assessment.md), two installation checks recorded SES production access. Those checks do not date approval or establish permission for a particular outreach campaign.
+
+In [Secret Pick](H11-secret-pick/assessment.md) the ordinary address reached the CEO, but hiring started only after a trusted delivery. [The 19 December trial](../iterations/001-iron-meridian/assessment.md) repeated the recognition problem. Mail transport, inbox placement, authority to begin a project and acknowledgment each had a different observable result.
+
 ## 12–16 December · Give teams judgment and measure the result
 
 **Identity and staffing.** Protecting only a particular executive title missed the requirement. [Only the owner can edit any employee’s SOUL](https://github.com/The-CarL/perottino-co-platform/commit/bd0675c830375fe19358f4a5663de029ac700dd8). The initial promotion-gated hiring model also changed. Any employee can hire within company capacity. Actual reporting lines determine who can dismiss a report and its subtree or propose a [reorganization](../../ENGINEERING.md#reorganizing-a-team). A manager’s own manager reviews the proposal. A title alone grants no authority.
@@ -40,7 +46,9 @@ The development contract also mattered from day one. Keep the platform and emplo
 
 ## 17–19 December · Test the real authority and the real handoff
 
-**Infrastructure.** Repeated failures in logging, ECS, discovery and retirement exposed the cost of granting individual operations piecemeal. The owner wanted broad service access, including public hosting, while protecting existing projects, DNS, credentials and the platform. The source [removed API provisioning](https://github.com/The-CarL/perottino-co-platform/commit/462c23768104c2a635db00d1d33ebb537135a1a4) and [separated broad grants from protections](https://github.com/The-CarL/perottino-co-platform/commit/a57780abf185f5b1994bc9be3f5dc345c374d682). Shared DNS, certificates and authentication integrations remain optional. The [direct role test](../../infra/EMPLOYEE-AWS-ACCESS.md#live-public-application-check) verified one Lambda lifecycle and a denied protected write. It provides no blanket guarantee for ECS or DNS.
+**Infrastructure.** Repeated failures in logging, ECS, discovery and retirement exposed the cost of granting individual operations piecemeal. The owner wanted broad service access, including public hosting, while protecting existing projects, DNS, credentials and the platform. The source [removed API provisioning](https://github.com/The-CarL/perottino-co-platform/commit/462c23768104c2a635db00d1d33ebb537135a1a4) and [separated broad grants from protections](https://github.com/The-CarL/perottino-co-platform/commit/a57780abf185f5b1994bc9be3f5dc345c374d682). Shared DNS, certificates and authentication integrations remain optional. [The 14 December DNS check](platform/2026-12-14-deployment/assessment.md) used a restricted CloudFormation role. The [18 December worker checks](H19-worker-proof/assessment.md) verified direct discovery, then two Lambda lifecycles with rollback and denied protected writes. Their scope leaves other ECS and DNS operations unverified.
+
+**Release decisions.** In [the second Meridian company](H20-meridian-release/assessment.md), the CEO granted operations conditional release authority before QA completed its check. QA did contact operations directly as well as the CEO. The handoff reached both, but the later public route still pointed to the original build. The owner wanted a place to keep track of responsibilities and open decisions without forcing every message into a workflow. [Personal notes and direct messages](platform/2026-12-18-notes/assessment.md) preceded the next trial. In that trial the team published a preview and later acted on an outdated request.
 
 **Observability.** Sparse failure labels left the owner guessing which commands failed and why. [Feature 11](../FEATURES.md) tracks deeper diagnostics. Compare failed attempts with eventual outcomes. Measure helper usage once, identify missing pricing and distinguish provisional inference from delayed AWS charges. Model and effort choices should remain configurable across providers.
 

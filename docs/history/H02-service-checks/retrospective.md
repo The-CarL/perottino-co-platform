@@ -17,6 +17,8 @@ Status: reconstructed
 
 ## Findings
 
+The [first pilot](../H01-first-ceo/assessment.md) had left the owner looking at three unexplained retries. CloudWatch and X-Ray activity here establishes that signals reached both destinations. It leaves open whether an operator could trace an individual failed assignment to its cause.
+
 Counting PRs or provisioning calls would have overstated delivery. The early PRs demonstrate source publication, while their sparse metadata prevents reconstructing product outcomes.
 
 ## Follow-up

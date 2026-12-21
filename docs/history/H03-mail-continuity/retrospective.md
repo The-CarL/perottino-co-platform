@@ -21,6 +21,6 @@ A visible thread, delivered messages and usable employee memory are three distin
 
 ## Follow-up
 
-See [BUG-009](../../../BUGS.md#bug-009--threaded-reply-loses-earlier-context-after-a-week). The owner subsequently deferred long-horizon testing. The [fresh-run rule](../../../ENGINEERING.md#hosted-delivery-and-acceptance) applies to new exercises. No follow-up remains scheduled by this record.
+See [BUG-009](../../../BUGS.md#bug-009--threaded-reply-loses-earlier-context-after-a-week). The owner subsequently deferred long-horizon testing. Later on Dec 5, the [continuity instructions](https://github.com/The-CarL/perottino-co-platform/blob/2090d0a15a4730baef36e8c41e7316ae83668ff3/ENGINEERING.md#L94-L96) separated intentional follow-ups from new assessments. They tied delayed checks to the original run, release, employee and thread, with expiry and duplicate checks. That change addressed accidental reuse of old tests. The record contains no subsequent proof of repaired recall.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

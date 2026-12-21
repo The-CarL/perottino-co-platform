@@ -15,12 +15,15 @@ Projects [PR #15](https://github.com/The-CarL/perottino-co-projects/pull/15), [P
 | UTC | Recorded event |
 | --- | --- |
 | 14:53–14:58 | The projects repository received one board PR, the page PR and a follow-up board delivery PR. |
-| Owner review | The owner flagged poor readability, unclear blocked work, fragmented inspection and old roster records appearing in the next assessment. |
+| Owner review | The owner flagged poor readability, unclear blocked work and the need to inspect each mailbox in turn. |
+| Reset follow-up | The owner asked why five previous employee records remained visible after requesting an empty company. |
 
 ## Delivery evidence
 
-Project evidence supports two deliverables and deployment assets. The final board PR described six local tests. No preserved independent result confirms the complete protected issue journey.
+The five minutes between the first and last PRs measure submission timing only. The five-person inventory supports the requested headcount. It cannot establish every reporting relationship or whether the third engineer sent both authors feedback.
 
-Operational history was hard to separate from active work. The owner asked for a clean environment before future assessment runs.
+The cleanup inventory identified the public page and the internal board as deployed resources. The final board PR described six local tests. There is no preserved independent check of a user gaining authorized access, changing an issue and recovering that change in a later session.
+
+The owner authorized clearing both products, company data and old mail and closing the three PRs while retaining the platform. That approval describes scope. A residual employee record says nothing on its own about a running Fargate task.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

@@ -19,8 +19,10 @@ Status: reconstructed
 
 The company had two independent obstacles. An internal allocation blocked staffing, and a single external identity could not deliver the expected independent approval.
 
+The [Nov 28 review procedure](https://github.com/The-CarL/perottino-co-platform/blob/52f04c7ee99f641c4287eb767ae13214b96e840d/infra/PROJECTS.md#L14-L22) tied a peer’s decision to a commit. A merge request required the latest approved handoff and a passing build. With the projects token alone, GitHub received a comment. An eligible second identity was needed to submit an approving review. That distinction explains the observed review state without establishing why the reported merge request failed.
+
 ## Follow-up
 
-The wallet was removed in [cadecc6](https://github.com/The-CarL/perottino-co-platform/commit/cadecc6f450e9f0ee1ab04dff03e34217d977766). [Feature 1](../../FEATURES.md) tracks provider-recognized independent approval.
+The platform [removed the wallet](https://github.com/The-CarL/perottino-co-platform/commit/cadecc6f450e9f0ee1ab04dff03e34217d977766) in source at 20:11 UTC, between the first report and the [second trial](../H05-hello-repeat/assessment.md). [Feature 1](../../FEATURES.md) tracks provider-recognized independent approval.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

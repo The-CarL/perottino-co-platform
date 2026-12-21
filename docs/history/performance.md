@@ -7,10 +7,23 @@
 | Iron Meridian | What reached users | What we could verify | Decision still open at that checkpoint |
 | --- | --- | --- | --- |
 | [17 December](H17-meridian-staging/assessment.md) | The team exercised a staged service with an address override. | Product `f9d8f64` and a running service. The platform changed during the trial. | Could an ordinary visitor use the public address? |
-| [18 December](H20-meridian-release/assessment.md) | The CEO reported a public release. The owner then requested a WebSocket update. | QA contacted operations and the CEO. At 23:05 the public route still pointed to `62f042d`. Only QA pointed to `4aba79a`. | Who accepted responsibility for promotion or a decision to hold? |
+| [18 December](H20-meridian-release/assessment.md) | The CEO reported a public release. The owner then requested a WebSocket update. | QA contacted operations and the CEO. At 23:05 the public route still pointed to `62f042d`. Only QA pointed to `4aba79a`. | Operations had conditional authority. Did it recognize that the final QA condition was met and decide to promote or hold? |
 | [19 December](../iterations/001-iron-meridian/assessment.md) | A fresh founder thread received a public preview in 90m 20s. | The public build matched `18345de`. The CEO later reported granting administrator access. | How did two physical devices perform together? Could the owner exercise live controls? |
 
 [Iron Divide](H18-iron-divide/assessment.md) was a separate trial between the first two. Sharing a hostname makes it especially important to bind every observation to its own company, release, product revision and time.
+
+## Where delegation worked and where it stalled
+
+| Handoff | What the recipient did | Where the evidence ends |
+| --- | --- | --- |
+| [H07 · CEO → analyst → CEO](H07-printer-quotes/assessment.md) | The analyst published the CSV 37 seconds after assignment. The CEO fetched it 31 seconds after the analyst's completion message. The founder received it 14 seconds later. | The delivered bytes matched the shared file and all 701 prices checked out. The exercise ended with the answer. It tells us little about sustained ownership. |
+| [H08 · Design → two colleagues](H08-field-day/assessment.md) | The designer shared files when cloning failed. Two colleagues retrieved matching content. The designer then took on live testing when the developer's browser failed to start. | The updated planner retained a saved itinerary. The operator had helped with staffing, and the change test needed manual retries. |
+| [H09](H09-pass-the-plot/retrospective.md) → [H10](H10-bad-pitch/retrospective.md) · CEO → product leadership | In the first company the CEO performed technical reviews. In the next company the product lead hired a designer. | Decision-making moved down a level. Both trials ended without a verified public game, for different reasons. |
+| [H12 · Product and engineering leads → specialists](H12-signal-stack/assessment.md) | Three levels of staff formed in 3m 29s. The team exercised a live room and later described a separate local account candidate. | The public lobby lacked sign-up. When challenged, the CEO gave a later milestone without establishing who would validate the customer journey. |
+| [H13 · Technical leadership](H13-lantern-relay/retrospective.md) | A CTO joined after technical questions reached the owner. The original product and engineering leads continued reporting directly to the CEO. | Hiring an executive left those reporting lines intact. The [reorganization checks](platform/2026-12-16-organization/assessment.md) came later. |
+| [H14](H14-copperline/assessment.md) → [H15](H15-relay-iron/assessment.md) · CEO → helpers | Both companies used one permanent employee. The first returned a component report and went idle. After a [continuity change](platform/2026-12-16-continuity/assessment.md), the second delivered a playable link and handled revisions. | The programs, prompts and operator interventions differed. This comparison cannot attribute the outcome solely to the runtime change. |
+
+Across these cases, the strongest evidence of a completed handoff was usually an action by the recipient that someone else could check, such as retrieving exact bytes, publishing a revision or using the result. H20 shows why recording only the sender's last message can overstate progress.
 
 ## Delivery clocks
 
@@ -22,9 +35,9 @@
 | [H08 update](H08-field-day/assessment.md) | Follow-up send → updated inbox delivery | 26m 37s | Same product. Seven checks eventually passed with retries. |
 | [H12](H12-signal-stack/assessment.md) | Trusted receipt → first recorded public 200 | 25m 26s | A room was reachable. Sign-up was missing. |
 | [H15](H15-relay-iron/assessment.md) | Trusted receipt → outbound handoff | 27m | Founder played and asked for major changes. |
-| [001](../iterations/001-iron-meridian/assessment.md) | Authorized brief → owner inbox | 90m 20s | The founder narrowed scope. Excludes the initial ordinary email and later administrator work. |
+| [001](../iterations/001-iron-meridian/assessment.md) | Authorized send → owner inbox | 90m 20s | The same preview took 90m 13s from trusted receipt and 98m 56s from the first ordinary receipt. The founder narrowed scope. Administrator work followed. |
 
-The calculations use whole-second timestamps. The endpoints differ. An HTTP response, an outbound event, an inbox delivery and a verified customer outcome answer different questions.
+For start conditions and platform changes between these results, see the [iteration timeline](../iterations/README.md). The calculations use whole-second timestamps. The endpoints differ. An HTTP response, an outbound event, an inbox delivery and a verified customer outcome answer different questions.
 
 ## What the meters recorded
 

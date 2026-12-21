@@ -16,6 +16,6 @@ The early architecture used a governed executor, a Git worker and a queue provis
 
 ## Delivery evidence
 
-See the [run record](assessment.md) for the evidence available from 27–28 Nov 2026. The criteria above describe the original intent as reconstructed after the exercise.
+The [assessment plan and live record](https://github.com/The-CarL/perottino-co-platform/blob/27c914db22ae2fafae899274949c41c6b72fd119/ENGINEERING.md#L83-L89) describe a $30 internal work wallet without automatic refill, 200 shared browser minutes per calendar month and a $100 monthly AWS target. The [capacity change](https://github.com/The-CarL/perottino-co-platform/commit/55d3b267b617446c623a4e81a8a92fc9c1375085) separated the number of employees on the books from the number of resident tasks allowed at once. Neither setting tells us how many employees worked concurrently during the [checks](assessment.md).
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

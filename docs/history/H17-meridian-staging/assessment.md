@@ -15,13 +15,16 @@ The initial receipt bound [160e994](https://github.com/The-CarL/perottino-co-pla
 | UTC | Recorded event |
 | --- | --- |
 | 17:04–17:06 | The first message elicited a verification request. Trusted receipt followed at 17:06:51. |
+| 17:11–17:41 | The inventoried infrastructure stack, created at 17:11, eventually rolled back its VPC and internet gateway. A separate ECS service had a creation time of 17:41. |
+| 18:03–18:28 | The image inventory shows `96047df` and then `f9d8f64` after the initial `c458b66`. The worker logged an `ecs:ListTaskDefinitions` denial at 18:25. |
+| 18:38–18:40 | QA reported a transport interruption and successful reconnect. No authorized QA mailbox was available for verification or recovery. |
 | 18:59–19:04 | Six workers and a service were observed. The team reported two browser guests using an override. |
 | 19:07–19:08 | The pre-cleanup inventory still showed a product task. No verified public DNS release was found. |
 
 ## Delivery evidence
 
-The team reported no-click shared play, WebSockets and reconnect in a staged browser path. Normal public access and customer recovery were unverified.
+The observer found one healthy target and a completed rollout matching `f9d8f64`. QA preserved the canonical host and TLS checks by overriding name resolution in its browsers. It reported two guests auto-entering one arena. After a real transport interruption the same desktop seat returned 3.6 seconds after connectivity was restored, with the touch peer still connected.
 
-Worker diagnostics included an ECS task-definition listing denial. The service could run despite gaps in discovery. Software frame timings remained poor.
+In a separate rendering check the team reported desktop and emulated-touch frame callback gaps at the 95th percentile of 600 and 400 ms respectively. It had evidence for isolated movement and firing, with gaps in simultaneous peer-visible handset firing and damage attribution. The single inventoried stack contained no DNS record.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

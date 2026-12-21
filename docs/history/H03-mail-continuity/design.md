@@ -16,6 +16,6 @@ The original exchange requested text only. A follow-up after seven days delibera
 
 ## Delivery evidence
 
-See the [run record](assessment.md) for the evidence available from 28 Nov – 5 Dec 2026. The criteria above describe the original intent as reconstructed after the exercise.
+The Nov 27 [local maintenance fixture](https://github.com/The-CarL/perottino-co-platform/blob/7c81a34f3dfd4cfdcd47745c714c5c408cf07d68/test/company-acceptance.test.mjs#L70-L130) sent a duplicate country-code brief, expected one inbound record and restarted a local process over the same data with its clock advanced seven days. It checked that the old preview expired, the same engineer added regions on top of the first commit, a new preview worked and two file versions existed. The fixture used local Git. The [mailbox exercise](assessment.md) measured recall over real elapsed time and requested no code change.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

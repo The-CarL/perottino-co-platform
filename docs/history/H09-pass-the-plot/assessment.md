@@ -15,12 +15,16 @@ Projects [PR #19](https://github.com/The-CarL/perottino-co-projects/pull/19), ar
 | UTC | Recorded event |
 | --- | --- |
 | 11:47:26 | Trusted founder request arrived. |
-| 12:11 | The team reported an invite-based mobile prototype. |
+| 11:48:44 | The CEO hired the engineering lead. |
+| 12:11 | The team reported an invite-based mobile prototype and requested staging help. Both replies passed DKIM, but Gmail classified the staging request as spam. |
+| 12:12–12:20 | The CEO added an independent QA and release lead. The reviewer reported six passing tests and withheld sign-off pending handset results, a rollback drill and a handoff. |
 | 12:56 | The archived release review showed no deployed stack for the game. |
 
 ## Delivery evidence
 
-Backend tests included 20 clients in three rooms. A separate local browser test used eight contexts and two rooms. No verified public session.
+The observer independently passed six backend tests on `25decef`, including 20 clients across three rooms. On `89e9880`, eight Chromium contexts in two rooms saw distinct, consistent results. A refresh preserved a private choice. Chromium and WebKit smoke checks passed on `810a549` after WebKit changed from isolated networking to a Docker bridge. All three checks ran outside the team's deployment.
+
+One disconnected participant held up a five-player reveal until rejoining and voting. A permanent dropout required a new room. Physical handset play and public sessions remained unverified.
 
 Local evidence spanned multiple revisions. The proposed EC2 and DNS path depended on permissions that had not been confirmed.
 

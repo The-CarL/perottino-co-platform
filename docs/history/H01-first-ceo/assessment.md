@@ -12,15 +12,19 @@ The engineering records at [e523fa4](https://github.com/The-CarL/perottino-co-pl
 
 ## Timeline
 
-| UTC | Recorded event |
+| Date | Recorded event |
 | --- | --- |
 | 26 Nov, Eastern | The owner signed in, interacted with employees and inspected the worker logs. |
-| 27 Nov UTC | The pilot retirement record confirmed removal of four stacks and zero running or pending tasks. Six inactive task-definition revisions remained. |
+| 27 Nov UTC | The pilot retirement record confirmed removal of four stacks and zero running or pending tasks. Six task-definition revisions remained registered because the deployment role could not deregister them. |
 
 ## Delivery evidence
 
 The hosted pilot produced a CEO, console login and managed browser read. The Codex client reached Bedrock. Model activation and useful answers needed separate verification.
 
-Three decision-format retries were visible in the owner’s screenshot. It showed neither the cause nor a resolved business outcome.
+The owner’s chat screenshot showed an unusually specific hiring exercise. The CEO gave the new engineer up to 90 minutes to build a local single-user issue tracker with synthetic data, issue creation, filtering, closing and reopening. The CEO requested keyboard access, input validation, code by filename and a report of tests actually run. The assignment excluded authentication and deployment. The screenshot ends with an acknowledgment. It cannot establish that the engineer built anything. The later [internal board](../H06-issue-board/assessment.md) had a separate brief.
+
+The owner’s worker screenshot showed three attempts labeled `decision_format`. The log excerpt cannot tie them to the engineer’s assignment or identify the cause.
+
+The owner chose retirement without a company data backup. The retirement record confirms deletion of the company table and preservation of shared DNS and the source repositories. The registered definitions alone incurred no Fargate compute charges.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

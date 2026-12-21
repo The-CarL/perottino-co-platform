@@ -10,12 +10,14 @@ Status: reconstructed
 | --- | --- |
 | Product and delivery | The confirmed preview was solo. The team reported missing live world and account routes. Stormglass supplied a guest backend. No verified public redesign or end-to-end account flow. |
 | Autonomy | The founder explicitly redirected product quality, responsibility and account test scope. |
-| Organization | Ten employees including a late CTO. |
+| Organization | Product supervised design and usability. Engineering supervised the client, multiplayer backend, identity and QA. The late CTO reported to the CEO alongside both leads. |
 | Collaboration | Design acknowledged feedback and explored alternatives. Separate teams developed shared state and accounts. Nobody demonstrated their integration into the public experience. |
 | Reliability | The account candidate reported 168 passing synthetic checks. These covered offline behavior. The release evidence did not establish multiplayer in the deployed build. |
 | Economics | $90.20 estimated including $16.74 across 89 helper turns. The snapshot reports 823 calls, 14 failures, seven missing usage records and 72 partial. No equivalent billed figure. |
 
 ## Findings
+
+The worker settings confirmed GPT-6.2 Sol with high reasoning, a 500-step ceiling and 15-second pulse, email and group checks. All ten employees recorded helper activity. Engineering accounted for 17 of 89 helper turns and the CEO for three. The meter reached $45.11 at 11:16 UTC and $90.20 at 11:46. Those are cumulative estimates. They cannot establish the incremental cost or benefit of the redesign alone.
 
 Parallel activity became expensive without a shared delivery result. The owner’s negative experience on the shipped preview outweighs the number of completed components.
 

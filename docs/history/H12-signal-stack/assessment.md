@@ -15,14 +15,18 @@ Projects [PR #23](https://github.com/The-CarL/perottino-co-projects/pull/23) and
 | UTC | Recorded event |
 | --- | --- |
 | 06:17:52 | Trusted founder request arrived. |
+| 06:21:21 | Six residents visible. The CEO delegated to product and engineering. Product hired design and independent usability, and engineering hired independent QA. |
+| 06:41:28 | DNS resolved. The first HTTP response in the probe series was 403. |
 | 06:43:18 | First recorded public 200 responses from the page and health endpoint at 6a4d696. |
-| 07:37–07:40 | The lobby still lacked sign-up. The owner asked why. The CEO described a later planned milestone. |
-| 07:55–08:02 | A separate candidate appeared. The final workforce check reported zero running or pending tasks. |
+| 07:31–07:37 | Both checks still served the original room build. The lobby lacked sign-up. |
+| 07:39:07–07:40:20 | A second trusted founder message asked why. The CEO replied 73 seconds later describing a later milestone. |
+| 07:55–07:58 | The team described a separate local candidate. The last active snapshot showed five employees idle and the engineering lead busy. |
+| 08:02:10 | The suspension check confirmed zero running and pending tasks. |
 
 ## Delivery evidence
 
-Public lobby verified after 25m 26s. The team reported a three-session reconnect check. The available evidence does not show the later account, complete-round, replay and history candidate in production.
+The room build first returned 200 after 25m 26s. That left a further 55m 49s before the founder asked about the missing account flow. The team reported a three-session reconnect check.
 
-The managed provider returned working pages independently. The customer-facing lobby had no sign-up entry point.
+The standalone identity provider returned HTTP 200 and rendered both login and sign-up forms. The application probes on the public build found no sign-up entry point. These checks leave open whether a real host could register, return to the game and save a round.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

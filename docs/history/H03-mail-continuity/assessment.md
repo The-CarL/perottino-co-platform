@@ -20,8 +20,8 @@ The original mailbox thread contained six messages. The archived outbound body f
 
 ## Delivery evidence
 
-The later reply arrived on the same thread in 76 seconds. It supplied none of the four requested items.
+The six messages form three exchanges. More than seven days and two hours separated the initial request and the final question. The last response arrived on the same thread in 76 seconds and supplied zero of four exclusions. The quoted text could have helped repeat the earlier handoff phrase. It could not supply the four answers.
 
-Gmail grouping was verified. The surviving exchange cannot establish whether earlier context was missing in storage, retrieval or inference. Inbox placement at delivery is unknown.
+Gmail grouping was verified. The thread alone does not identify which employee instance or deployed release processed each message. The surviving exchange cannot establish whether earlier context was missing in storage, retrieval or inference. Inbox placement at delivery is unknown.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

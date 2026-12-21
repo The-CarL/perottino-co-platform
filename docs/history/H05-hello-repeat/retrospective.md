@@ -21,6 +21,8 @@ An application can be usable while its code is still unmerged. A successful mail
 
 ## Follow-up
 
-See [Feature 1](../../FEATURES.md), [Feature 2](../../FEATURES.md) and [BUG-010](../../../BUGS.md#bug-010--project-handoffs-arrive-outside-the-founder-inbox). The later App review path in [e4a9a8b](https://github.com/The-CarL/perottino-co-platform/commit/e4a9a8b60ccfc550a7dc7bec1e8532adbbe3dad9) still required live enrollment.
+See [Feature 1](../../FEATURES.md), [Feature 2](../../FEATURES.md) and [BUG-010](../../../BUGS.md#bug-010--project-handoffs-arrive-outside-the-founder-inbox).
+
+The [Dec 4 checklist](https://github.com/The-CarL/perottino-co-platform/blob/e4a9a8b60ccfc550a7dc7bec1e8532adbbe3dad9/ENGINEERING.md#L19-L22) identified a blocked reviewer and a waiting manager. The [same revision](https://github.com/The-CarL/perottino-co-platform/blob/e4a9a8b60ccfc550a7dc7bec1e8532adbbe3dad9/ENGINEERING.md#L88) gave employees Git and GitHub CLI in their containers. A peer could test a separate checkout and use an App for formal review, subject to enrollment. On Dec 5 the [setup instructions](https://github.com/The-CarL/perottino-co-platform/blob/2090d0a15a4730baef36e8c41e7316ae83668ff3/ENGINEERING.md#L19-L22) switched from resuming PR #14 to verifying the approval and protected merge in a newly requested trial.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

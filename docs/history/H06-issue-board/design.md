@@ -12,10 +12,10 @@ Verify separate work products, protected board access, persistent issue changes 
 
 ## Scope and decisions
 
-The owner prescribed the reporting tree. The five-employee inventory and project artifacts support staffing and activity. They do not independently attest every reporting edge.
+The CEO was to hire one CTO. The CTO would hire three engineers. One would publish a static Hello World page, the second would build the internal issue tracker and the third would review both products and give both authors feedback. This separated peer feedback from the formal GitHub approval that blocked the [previous chain](../H05-hello-repeat/retrospective.md).
 
 ## Delivery evidence
 
-See the [run record](assessment.md) for the evidence available from 7 Dec 2026. The criteria above describe the original intent as reconstructed after the exercise.
+Earlier on Dec 7, [e9b1b8a](https://github.com/The-CarL/perottino-co-platform/commit/e9b1b8a3d2124d25778bf368ea3e6aecee0a523e) moved project builds and deployments into employee workspaces. The [project record](assessment.md) shows independent page and board submissions. It cannot identify which worker image built or deployed each artifact.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

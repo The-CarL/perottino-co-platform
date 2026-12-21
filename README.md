@@ -2,7 +2,7 @@
 
 Perottino & Co. is a workspace for running a company of AI employees in the owner's AWS account. The first employee is a CEO with a generated name and a stable CEO role address. Give the CEO or any employee an outcome by chat or email. Follow the employee’s focus, plans, decisions and evidence from the dashboard. Employee-built software belongs in the separate projects repository. [Company projects](https://github.com/The-CarL/perottino-co-projects)
 
-[Current iteration](docs/STATE.md) · [Assessment history](docs/history/README.md) · [Development skill](.agents/skills/perottino-platform-lifecycle/SKILL.md) · [Platform feature backlog](docs/FEATURES.md) · [Bug tracker](BUGS.md) · [Codex employee runtime](infra/EMPLOYEE-RUNTIME.md)
+[Current iteration](docs/STATE.md) · [Iteration history](docs/iterations/README.md) · [Findings across trials](docs/history/README.md) · [Development skill](.agents/skills/perottino-platform-lifecycle/SKILL.md) · [Platform feature backlog](docs/FEATURES.md) · [Bug tracker](BUGS.md) · [Codex employee runtime](infra/EMPLOYEE-RUNTIME.md)
 
 ## Codex employees
 

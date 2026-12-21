@@ -12,10 +12,10 @@ Verify the reporting line, a browser-tested HTTPS page, a reviewed commit, provi
 
 ## Scope and decisions
 
-This brief specified who to hire. The original grant and wallet rules still applied, so this exercise says little about spontaneous staffing.
+The founder asked the CEO to hire the CTO, the CTO to hire the engineer, and the engineer to deploy Hello World to AWS and submit its source in a PR. The CTO owned review, merge and reporting back to the CEO. The brief specified the hiring chain, leaving little room to assess spontaneous staffing.
 
 ## Delivery evidence
 
-See the [run record](assessment.md) for the evidence available from 29 Nov 2026 · first trial. The criteria above describe the original intent as reconstructed after the exercise.
+The [governance test](https://github.com/The-CarL/perottino-co-platform/blob/0828556ea38af8dc84110028a9774b7bd79a5166/test/company-governance.test.mjs#L30-L54) illustrates how promotion worked. In its local example a contributor with 500 cents available still could not allocate 101 cents under a 100-cent grant. The test also checked that only one of two simultaneous hires could consume a single authorized opening. Those amounts are fixture values. The [hosted exchange](assessment.md) records a founder intervention without the same level of detail.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

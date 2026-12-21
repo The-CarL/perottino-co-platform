@@ -12,10 +12,10 @@ Track the latest tested revision, the review state accepted by GitHub, merge evi
 
 ## Scope and decisions
 
-Keep this retry separate from the earlier project. Staff promotion rules, budget behavior and delivery tooling were evolving.
+The founder wanted a new company to repeat the [hiring chain](../H04-hello-chain/design.md) on a fresh project. Reopening the previous PR would have tested only the last step.
 
 ## Delivery evidence
 
-See the [run record](assessment.md) for the evidence available from 29 Nov – 3 Dec 2026. The criteria above describe the original intent as reconstructed after the exercise.
+At 22:57 UTC the [CEO succession change](https://github.com/The-CarL/perottino-co-platform/commit/208f2ca3bbb211e9edd637d246f9b9a6e8cbd565) kept the prior employee’s personal inbox, memory and assignments with that identity and routed executive authority and the role address to a successor. The [founder email](assessment.md) followed seven minutes later. The source chronology alone cannot confirm which succession behavior ran in AWS.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

@@ -15,15 +15,17 @@ Projects [PR #29](https://github.com/The-CarL/perottino-co-projects/pull/29), ar
 | UTC | Recorded event |
 | --- | --- |
 | 13:19:23 | Trusted founder brief arrived. |
+| 13:21–13:27 | Employee diagnostics logged ten AWS denials. Route 53 record listing had an explicit deny. IAM role lookup, ECS cluster and task definition reads, Cognito client and domain reads and secret metadata lookup lacked identity-policy grants. |
 | 13:49–14:28 | The CEO announced play, then recommended a limited playtest. The team reported a brief overlap of servers during an update. |
-| 14:44 | Eight employees were online. The public service reported 6bf9078. |
+| 14:27 | QA reported public guest verification on `6bf9078`. A second browser saw keyboard movement both before and after the desktop guest reloaded. |
+| 14:44 | Eight employees were online. The archived health response matched `6bf9078`. |
 | 14:58–15:20 | The owner requested and then withdrew Google sign-in. The team acknowledged the change. |
 | 15:38 | The CEO disclosed a locally reproduced account issue and distinguished a candidate correction from the public build. |
 
 ## Delivery evidence
 
-Health and owner-facing launch evidence support a public playtest. QA reported mutual movement and desktop and emulated-touch control. Full real-device and verified account acceptance remained open.
+The two-browser QA report distinguishes first entry from re-entry. On a single host without GPU acceleration it recorded 3.6 seconds to desktop entry and 9.4 seconds for the second, emulated phone client. Desktop re-entry took 3.6 seconds while the peer remained connected. These measurements describe that setup. Physical phone behavior remained unverified.
 
-The team reported concurrent servers during an update, slow software rendering and a multi-tab account issue reproduced locally. No evidence here establishes a customer data incident.
+After the server overlap, the team held further switches. The controller team reported local process tests with a real QA database covering process loss, network partition and handoff. That evidence did not cover the deployed ECS role or a live failover. The multi-tab account issue also remained a local reproduction.
 
 [Design](design.md) · [Assessment](assessment.md) · [Retrospective](retrospective.md) · [History](../README.md)

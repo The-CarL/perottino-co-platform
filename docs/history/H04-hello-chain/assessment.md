@@ -20,7 +20,9 @@ Founder correspondence plus projects [PR #6](https://github.com/The-CarL/perotti
 
 ## Delivery evidence
 
-The CEO reported one passing browser assertion on the preview. The owner did not receive a merged revision.
+The CEO’s report came 36 minutes after commissioning and described one passing browser assertion on the temporary HTTPS preview. That interval includes the founder’s funding clarification. It measures time to a status report, with the merge still outstanding.
+
+The six project PRs fall within this one trial. The last PR carries an external review comment. The owner did not receive a merged revision.
 
 The team reported a 409 during merge. The independently visible facts are the review state and unmerged PR.
 
