@@ -9,6 +9,37 @@ const records = {
   retrospective: ['Scorecard', 'Findings', 'Follow-up'],
 }
 
+function validDay(day) {
+  return /^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day
+}
+
+function checkTimeline(index, dirs, active, errors) {
+  // Start dates can coincide and work can overlap. Folder order breaks same-day ties.
+  let previous = ''
+  let position = 0
+  for (const line of index.split('\n')) {
+    if (!line.startsWith('|') || !line.includes('/design.md)')) continue
+    const [, dates, , record] = line.split('|').map(cell => cell.trim())
+    const entry = record?.match(/^\[(\d{3}) · [^\]]+\]\(([a-z0-9-]+)\/design\.md\)/)
+    const expected = String(position + 1).padStart(3, '0')
+    if (!entry || entry[1] !== expected || entry[2] !== dirs[position] || !entry[2].startsWith(expected + '-')) {
+      errors.push('Expected iteration ' + expected + ' in index order with its matching folder and label')
+    }
+    const range = dates.split(' → ')
+    const [start, end = start] = range
+    if (range.length > 2 || !range.every(validDay) || end < start) {
+      errors.push('Invalid UTC date range for iteration ' + expected)
+    } else if (start < previous) {
+      errors.push('Iteration ' + expected + ' starts before the previous iteration')
+    }
+    previous = start
+    position++
+  }
+  if (position !== dirs.length) errors.push('Expected one dated index row per iteration')
+  if (dirs.at(-1) !== active) errors.push('STATE.md must point to the latest iteration')
+}
+
 export function check(root) {
   const errors = []
   function read(path) {
@@ -60,9 +91,10 @@ export function check(root) {
     folders = []
   }
   const dirs = folders
-    .filter(d => d.isDirectory()).map(d => d.name)
+    .filter(d => d.isDirectory()).map(d => d.name).sort()
   ids('Iteration', dirs.map(d => d.split('-')[0]))
   if (!dirs.includes(active)) errors.push('Missing active iteration ' + active)
+  checkTimeline(index, dirs, active, errors)
 
   for (const dir of dirs) {
     if (!/^\d{3}-[a-z0-9]+(-[a-z0-9]+)*$/.test(dir)) errors.push('Invalid iteration folder ' + dir)

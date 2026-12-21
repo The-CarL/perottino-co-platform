@@ -8,18 +8,19 @@ import { check } from './check.mjs'
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'platform-records-'))
   t.after(() => rmSync(root, {recursive: true, force: true}))
-  const dir = 'docs/iterations/003-example/'
+  const dir = 'docs/iterations/001-example/'
   mkdirSync(join(root, dir), {recursive: true})
   const put = (file, value) => writeFileSync(join(root, file), value)
   const index = new Set()
   const phase = value => put('docs/STATE.md', [
-    'Iteration: 003-example', 'Updated: 2026-12-21T10:05Z', 'Next: Evaluate scope', 'Phase: ' + value,
+    'Iteration: 001-example', 'Updated: 2026-12-21T10:05Z', 'Next: Evaluate scope', 'Phase: ' + value,
   ].join('\n'))
   const record = (name, status, sha = 'pending') => {
-    index.add('[' + name + '](003-example/' + name + '.md)')
-    put('docs/iterations/README.md', [...index].join('\n'))
+    const title = name === 'design' ? '001 · Example' : name
+    index.add('[' + title + '](001-example/' + name + '.md)')
+    put('docs/iterations/README.md', '| 2026-12-19 | — | ' + [...index].join(' · ') + ' | Example |')
     const template = readFileSync(join(import.meta.dirname, '../templates', name + '.md'), 'utf8')
-    put(dir + name + '.md', template.replace('<NNN>', '003').replace(/<[^>]+>/g, 'Example')
+    put(dir + name + '.md', template.replace('<NNN>', '001').replace(/<[^>]+>/g, 'Example')
       .replace(/^Status: .+$/m, 'Status: ' + status).replace('Platform release: pending', 'Platform release: ' + sha))
   }
   put('docs/FEATURES.md', '1. [ ] Example')
@@ -34,6 +35,55 @@ test('a proposal needs no invented release or assessment', t => {
   assert.deepEqual(errors(), [])
   phase('build')
   assert.match(errors().join(), /still proposed/)
+})
+
+function twoIterations(t) {
+  const {root, put, errors} = fixture(t)
+  const read = path => readFileSync(join(root, path), 'utf8')
+  const index = 'docs/iterations/README.md'
+  const first = read(index)
+  const second = first.replaceAll('001', '002').replace('12-19', '12-21')
+  const state = read('docs/STATE.md')
+  mkdirSync(join(root, 'docs/iterations/002-example'))
+  put('docs/iterations/002-example/design.md', read('docs/iterations/001-example/design.md').replace('001', '002'))
+  put('docs/STATE.md', state.replace('001', '002'))
+  const rows = (...lines) => put(index, lines.join('\n'))
+  rows(first, second)
+  assert.deepEqual(errors(), [])
+  return {first, second, rows, put, state, errors}
+}
+
+test('a historical backfill cannot follow a newer proposal or leave the current ID behind', t => {
+  const {first, second, rows, put, state, errors} = twoIterations(t)
+  rows(first, second.replace('12-21', '12-18'))
+  assert.match(errors().join(), /starts before/)
+  rows(second, first)
+  assert.match(errors().join(), /index order/)
+  rows(first, second)
+  put('docs/STATE.md', state)
+  assert.match(errors().join(), /latest iteration/)
+})
+
+test('the index requires contiguous IDs, matching titles and one dated row per folder', t => {
+  const {first, second, rows, errors} = twoIterations(t)
+  for (const bad of [second.replaceAll('002', '003'), second.replace('002 ·', '001 ·'), first]) {
+    rows(first, bad)
+    assert.match(errors().join(), /matching folder and label/)
+  }
+  rows(first)
+  assert.match(errors().join(), /one dated index row/)
+})
+
+test('same-day starts and overlapping windows are valid, reversed or impossible dates fail', t => {
+  const {first, second, rows, errors} = twoIterations(t)
+  rows(first.replace('12-19', '12-19 → 2026-12-22'), second)
+  assert.deepEqual(errors(), [])
+  rows(first, second.replace('12-21', '12-19'))
+  assert.deepEqual(errors(), [])
+  for (const day of ['12-21 → 2026-12-19', '02-30', '12-32']) {
+    rows(first, second.replace('12-21', day))
+    assert.match(errors().join(), /Invalid UTC date/)
+  }
 })
 
 test('the templates cover preparation, monitoring and review', t => {
@@ -63,7 +113,7 @@ test('numbering conflicts, wrong record and unfilled fields are reported', t => 
   const {errors, put} = fixture(t)
   put('docs/FEATURES.md', '1. [ ] One\n1. [ ] Two')
   put('BUGS.md', '## BUG-001 · One\n## BUG-001 · Two')
-  put('docs/iterations/003-example/design.md', '# 004 · Wrong\nStatus: proposed\n<Objective>')
+  put('docs/iterations/001-example/design.md', '# 004 · Wrong\nStatus: proposed\n<Objective>')
   const found = errors().join()
   for (const expected of ['Feature IDs', 'Bug IDs', 'wrong iteration ID', 'unfilled', 'empty section']) {
     assert.ok(found.includes(expected), expected)
@@ -103,7 +153,7 @@ test('every run record belongs to a numbered folder and is reachable from the in
   const {root, errors, put, record} = fixture(t)
   record('design', 'accepted')
   record('assessment', 'planned')
-  put('docs/iterations/README.md', '[Design](003-example/design.md)')
+  put('docs/iterations/README.md', '[Design](001-example/design.md)')
   assert.match(errors().join(), /assessment.md .*missing link in iteration index/)
   mkdirSync(join(root, 'docs/history/old-run'), {recursive: true})
   put('docs/history/old-run/assessment.md', '# Old run · Assessment\n\nStatus: reconstructed')
@@ -118,7 +168,7 @@ test('the capture phase requires follow-up and delivery evidence in the run reco
   phase('capture')
   assert.deepEqual(errors(), [])
   for (const [file, section] of [['assessment', 'Delivery evidence'], ['retrospective', 'Follow-up']]) {
-    const location = 'docs/iterations/003-example/' + file + '.md'
+    const location = 'docs/iterations/001-example/' + file + '.md'
     put(location, readFileSync(join(root, location), 'utf8').split('## ' + section)[0])
     assert.ok(errors().some(error => error.includes('empty section ' + section)))
   }

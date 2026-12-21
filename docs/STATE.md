@@ -1,16 +1,16 @@
 # Platform development state
 
-Iteration: 002-employee-ownership
+Iteration: 034-employee-ownership
 
 Phase: design
 
-Updated: 2026-12-21T14:08Z
+Updated: 2026-12-21T14:14Z
 
 Next: Review the delegation experiment with the owner and decide which single change to evaluate.
 
 ## Active work
 
-[002 · Employee ownership and delegation](iterations/002-employee-ownership/design.md) is a proposal. The owner has not selected a design or authorized a new assessment. Open questions include delegation, quiet periods and how to measure responsiveness. [Architecture charter](PRINCIPLES.md) · [Decisions](decisions/README.md) · [Features](FEATURES.md) · [Bugs](../BUGS.md)
+[034 · Employee ownership and delegation](iterations/034-employee-ownership/design.md) is a proposal. The owner has not selected a design or authorized a new assessment. Open questions include delegation, quiet periods and how to measure responsiveness. [Architecture charter](PRINCIPLES.md) · [Decisions](decisions/README.md) · [Features](FEATURES.md) · [Bugs](../BUGS.md)
 
 ## Last verified checkpoint
 
@@ -20,15 +20,15 @@ Next: Review the delegation experiment with the owner and decide which single ch
 | Assessment release | `71a93c03568a093b02889f6a7a3b90a452bdc42f` in us-east-1 on 19 December 2026 |
 | Company | Suspended by owner request. Follow-up at 04:45 UTC on 19 December found zero running or pending employee tasks. |
 | Product | Preview `18345de` was still online at the suspension check. Customer acceptance remained incomplete. |
-| Last assessment | [001 · Iron Meridian](iterations/001-iron-meridian/assessment.md) · [Retrospective and scorecard](iterations/001-iron-meridian/retrospective.md) |
+| Last assessment | [033 · Iron Meridian](iterations/033-iron-meridian/assessment.md) · [Retrospective and scorecard](iterations/033-iron-meridian/retrospective.md) |
 
-Historical observations can become stale. Verify the actual target before an operation. No CEO, thread, watch or deployment is bound to iteration 002.
+Historical observations can become stale. Verify the actual target before an operation. No CEO, thread, watch or deployment is bound to iteration 034.
 
 ## Earlier trials
 
 [Iteration history](iterations/README.md) · [Assessment archive](history/README.md) · [Owner feedback](history/owner-feedback.md) · [Performance comparisons](history/performance.md)
 
-The history covers 17 identifiable delivery attempts, four supporting cases and 12 platform iterations. The baseline is 001. IDs 003–034 preserve earlier records in the same format. Continue the open proposal in 002. Use a new unused ID for a repeat trial.
+The history covers 17 identifiable delivery attempts, four supporting cases and 12 platform iterations. Iterations 001–033 follow their historical start dates. The last assessed baseline is 033. Continue the open design in 034. The next new iteration or repeat trial will be 035.
 
 ## Continue
 
