@@ -4,13 +4,15 @@ Iteration: 034-employee-ownership
 
 Phase: design
 
-Updated: 2026-12-21T14:51Z
+Updated: 2026-12-27T22:14Z
 
-Next: Review the delegation experiment with the owner and decide which single change to evaluate.
+Next: Review the proposed helper guidance, local responsiveness check and quote calculator trial with Carlo.
 
 ## Active work
 
-[034 · Employee ownership and delegation](iterations/034-employee-ownership/design.md) is a proposal. The owner has not selected a design or authorized a new assessment. Open questions include delegation, quiet periods and how to measure responsiveness. [Architecture charter](PRINCIPLES.md) · [Decisions](decisions/README.md) · [Features](FEATURES.md) · [Bugs](../BUGS.md)
+[034 · Employee ownership and delegation](iterations/034-employee-ownership/design.md) proposes changing one paragraph of company guidance for a launch and price change. [Other gaps](iterations/034-employee-ownership/design.md#remaining-gaps-and-proposed-delivery-order) cover owner communication, observability, shared work, deployment and support. The proposal awaits review. No implementation or new assessment is authorized.
+
+[Architecture charter](PRINCIPLES.md) · [Decisions](decisions/README.md) · [Features](FEATURES.md) · [Bugs](../BUGS.md)
 
 ## Last verified checkpoint
 

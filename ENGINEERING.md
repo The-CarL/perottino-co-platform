@@ -23,6 +23,8 @@ When reviewing a brief, prompt, template or acceptance test, ask whether a diffe
 
 The [numbered platform feature list](docs/FEATURES.md) is the sole backlog. Record observed defects in the [bug tracker](BUGS.md).
 
+[Iteration 034](docs/iterations/034-employee-ownership/design.md) proposes how to test employee availability during delegated work. It also maps remaining gaps to verification steps. The proposal has no effect on the current runtime or employee instructions.
+
 ## Current delivery decisions
 
 The owner can change company operating principles, model routing, [model capabilities](infra/HOSTED.md#bedrock-model-access) and [effective-dated rates](infra/COST-REPORTS.md) in Settings. Installations can use explicit model grants or [regional Bedrock discovery](infra/HOSTED.md#bedrock-model-access). Company defaults, role settings and individual overrides support model IDs, provider-specific reasoning and routing by activity and source. A more specific base model pin takes precedence over broader source overrides. A scheduled reminder uses the initiative model. Inbox polling itself makes no model calls. Stable instructions precede turn-specific input and [usage reporting](infra/COST-REPORTS.md) records provider-reported cache reads and writes where available. Provider cache hits remain workload dependent.

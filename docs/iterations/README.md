@@ -72,7 +72,7 @@ Iteration IDs follow the start of each work period in UTC. Overlapping entries k
 
 | UTC dates | Attempt | Record | Decision |
 | --- | ---: | --- | --- |
-| 2026-12-21 | — | [034 · Employee ownership and delegation](034-employee-ownership/design.md) | Decide which change to evaluate against the Iron Meridian baseline in 033. |
+| 2026-12-21 → 2026-12-27 | — | [034 · Employee ownership and delegation](034-employee-ownership/design.md) | Proposed trial of helper guidance during a product launch, a supplier change and a concurrent question. No assessment has started. |
 
 ## What the team recorded after the trials
 
