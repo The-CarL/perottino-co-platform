@@ -2,15 +2,15 @@
 
 Iteration: 034-employee-ownership
 
-Phase: design
+Phase: build
 
-Updated: 2026-12-27T22:14Z
+Updated: 2026-12-27T22:41Z
 
-Next: Review the proposed helper guidance, local responsiveness check and quote calculator trial with Carlo.
+Next: Verify the image-only rollout and prepare the quote calculator assessment. Leave the existing installation suspended.
 
 ## Active work
 
-[034 · Employee ownership and delegation](iterations/034-employee-ownership/design.md) proposes changing one paragraph of company guidance for a launch and price change. [Other gaps](iterations/034-employee-ownership/design.md#remaining-gaps-and-proposed-delivery-order) cover owner communication, observability, shared work, deployment and support. The proposal awaits review. No implementation or new assessment is authorized.
+[034 · Employee ownership and delegation](iterations/034-employee-ownership/design.md) combines helper guidance, trusted sender enrollment, more responsive inboxes, linked Activity evidence and the optional shared board. The [assessment](iterations/034-employee-ownership/assessment.md) remains planned. Reset, commissioning and sending are separate actions.
 
 [Architecture charter](PRINCIPLES.md) · [Decisions](decisions/README.md) · [Features](FEATURES.md) · [Bugs](../BUGS.md)
 
@@ -30,7 +30,7 @@ Historical observations can become stale. Verify the actual target before an ope
 
 [Iteration history](iterations/README.md) · [Assessment archive](history/README.md) · [Owner feedback](history/owner-feedback.md) · [Performance comparisons](history/performance.md)
 
-The history covers 17 identifiable delivery attempts, four supporting cases and 12 platform iterations. Iterations 001–033 follow their historical start dates. The last assessed baseline is 033. Continue the open design in 034. The next new iteration or repeat trial will be 035.
+The history covers 17 identifiable delivery attempts, four supporting cases and 12 platform iterations. Iterations 001–033 follow their historical start dates. The last assessed baseline is 033. Continue preparation in 034. The next new iteration or repeat trial will be 035.
 
 ## Continue
 

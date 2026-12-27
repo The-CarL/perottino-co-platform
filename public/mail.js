@@ -159,6 +159,11 @@ async function mailThread(threadId, inspect = false) {
           { class: 'panel panel-pad' },
           el('h3', {}, m.from),
           sectionNote('To ' + m.to),
+          m.direction==='inbound' ? sectionNote(m.trustedOwner
+            ? 'Verified owner instruction'
+            : 'Ordinary email. The employee can reply, but this cannot authorize work.') : null,
+          !inspect && m.direction==='inbound' && !m.trustedOwner && senders.length===1
+            ? btn('Confirm direction by DM',async()=>{dialog.close();await openDM(senders[0].id);},{class:'link'}) : null,
           sectionNote([date(m.createdAt), label(m.direction), label(m.status),
             m.processingStatus==='deferred' && 'Processing deferred',m.processingStatus==='cancelled' && 'Processing cancelled'].filter(Boolean).join(' · ')),
           el('p', { class: 'mail-text' }, protectedMessageText(m.text)),

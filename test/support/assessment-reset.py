@@ -115,9 +115,10 @@ class Fake(Assessment):
 def guards():
     for pk,sk in [("FACTORY#CONTROL","LOST#task"),("FACTORY#CONTROL","CF#release"),("FACTORY#CONTROL","OWNER#commission"),("COMPANY#GATE","STATE"),
                     ("V2#billing:model-rates","model#day"),("V2#billing:model-rate-requests","edit"),
-                    ("V2#settings","company"),("V2#settings","role#cto"),("V2#governance:policy","company")]:
+                    ("V2#settings","company"),("V2#settings","role#cto"),("V2#governance:policy","company"),
+                    ("V2#mail-references","owner-direct-v1")]:
         assert not target(pk,sk)
-    for pk,sk in [("FACTORY#CONTROL","CHIEF_EXECUTIVE"),("V2#settings","employee#ceo"),("FACTORY#CONTROL","RETIREMENT#prior"),
+    for pk,sk in [("V2#mail-references","owner-seen#test"),("FACTORY#CONTROL","CHIEF_EXECUTIVE"),("V2#settings","employee#ceo"),("FACTORY#CONTROL","RETIREMENT#prior"),
                   ("FACTORY#ROSTER","HANDLE#mara"),("V2#billing:usage#run","day"),("V2#billing:usage-receipts#run#dev","call"),("V2#work-events","note"),("AGENT#ceo","TURN#1"),("V2#mail-inbox#e-old","queued")]:
         assert target(pk,sk)
     refusal(lambda:target("UNRELATED","STATE"))

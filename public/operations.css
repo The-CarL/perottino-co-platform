@@ -260,3 +260,12 @@ form:has(.config-group) .form-actions {
 .checks:has(.model-search) { min-width:0; }
 .model-results label { cursor:pointer; gap:8px; }
 .model-results input[type=checkbox] { flex-shrink:0; }
+
+.turn-usage { display:grid; gap:.6rem; padding:1rem; background:var(--surface,#fff); border:1px solid var(--line,#ccd6e5); border-radius:.75rem; overflow-wrap:anywhere }
+.turn-usage summary { font-weight:650; cursor:pointer }
+.turn-usage small,.message-history { display:block; margin-top:.35rem }
+.message-history { width:fit-content; font-size:.82rem }
+.turn-totals { display:grid; gap:.8rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr)) }
+.turn-totals strong,.turn-totals span { display:block }
+.turn-totals span { font-size:1.25rem; font-variant-numeric:tabular-nums }
+.turn-evidence { display:grid; gap:.3rem; margin-block:.7rem; overflow-wrap:anywhere }

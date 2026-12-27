@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { validModelUsage } from './model-usage.mjs';
 import { inCompanyRun } from './company-run.mjs';
-import { eventRows } from './company-events.mjs';
+import { activeEmployeeTurn, eventRows } from './company-events.mjs';
 import { validBedrockId } from './bedrock-models.mjs';
 
 import {modelRateCard,profilesOn,readModelRates} from './model-rates.mjs';
@@ -43,8 +43,10 @@ export async function recordModelUsage({records,actor,run,input,at}) {
   // A helper can finish before its parent. Bind it to that decision on the
   // receipt without creating a separate daily counter for every parent.
   const link = input.parentCallId ? {parentCallId:input.parentCallId} : {};
+  const trace={...(input.helperRef && {helperRef:input.helperRef}),
+    ...(input.startedMs!==undefined && {startedMs:input.startedMs,finishedMs:input.finishedMs})};
   const signature = digest([model,activity,trigger,projectId,status,inputTokens,outputTokens,cachedInputTokens,cacheWriteInputTokens,
-    reasoningOutputTokens,...Object.entries(routing),...Object.entries(link)]);
+    reasoningOutputTokens,...Object.entries(routing),...Object.entries(link),...Object.entries(trace)]);
   const receipt = {pk:'billing:usage-receipts#'+run.id+'#'+actor,sk:callId,expect:null,value:{signature,...link}};
   // Record failures even if the delivery was already committed. Keep them
   // distinct from retries and deferrals, which are outcomes of the journal.
@@ -60,6 +62,13 @@ export async function recordModelUsage({records,actor,run,input,at}) {
     inputTokens:inputTokens ?? 0, cachedInputTokens:cachedInputTokens ?? 0, cacheWriteInputTokens:cacheWriteInputTokens ?? 0,
     outputTokens:outputTokens ?? 0, reasoningOutputTokens:reasoningOutputTokens ?? 0,
     unallocatedCalls:Number(project === 'unallocated')};
+  // Per-turn evidence shares the existing receipt's transaction and idempotency.
+  // No provider IDs or helper dimensions enter the daily aggregates.
+  const scope=activeEmployeeTurn();
+  const breakdown=scope?.employeeId===actor ? [{
+    pk:'activity-usage#'+run.id+'#'+scope.turnId,sk:new Date(at).toISOString()+'#'+digest([actor,callId]),expect:null,
+    value:{...dimensions,...trace,decisionRef:digest([actor,input.parentCallId ?? callId]).slice(0,16),at:new Date(at).toISOString(),status,totals:counts},
+  }] : [];
   // Durable per-day counters keep report reads proportional to the number of
   // groups. Commit the receipt atomically so retries across midnight are safe.
   const pk = partition(run), sk = new Date(at).toISOString().slice(0,10)+'#'+digest(dimensions);
@@ -67,7 +76,7 @@ export async function recordModelUsage({records,actor,run,input,at}) {
     const current = await records.get(pk,sk);
     const totals = current ? rawCounts(current.totals) : empty();
     add(totals,counts);
-    if (await records.transact([receipt,...failure,{pk,sk,expect:current?.version ?? null,value:{...dimensions,totals}}]))
+    if (await records.transact([receipt,...failure,...breakdown,{pk,sk,expect:current?.version ?? null,value:{...dimensions,totals}}]))
       return {recorded:true};
     const replay = await records.get(receipt.pk,receipt.sk);
     if (replay) {
@@ -148,6 +157,31 @@ function summary({direct,subagent,partialCalls,legacyCalls}) {
     unpricedSubagentTurns:subagent.counts.calls-subagent.counts.missingUsageCalls-subagent.priced,
     directTokens:directUsage.totalTokens,subagentTokens:subagentUsage.totalTokens,
     directEstimatedUsd:directUsage.estimatedUsd,subagentEstimatedUsd:subagentUsage.estimatedUsd};
+}
+
+// Owner turn inspector only. Current rate corrections apply to both the daily
+// report and this view. A truncated or unobserved window can never imply zero.
+export async function turnUsage(records,run,turnId,rateCard=modelRateCard) {
+  const {items,next}=await records.list('activity-usage#'+run.id+'#'+turnId,{limit:100});
+  if (!items.length) return null;
+  const catalog=await readModelRates(records,rateCard);
+  const all=accumulator(),prices=new Map();
+  const calls=items.map(row=>{
+    const day=row.at.slice(0,10);
+    if (!prices.has(day)) prices.set(day,profilesOn(catalog.rates,day));
+    const unit=accumulator(),price=prices.get(day)[row.model];
+    include(unit,row,price);
+    include(all,row,price);
+    const {estimatedUsd,pricingStatus,totalTokens}=summary(unit);
+    const {employee,model,status,reasoningEffort,helperRef,decisionRef,startedMs,finishedMs,at,usageKind}=row;
+    return {employee,model,status,reasoningEffort,helperRef,decisionRef,startedMs,finishedMs,at,usageKind,
+      estimatedUsd,pricingStatus,totalTokens};
+  });
+  const totals=summary(all);
+  const direct=new Set(calls.filter(c=>c.usageKind==='direct').map(c=>c.decisionRef));
+  return {calls,totals,truncated:Boolean(next),partial:Boolean(next || !totals.calls ||
+    calls.some(c=>c.usageKind==='subagent' && !direct.has(c.decisionRef)) ||
+    totals.partialCalls || totals.legacyCalls || totals.pricingStatus!=='complete')};
 }
 
 export async function modelUsageReport({records,run,input,period,rateCard=modelRateCard}) {

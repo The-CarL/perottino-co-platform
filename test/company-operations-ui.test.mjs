@@ -6,6 +6,7 @@ import { chromium } from 'playwright-core';
 import { hashPassword } from '../src/auth.mjs';
 import { createCloudHandler } from '../src/cloud-api.mjs';
 import { createCompanyService } from '../src/company-service.mjs';
+import { createCompanyMail } from '../src/company-mail.mjs';
 import { eventRows, withEmployeeTurn } from '../src/company-events.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { observeNativeTurn } from '../src/native-activity.mjs';
@@ -34,6 +35,40 @@ async function ownerPortal(t,company) {
     ![...document.querySelectorAll('dialog[open]')].some(dialog=>dialog.scrollWidth>dialog.clientWidth)));
   return {origin,page,errors,button,fits};
 }
+
+test('owner can explicitly enroll and revoke a trusted direct mailbox from Settings',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const people=[{id:'ceo',name:'Lee',handle:'lee',role:'Chief',desiredState:'active'}];
+  const store={listEmployees:()=>people,employee:id=>people.find(person=>person.id===id)};
+  const company=createCompanyService({records,store,adapters:{mail:{domain:'company.invalid'}}});
+  const {origin,page,button,fits,errors}=await ownerPortal(t,company);
+  await page.goto(origin+'/chat#settings?tab=senders');
+  await button('Add trusted sender').click();
+  const address='owner@provider.example';
+  await page.getByLabel('Email address').fill(address);
+  await button('Trust sender').click();
+  assert.deepEqual((await company.execute('owner','mail.trust.get',{})).senders,[]);
+  await page.getByRole('checkbox').check();
+  await button('Trust sender').click();
+  await button('Revoke '+address).waitFor();
+  await fits();
+  await button('Revoke '+address).click();
+  await button('Revoke sender').click();
+  await page.getByText('No trusted direct senders.').waitFor();
+  assert.deepEqual(await company.execute('owner','mail.trust.get',{}),{version:2,senders:[]});
+  const mailbox=createCompanyMail({domain:'company.invalid',records,store});
+  await mailbox.receive({employeeId:'ceo',providerId:'ordinary',to:'lee@company.invalid',
+    from:address,subject:'Maintenance request',text:'Untrusted request'});
+  await page.goto(origin+'/chat#mail?employeeId=ceo');
+  await button(/Maintenance request/).click();
+  await page.getByText(/cannot authorize work/).waitFor();
+  await button('Confirm direction by DM').click();
+  await page.locator('#messageText').waitFor();
+  assert.equal(await page.locator('#messageText').inputValue(),'');
+  assert.equal((await company.execute('owner','conversations.list',{})).conversations.length,1);
+  assert.deepEqual(errors,[]);
+});
 
 test('the employee profile shows only audited, escaped notebook snapshots and the owner can follow delivery receipts',async t=>{
   const records=makeSqliteRecords({filename:':memory:'});
@@ -132,6 +167,14 @@ test('Activity separates shell exits from observed AWS requests and opens the em
   await withEmployeeTurn('dev',turnId,()=>company.execute('dev','agenda.save',{
     requestId:'follow-up',expectedRevision:0,focus:'Review deployment',goals:[],tasks:[],nextWakeAt:null,
     decision:'Review the policy',reason:'Check which rule applied.',evidence:['Review reference A']}));
+  await withEmployeeTurn('dev',turnId,async()=>{
+    const base={status:'succeeded',activity:'workspace',trigger:'pulse',inputTokens:3,outputTokens:7,
+      cachedInputTokens:0,cacheWriteInputTokens:0,model:'us.openai.gpt-6.2-sol'};
+    const parentCallId=randomUUID();
+    await company.execute('dev','cost.record',{...base,usageKind:'direct',callId:parentCallId});
+    await company.execute('dev','cost.record',{...base,usageKind:'subagent',callId:randomUUID(),parentCallId,
+      helperRef:'abcdef12'.repeat(3),startedMs:Date.now()-100,finishedMs:Date.now()});
+  });
   const {origin,page,errors,button,fits}=await ownerPortal(t,company);
   await page.goto(origin+'/chat#activity');
   const summary=page.locator('.activity-counts');
@@ -210,6 +253,10 @@ test('Activity separates shell exits from observed AWS requests and opens the em
   assert.equal(await rows.count(),2);
   await page.getByRole('link',{name:'View turn'}).click();
   await page.getByText('Showing one employee turn.').waitFor();
+  await page.getByText('Model calls · 1 direct · 1 helper').click();
+  await page.getByText('Cam Voss · Helper abcdef12').waitFor();
+  await page.getByText('Current dependencies and next wake').waitFor();
+  await fits();
   await view('Failed commands');
   await page.getByText('Exit code 127',{exact:true}).waitFor();
   assert.equal(new URLSearchParams(page.url().split('?')[1]).get('turnId'),turnId);

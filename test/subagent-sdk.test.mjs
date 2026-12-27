@@ -167,6 +167,10 @@ test('the native SDK meters two concurrent helpers and a resumed '+mode+' turn o
   ]);
   assert.deepEqual(helpers.map(counts),[[100,20,50,1],[200,30,100,1]]);
   assert.ok(helpers.every(r=>r.parentCallId===direct[0].callId));
+  const refs=completed.filter(e=>e.action==='spawn_agent').map(e=>e.helperRef);
+  assert.equal(new Set(refs).size,2);
+  assert.ok(helpers.every(r=>refs.includes(r.helperRef) && /^[a-f0-9]{24}$/.test(r.helperRef)));
+  assert.ok(helpers.every(r=>Number.isSafeInteger(r.startedMs) && r.finishedMs>=r.startedMs));
   assert.equal(usage.length,4);
   assert.equal(new Set(usage.map(r=>r.callId)).size,4);
   assert.ok(usage.every(r=>r.model===modelId && !r.partial && r.status==='succeeded'));
@@ -184,9 +188,17 @@ test('the native SDK meters two concurrent helpers and a resumed '+mode+' turn o
   assert.equal(totalTokens,directTokens+subagentTokens);
 });
 
-test('the real CLI routes company commands only from the parent, including on resume',{timeout:60_000},async t=>{
+test('the real CLI parent can check its inbox and reply while a helper is blocked, then resume with exclusive company access',{timeout:60_000},async t=>{
   const base=await mkdtemp(path.join(tmpdir(),'employee-parent-'));
-  const workspace=await startWorkspaceRuntime({base,employeeId:'ada',signal:t.signal});
+  const helperPending=Promise.withResolvers(),acknowledged=Promise.withResolvers();
+  const messageId='m-'+'1'.repeat(40),actions=[];
+  const workspace=await startWorkspaceRuntime({base,employeeId:'ada',signal:t.signal,inbox:async(name,args)=>{
+    actions.push(name);
+    if (name==='list') return {messages:[{messageId,senderId:'owner'}]};
+    assert.equal(name,'read');
+    assert.deepEqual(args,[messageId]);
+    return {messageId,senderId:'owner',text:'Switch to the copper sample.'};
+  }});
   const session=createEmployeeSession();
   t.after(async()=>{await session.close();await workspace.close();await rm(base,{recursive:true,force:true});});
   await workspace.setEnabled(true);
@@ -214,31 +226,58 @@ test('the real CLI routes company commands only from the parent, including on re
       const outputs=body.input.filter(item=>item.type==='function_call_output').map(item=>item.output);
       const helper=body.input.some(m=>m.role==='user' && JSON.stringify(m.content).includes('Inspect sample'));
       if (helper) {
-        if (!outputs.length) return call('exec_command',{cmd:'employee pass; employee reply; employee agenda.save',yield_time_ms:10_000});
+        if (!outputs.length) {
+          // Causal barrier: withhold the helper's first response until the parent
+          // receives the successful acknowledgement through the workspace socket.
+          actions.push('helper pending');
+          helperPending.resolve();
+          await acknowledged.promise;
+          actions.push('helper released');
+          return call('exec_command',{cmd:'employee pass; employee reply; employee agenda.save',yield_time_ms:10_000});
+        }
         assert.equal(outputs.at(-1).match(/parent thread/g)?.length,3);
         helperFinished=true;
         return done();
       }
       if (!resumed) {
         if (!outputs.length) return call('spawn_agent',{message:'Inspect sample'});
-        if (outputs.length===1) return call('wait_agent',{targets:[JSON.parse(outputs[0]).agent_id],timeout_ms:10_000});
+        if (outputs.length===1) {
+          await helperPending.promise;
+          return call('exec_command',{cmd:'employee-inbox list && employee-inbox read '+messageId,yield_time_ms:10_000});
+        }
+        if (outputs.length===2) {
+          assert.match(outputs.at(-1),/Switch to the copper sample/);
+          const reply=JSON.stringify({peerId:'owner',replyTo:messageId,text:'Switching to copper.'});
+          return call('exec_command',{cmd:"employee dm.send '"+reply+"'",yield_time_ms:10_000});
+        }
+        if (outputs.length===3) {
+          assert.match(outputs.at(-1),/parent command accepted/);
+          assert.equal(helperFinished,false);
+          acknowledged.resolve();
+          return call('wait_agent',{targets:[JSON.parse(outputs[0]).agent_id],timeout_ms:10_000});
+        }
         assert.ok(helperFinished);
       }
-      if (calls.length<(resumed?2:1)) return call('exec_command',{cmd:'employee pass',yield_time_ms:10_000});
+      if (calls.length<(resumed?3:2)) return call('exec_command',{cmd:'employee pass',yield_time_ms:10_000});
       assert.match(outputs.at(-1),/parent command accepted/);
       done();
     } catch (error) {
       failure??=error;
+      helperPending.resolve();acknowledged.resolve();
       res.writeHead(400,{'Content-Type':'application/json'}).end('{"error":{"message":"Offline fixture failed."}}');
     }
   });
   endpoint.listen(0,'127.0.0.1');
   await once(endpoint,'listening');
-  t.after(()=>{endpoint.closeAllConnections();return new Promise(resolve=>endpoint.close(resolve));});
+  t.after(()=>{helperPending.resolve();acknowledged.resolve();endpoint.closeAllConnections();return new Promise(resolve=>endpoint.close(resolve));});
   const OfflineBedrock=offlineProvider(endpoint,workspace.socket);
   for (const prompt of ['Begin','Resume']) {
     parent=undefined;
-    const unbind=workspace.bindCompanyTools(async op=>{
+    const unbind=workspace.bindCompanyTools(async(op,input)=>{
+      if (op==='dm.send') {
+        assert.deepEqual(input,{peerId:'owner',replyTo:messageId,text:'Switching to copper.'});
+        actions.push('parent acknowledged');
+      }
       calls.push(op);
       return {message:'parent command accepted'};
     },()=>parent);
@@ -252,5 +291,6 @@ test('the real CLI routes company commands only from the parent, including on re
     assert.ifError(failure);
     resumed=true;
   }
-  assert.deepEqual(calls,['pass','pass']);
+  assert.deepEqual(calls,['dm.send','pass','pass']);
+  assert.deepEqual(actions,['helper pending','list','read','parent acknowledged','helper released']);
 });

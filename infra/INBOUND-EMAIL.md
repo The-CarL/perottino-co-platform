@@ -43,7 +43,17 @@ Fresh portable execution roles include the region in their names. CloudFormation
 
 In the hosted company configuration set `mailDomain` to the same verified domain and enable `mailOutbound` when the mail stack is ready. This gives the owner API and worker broker `PEROTTINO_MAIL_DOMAIN` and `PEROTTINO_MAIL_OUTBOUND=1`. Route only the dedicated subdomain’s MX to the regional SES inbound endpoint, normally at priority 10. Confirm mailbox routing and one verified recipient before general operation. [SES receiving setup](https://docs.aws.amazon.com/ses/latest/dg/receiving-email.html)
 
+## Direct owner instructions
+
+In **Settings → Trusted senders**, enroll an exact external address only if the owner controls that mailbox and its provider enforces individual sender identity. Enrollment starts empty. SES authenticates domains but cannot establish which person used a shared domain. A provider that allows arbitrary send-as does not qualify. Use the private CEO address or a signed-in DM when unsure.
+
+Send a fresh email directly to one employee handle or unique alias. The envelope and visible From must match the enrollment, and the sole SES recipient must match the signed To. In addition to filtering spam and viruses, ingress requires SES SPF, DKIM and DMARC passes and one full-body DKIM signature from the exact sender domain covering From, To, Subject, Date and Message-ID. The signed date must be within one hour of receipt, no more than one minute in the future and after enrollment and the appointments. Forwarding markers, lists, Reply-To overrides, additional recipients and ambiguous headers prevent authorization. Some providers rewrite the envelope or use more than one signature. Check the individual message in **Mailboxes** for the trust decision. For ordinary correspondence, **Confirm direction by DM** opens the employee conversation so the owner can supply fresh instructions.
+
+Direct replies stay on the public address. Each new message must qualify separately, including replies in a trusted thread. The original receipt fixes its routing, and replaying a trusted Message-ID does not start another delivery. Revoking a sender removes authority for unclaimed direct instructions. Reenrolling cannot restore that authority to an old message. Already-started work may continue. Only the owner can view or change the enrollment list. The list survives an assessment reset. A sender address remains visible in correspondence with that sender.
+
 ## Founder instructions with a normal mail client
+
+The separate private CEO address works independently of the direct sender list.
 
 Deploy [the founder credential template](founder-mail-secret.yaml) as a separate stack in the mail stack's account and region. Supply the hosted deployment’s `ResourceNamePrefix`. Select `ExistingDeployment=false` on a new credential stack. For an existing provider-named slot, keep `ExistingDeployment=true` to preserve the installed secret ARN and token. Supply the exact founder mailbox in its masked `FounderEmail` parameter using a private deployment context. The parameter accepts a single email address. Keep enrollment inputs and the change set accessible only to authorized operators.
 
@@ -59,7 +69,7 @@ The founder emails the private contact from the enrolled mailbox. The ingress re
 
 A reply to a verified instruction uses the original public office or employee From while that employee retains the alias. The SES adapter places the private founder address in Reply-To only on the CEO's verified thread with the enrolled mailbox. Normal email clients can therefore reply on the same thread weeks later. Rotating the token invalidates the previous private Reply-To, and the founder can manually select the new private contact when replying.
 
-Mail sent to public aliases is ordinary correspondence. The worker can answer the original sender or pass. It receives no hiring or work authority from that mail. Unauthenticated ordinary mail remains visible for review. Automatic notices and bounces do not wake a responder. A goal created from verified founder mail can retain its private source. When all work passes review, the accountable employee’s completion notice carries its explicitly written requester reply to the original private correspondence. Task evidence and internal notes remain in the work system.
+By default, mail sent to public aliases is ordinary correspondence. The worker can answer the original sender or pass. It receives no hiring or work authority from ordinary mail. Unauthenticated ordinary mail remains visible for review. Automatic notices and bounces do not wake a responder. A goal created from verified founder mail can retain its private source. When all work passes review, the accountable employee’s completion notice carries its explicitly written requester reply to the original private correspondence. Task evidence and internal notes remain in the work system.
 
 ## Delivery and recovery
 

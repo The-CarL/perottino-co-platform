@@ -313,12 +313,13 @@ test('CloudWatch meters the combined decision once and links redacted helper eve
   const t=createTelemetry({mode:'aws',service:'resident',scope,exporter,write:line=>logs.push(JSON.parse(line))});
   const callId='12aa4567-0000-0000-0000-000000000001';
   await t.withSpan('model.decision',{agent_id:'ceo',callId},async()=>{
-    t.operationEvent('model.subagent',{parentCallId:callId,subagentTokens:120,thread_id:secret,prompt:secret});
+    t.operationEvent('model.subagent',{parentCallId:callId,helperRef:'a'.repeat(24),subagentTokens:120,thread_id:secret,prompt:secret});
     t.spanAttributes({directTokens:75,subagentTokens:120,totalTokens:195,partialCalls:0,subagentTurns:1,answers:secret});
   });
   await t.flushTelemetry();
   const [helper,direct]=logs;
   assert.equal(helper.operation,'model.subagent');
+  assert.equal(helper.helperRef,'a'.repeat(24));
   assert.equal(helper.parentCallId,direct.callId);
   assert.equal(helper.traceId,direct.traceId);
   assert.equal(helper._aws,undefined);

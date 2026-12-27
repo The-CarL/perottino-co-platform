@@ -186,7 +186,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
   const write=(actor,row,value)=>({pk:'agenda#'+actor,sk:'current',expect:row?.version ?? null,value});
   // Commit this reservation with the inbox claim. Even if the claim response
   // and its readback are both lost, another pulse can see the lease deadline.
-  function reserve(actor,row,channel,token,expiresAt) {
+  function reserve(actor,row,channel,token,expiresAt,direction,expedited) {
     const next=row ? fields(row) : current(null,actor);
     const parked=next.parkedTurns?.[channel];
     if (parked) {
@@ -197,6 +197,14 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
       next.parkedTurns={...next.parkedTurns};
       delete next.parkedTurns[channel];
     }
+    // Reserve one FIFO slot only when this claim actually skipped older work.
+    // Renewals and recovered leases preserve the existing cursor.
+    if (typeof expedited==='boolean')
+      next.pollOrder={...next.pollOrder,oldestNext:{...next.pollOrder?.oldestNext,[channel]:expedited}};
+    // Keep only a reference. A later claim of an older item must know to
+    // recheck newer direction without importing the content into its prompt.
+    if (direction && direction.at>(next.pollOrder?.latestDirection?.at ?? ''))
+      next.pollOrder={...next.pollOrder,latestDirection:direction};
     return write(actor,row,{...next,activeLease:{token,expiresAt}});
   }
   async function releaseWrites(actor,token) {
@@ -385,6 +393,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
     const progress=progressFor(row,agenda,entry,!delivery);
     // Advance the private cursor only when the turn and any delivery commit together.
     const pollOrder = {
+      ...row?.pollOrder,
       lastInbound:delivery?.channel ?? row?.pollOrder?.lastInbound ?? null,
       lastWasTimer:row?.activeTurn?.channel === 'timer',
     };
@@ -407,7 +416,7 @@ export function createAgenda({records,employee,finishDelivery,checkLease,termina
       },requestId),
     ];
     if (delivery) {
-      try { await finishDelivery(actor,{...delivery,...(turnInputAt && {turnInputAt}),deferral:entry.deferral},changes); }
+      try { await finishDelivery(actor,{...delivery,...(row?.activeTurnId && {turnId:row.activeTurnId}),...(turnInputAt && {turnInputAt}),deferral:entry.deferral},changes); }
       catch (error) {
         const raced = await replay();
         if (raced) return raced;

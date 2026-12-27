@@ -38,6 +38,34 @@ export function commandName(raw) {
   return names.has(tool) ? tool : 'shell';
 }
 
+// Only safe switch names survive. Mark every elision, including wrappers,
+// path changes and compound syntax. Never retain positional argument values.
+const switches=new Set(('--no-paginate --no-cli-pager --dry-run --no-color --recursive --verbose --quiet --stat --short '+
+  '--oneline --porcelain --cached --staged --all --check --no-edit --force-with-lease --json --no-fail-on-empty-changeset '+
+  '--no-confirm-changeset --wait --no-wait --no-cache --watch --production --no-audit --no-fund --frozen-lockfile').split(' '));
+export function validShellDetail(value) {
+  return value && typeof value==='object' && !Array.isArray(value) &&
+    Object.keys(value).every(k=>['options','directory','omitted'].includes(k)) &&
+    typeof value.omitted==='boolean' && ['workspace','changed','unknown'].includes(value.directory) &&
+    Array.isArray(value.options) && value.options.length<=8 && value.options.every(flag=>switches.has(flag));
+}
+
+export function shellDetail(raw,name) {
+  const text=typeof raw==='string' ? raw.trim() : '';
+  const wrapper=/^(?:\/bin\/)?(?:ba)?sh -(?:lc|c) (['"])([^'"\r\n]+)\1$/.exec(text);
+  const cmd=(wrapper?.[2] ?? text).trim();
+  if (/^cd\s/.test(cmd)) return {options:[],omitted:true,directory:'changed'};
+  if (!cmd || name==='shell' || cmd.length>8192 || !/^[A-Za-z0-9._:/@,+%= -]+$/.test(cmd) ||
+      !(cmd===name || cmd.startsWith(name+' '))) return {options:[],omitted:true,directory:'unknown'};
+  const args=cmd.slice(name.length).trim().split(/ +/).filter(Boolean);
+  const options=[];
+  for (const arg of args) {
+    if (options.length===8 || !switches.has(arg)) break;
+    options.push(arg);
+  }
+  return {options,directory:'workspace',omitted:options.length!==args.length};
+}
+
 const reasons = new Set(['aws_denied','command_not_found','not_executable','timeout','permission_denied','disk_full',
   'network_error','test_failed','nonzero_exit','command_failed','interrupted','unknown_outcome']);
 export const isShellReason = value=>reasons.has(value);

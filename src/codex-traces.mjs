@@ -48,6 +48,14 @@ function readTurn(attributes,selection) {
   return {threadId,turnId,model,...(selected && {reasoningEffort}),usage};
 }
 
+// Keep only the observed turn interval. OTLP JSON nanoseconds exceed safe
+// integer precision. Missing or invalid clocks must never acquire synthetic times.
+function spanWindow({startTimeUnixNano:start,endTimeUnixNano:end}) {
+  if (![start,end].every(value=>typeof value==='string' && /^[1-9]\d{18}$/.test(value))) return;
+  const startedMs=Number(start.slice(0,-6)),finishedMs=Number(end.slice(0,-6));
+  if (end>=start && finishedMs-startedMs<=86_400_000) return {startedMs,finishedMs};
+}
+
 function collect(batch,state) {
   function list(value) {
     if (Array.isArray(value)) return value;
@@ -59,6 +67,7 @@ function collect(batch,state) {
     if (span?.name!=='session_task.turn') continue;
     const turn=readTurn(span.attributes,state.selection);
     if (!turn) { state.partial=true; continue; }
+    Object.assign(turn,spanWindow(span));
     const key=turn.threadId+'/'+turn.turnId;
     const prior=state.turns.get(key);
     if (prior) {

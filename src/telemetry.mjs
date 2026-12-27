@@ -51,13 +51,15 @@ const commandNames = new Set([
   'knowledge.list','knowledge.read','knowledge.save','knowledge.forget','browser.list','browser.view','browser.start','browser.stop',
   'browser.takeover','browser.release','browser.resolve','browser.profile.grant','browser.profile.revoke','browser.navigate','browser.input',
   'browser.document','browser.read','browser.frame','browser.screenshot','browser.download',
+  'board.list','board.get','board.history','board.epic','board.task','board.update','board.comment',
   'reorg.list','reorg.get','reorg.propose','reorg.decide','reorg.apply',
   'project.create','project.list','project.get','project.history',
   'project.attach','project.handoff','project.merge.confirm','project.commit','project.snapshot','project.review','project.merge','project.review.status',
   'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup',
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',
+  'mail.trust.get','mail.trust.add','mail.trust.revoke',
   'deliveries.claim','deliveries.ack','deliveries.stage','deliveries.release','activity.list','admin.activity',
-  'worker.pulse','worker.peek','worker.renew','worker.checkpoint.save','worker.checkpoint.load','admin.unread','admin.notebook',
+  'worker.pulse','worker.peek','worker.presented','worker.renew','worker.checkpoint.save','worker.checkpoint.load','admin.unread','admin.notebook',
   'agenda.get','agenda.save','agenda.history','agenda.entry','agenda.summaries',
   'worker.poll', 'telemetry.links', 'cost.report', 'cost.usage', 'cost.record', 'cost.rates', 'cost.rates.set', 'cost.access', 'cost.access.set', 'memory.list', 'memory.remember', 'memory.update', 'memory.forget', 'worker.heartbeat',
 ]);
@@ -98,6 +100,7 @@ function safeAttributes(attributes, operation) {
     else if (key === 'awsRequestId' && isAwsRequestId(value)) safe[key]=value;
     else if (key === 'awsResourceScope' && value==='*') safe[key]=value;
     else if (['turnId','itemId'].includes(key) && typeof value==='string' && /^[a-f0-9]{64}$/.test(value)) safe[key]=value;
+    else if (key==='helperRef' && typeof value==='string' && /^[a-f0-9]{24}$/.test(value)) safe[key]=value;
     else if (key==='commandName' && isCommandName(value)) safe[key]=value;
     else if (key==='reasonCode' && (isShellReason(value)||isAwsReason(value))) safe[key]=value;
     else if (key==='exitCode' && Number.isInteger(value) && Math.abs(value)<=255) safe[key]=value;
@@ -261,6 +264,7 @@ export function createTelemetry({ mode = 'off', service = 'local', scope = '', r
     const enclosing=storage.getStore();
     const base=safeAttributes({agent_id:agentId,work_id:turnId,turnId,itemId,ecsTaskId:enclosing?.attributes?.ecsTaskId,
       status,exitCode,commandName,reasonCode,durationMs,fileCount,denialCount:denials.length,
+      helperRef:kind==='native.subagent' ? event.helperRef : undefined,
       helperAction:kind==='native.subagent' ? event.action : undefined},kind);
     if (status==='started') return emit(kind,base);
     const failed=status==='failed';

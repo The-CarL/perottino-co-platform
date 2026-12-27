@@ -1,3 +1,5 @@
+import { previewTime } from './inbox-observation.mjs';
+import { directionsFirst } from './resident-inbox.mjs';
 import { deliveryBudget } from './foundation-records.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { commitClaim } from './inbox-health.mjs';
@@ -36,6 +38,11 @@ function participant(value) {
 function reference(value, prefix) {
   if (typeof value !== 'string' || !new RegExp('^' + prefix + '-[a-f0-9]{40}$').test(value)) throw error(400, 'Invalid record ID.');
   return value;
+}
+export function mentionedHandles(text) {
+  // Match standalone handles, not email addresses, URLs or scoped packages.
+  const tokens = text.matchAll(/(?:^|[\s,;([{"'“‘])@([a-z][a-z0-9_-]*)(?=$|[\s,!?;:)}\]"'’”]|\.(?![\w-]))/gi);
+  return new Set(Array.from(tokens, m=>m[1].toLowerCase()));
 }
 function participants(value, label) {
   if (!Array.isArray(value) || value.length > 101) throw error(400, 'Invalid ' + label + '.');
@@ -81,7 +88,7 @@ function messageWrites(conv, msg, explicitTargets) {
       conversationId: conv.id, messageId: id, pendingFor, channel:conv.type, senderId:actor, at:msg.createdAt,
       ...(msg.reorgId && {reorgId:msg.reorgId}),
       ...(conv.runId && {runId:conv.runId}), ...(traceparent && {traceparent}),
-    })), ...eventRows('message.posted', {actor, conversationId:conv.id, messageId:id, proposalId:msg.reorgId}, 'post-' + id)];
+    })), ...eventRows('message.posted', {actor, conversationId:conv.id, messageId:id, replyTo:msg.replyTo, proposalId:msg.reorgId}, 'post-' + id)];
 }
 
 async function buildMessage(records, conv, fields, timestamp, explicitTargets) {
@@ -97,19 +104,26 @@ async function buildMessage(records, conv, fields, timestamp, explicitTargets) {
   return { msg, changes };
 }
 
-// The reorg service binds the sender and checks the roster in the same commit.
-// On contention it rebuilds these writes against the current DM sequence.
-export async function reorgMessageWrites(records, {
+// Changes to shared records can include chat delivery in the same guarded
+// transaction. On contention the caller rebuilds against the current DM sequence.
+export function reorgMessageWrites(records, args) {
+  return noticeWrites(records,{...args,kind:'reorg'});
+}
+export function boardMessageWrites(records, {actor, recipient, requestId, runId, taskId, text, at}) {
+  return noticeWrites(records,{kind:'board',actor,recipients:[recipient],requestId,runId,proposalId:taskId,text,at});
+}
+async function noticeWrites(records, {
+  kind,
   actor, recipients, requestId, runId, proposalId, text, informational = false, groupTitle, at,
 }) {
   const group = groupTitle !== undefined;
-  const peers = participants(recipients, 'reorg recipients');
+  const peers = participants(recipients, 'notification recipients');
   if (peers.includes(participant(actor)) || peers.length > 100 || !peers.length || (!group && peers.length !== 1))
-    throw error(400, 'Invalid reorg recipients.');
+    throw error(400, 'Invalid notification recipients.');
   const members = [actor,...peers].sort();
   const conversationId = group ? 'c-' + hash('reorg',runId,proposalId).slice(0,40) : dmId(members);
-  const messageId = 'm-' + hash('reorg',proposalId,conversationId,actor,requestId).slice(0,40);
-  const fields = {id:messageId, senderId:actor, text:string(text,16_000,'message'), reorgId:proposalId,
+  const messageId = 'm-' + hash(kind,proposalId,conversationId,actor,requestId).slice(0,40);
+  const fields = {id:messageId, senderId:actor, text:string(text,16_000,'message'), ...(kind==='reorg' && {reorgId:proposalId}),
     responders:group || peers[0]===owner ? [] : peers, ...((group || informational) && {informational:true})};
   const prior = !group && await records.get(catalog,indexKey(conversationId));
   if (prior) {
@@ -336,9 +350,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     return { conversationId:id, receipts, ...(page.previousBeforeSeq && { previousBeforeSeq:page.previousBeforeSeq }) };
   }
   async function groupTargets(conv, actor, text, explicit, people) {
-    // Match standalone handles, not email addresses, URLs or scoped packages.
-    const tokens = text.matchAll(/(?:^|[\s,;([{"'“‘])@([a-z][a-z0-9_-]*)(?=$|[\s,!?;:)}\]"'’”]|\.(?![\w-]))/gi);
-    const handles = new Set(Array.from(tokens, m=>m[1].toLowerCase()));
+    const handles = mentionedHandles(text);
     if (!handles.size) return explicit;
     const members = people ?? await Promise.all(conv.members.map(id=>id===owner ? {id,handle:owner} : employee(id)));
     const targets = new Set(explicit);
@@ -429,30 +441,27 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     return {channel,conversationId,threadId:conversationId,messageId,senderId,at,urgent:senderId===owner,
       ...(schedule.reorgId && {reorgId:schedule.reorgId})};
   }
-  async function nextSchedule(actor,channels,budget) {
+  async function nextSchedule(actor,channels,budget,{prioritizeDirection,managerId}) {
     const selected=channels?.filter(channel=>channel!=='mail');
     const one=selected?.length===1;
-    const {items}=await records.list(queue(actor),{prefix:'P#',recipient:actor,limit:one?400:1,budget});
-    if (!one) return items[0];
-    for (const item of items) {
-      if ((item.channel ?? (await notice(actor,item)).channel)===selected[0]) return item;
+    const {items}=await records.list(queue(actor),{prefix:'P#',recipient:actor,
+      limit:one || prioritizeDirection ? 400 : 1,budget});
+    for (const row of prioritizeDirection ? directionsFirst(items,managerId) : items) {
+      if (!one || (row.channel ?? (await notice(actor,row)).channel)===selected[0]) return {row,expedited:row!==items[0]};
     }
   }
-  async function peek(actor,channels,limit) {
+  async function peek(actor,channels,limit,managerId) {
     const page=await records.list(queue(actor),{prefix:'P#',recipient:actor,limit:400,budget:deliveryBudget()});
     const run=page.items.length && getRun ? await getRun() : null;
     const candidates=[], seen={dm:0,group:0};
     let more=Boolean(page.next);
-    // A long coworker backlog must not bury an owner interruption in the
-    // bounded preview. Actual claims keep their original delivery order.
-    page.items.sort((a,b)=>Number(b.senderId===owner)-Number(a.senderId===owner));
-    for (const row of page.items) {
+    for (const row of directionsFirst(page.items,managerId)) {
       if (!row.pendingFor.includes(actor) || (row.channel && !channels.includes(row.channel))) continue;
       if (row.channel && getRun && !inCompanyRun(run,row.at,row.runId)) continue;
       const item=await notice(actor,row);
       if (!channels.includes(item.channel)) continue;
       if (++seen[item.channel]>limit+1) { more=true; continue; }
-      candidates.push(item);
+      candidates.push(managerId && item.senderId===managerId ? {...item,urgent:true} : item);
     }
     const available=await Promise.all(candidates.map(async item=>{
       const delivery=await records.get(inbox(actor),deliveryKey(item.messageId));
@@ -469,9 +478,9 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     const budget = deliveryBudget();
     return retry(async () => {
       if (!source && !budget.available()) return {delivery:null};
-      const schedule = source
-        ? await records.get(queue(actor),queued((await deliverable(actor,source)).msg)) :
-          await nextSchedule(actor,durable ? input.channels : undefined,budget);
+      const {row:schedule,expedited}=source
+        ? {row:await records.get(queue(actor),queued((await deliverable(actor,source)).msg))}
+        : await nextSchedule(actor,durable ? input.channels : undefined,budget,durable ? input : {}) ?? {};
       if (!schedule?.pendingFor.includes(actor)) return { delivery: null };
       const pk = inbox(actor), key = deliveryKey(schedule.messageId);
       const row = await records.get(pk, key);
@@ -490,7 +499,9 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       const history = msg.seq === 1 ? [] : (await records.list(stream(conv.id), { prefix: 'S#',
         after: sequence(Math.max(0, msg.seq - 17)), limit: Math.min(16, msg.seq - 1) })).items.map(strip);
       if (await commitClaim(records,[row ? update(row, next) : insert(pk, key, next),
-          ...(reserve ? [reserve(token,expiresAt)] : [])])) return { delivery: { id: msg.id, messageId: msg.id,
+          ...(reserve ? [reserve(token,expiresAt,
+            msg.senderId===owner || msg.senderId===input.managerId
+              ? {channel:conv.type,messageId:msg.id,conversationId:conv.id,at:msg.createdAt} : null,expedited)] : [])])) return { delivery: { id: msg.id, messageId: msg.id,
         conversationId: conv.id, token, attempts, expiresAt, ...(schedule.traceparent && { traceparent: schedule.traceparent }),
         ...(row?.plan !== undefined && { plan: row.plan }) },
         message: msg, conversation: publicConversation(conv), history };
@@ -530,6 +541,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
         },now()) : { changes: [] };
         if (responders.length) delivery.changes.push(guard);
         const changes = [...endRows(schedule, row, 'done', { receipt: hash(token, reply ?? null),
+          ...(checkpoint.length && input.turnId && {turnId:input.turnId}),
           ...(checkpoint.length && input.turnInputAt && {turnInputAt:input.turnInputAt}),
           ...(delivery.msg && { replyId: delivery.msg.id }) }),
           ...delivery.changes, ...eventRows('delivery.completed', { actor, conversationId: conv.id, messageId: msg.id, status: 'done' },
@@ -550,8 +562,8 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       deliveries.push(...await Promise.all(msg.responders.slice(i,i+8).map(async recipientId=>{
         const row = await records.get(inbox(recipientId), deliveryKey(msg.id));
         return {recipientId,status:row?.status ?? 'queued',attempts:row?.attempts ?? 0,
-          ...(timeline && {queuedAt:msg.createdAt,...(row?.claimedAt && {claimedAt:row.claimedAt}),
-            ...(row?.turnInputAt && {turnInputAt:row.turnInputAt}),
+          ...(timeline && {queuedAt:msg.createdAt,...await previewTime(records,recipientId,msg.id),...(row?.claimedAt && {claimedAt:row.claimedAt}),
+            ...(row?.turnId && {turnId:row.turnId}),...(row?.turnInputAt && {turnInputAt:row.turnInputAt}),
             ...(row?.finishedAt && {finishedAt:row.finishedAt})}),
           ...(includeReference && row?.status==='deferred' && {turnId:row.turnId,reasonCode:row.reasonCode})};
       })));

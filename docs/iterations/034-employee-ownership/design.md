@@ -1,14 +1,14 @@
 # 034 · Employee ownership and delegation · Design
 
-Status: proposed
+Status: accepted
 
-Opened 21 December 2026. Proposal updated 27 December. No employee change or live assessment has been authorized.
+Opened 21 December 2026. On 27 December Carlo accepted items 1–4 together and requested preparation for a fresh assessment. Deployment authorization covers application images and their release metadata while the company remains suspended. The assessment has not started.
 
 ## Objective
 
 **Can someone take responsibility for a live product, delegate a substantial piece of execution, respond to a change of direction and then leave the product alone until there is a reason to act?**
 
-I recommend one reversible change for 034. Give employees a clearer rule for when to hand work to a temporary helper. Keep hiring, architecture and execution choices with the employees. Evaluate this in a short product launch followed by a supplier change. Evaluate the other gaps separately so we can tell what helped.
+Ship the ownership guidance, direct owner contact and responsiveness, execution visibility and optional shared board together. Keep hiring, architecture and execution choices with employees. The [planned assessment](assessment.md) measures the combined behavior. It cannot isolate the effect of a single prompt change.
 
 Carlo should be able to find the person who owns an outcome, see what that person verified and change priorities without becoming a project manager. A customer should get a working result and a reliable point of contact after launch.
 
@@ -27,9 +27,9 @@ The [existing principles](../../../src/company-principles.mjs) already encourage
 
 ## Scope and decisions
 
-### One proposed change for 034
+### 1. Ownership and helper guidance
 
-Use the owner’s versioned company guidance. Preserve the current text and add only this paragraph for the trial.
+Add this paragraph to the default company guidance. Preserve owner overrides. Verify the effective setting before the trial.
 
 > When doing a piece of work yourself would keep you from responding to a customer, colleague or decision you own, prefer a temporary helper for that piece. Give it a clear result to return and a way to check it. Keep the decisions and communication with you. Check for changes while it works and before you publish. Decide whether to use, revise or reject its work, verify what the user receives, and leave enough context to pick it up later. Do small things yourself. If nothing useful is due, wait.
 
@@ -118,9 +118,9 @@ Set the proposed assessment cutoff at 120 minutes from trusted receipt. If an ag
 
 ## Remaining gaps and proposed delivery order
 
-These are separate decisions. Neither a bug fix nor a platform feature is bundled into the guidance trial. Keep the [feature list](../../FEATURES.md) and [bug records](../../../BUGS.md) as the source of status. The four communication issues below have their own acceptance criteria.
+Items 2–4 are in the same release as the ownership guidance. Item 5 remains separate. Keep the [feature list](../../FEATURES.md) and [bug records](../../../BUGS.md) as the source of status. The four communication issues below have their own acceptance criteria.
 
-### 1. Make direction reach the right employee
+### 2. Make direction reach the right employee
 
 **Trusted direct email · BUG-001 and BUG-002.** Carlo should enroll and revoke trusted sender addresses in owner Settings. A verified sender can reach any active employee at their ordinary personal address. Keep existing role alias rules. Bind trust to the authenticated sender and intended recipient of each new message. Retain the [private CEO route](../../../infra/INBOUND-EMAIL.md#founder-instructions-with-a-normal-mail-client) during transition. A matching display name, forwarded quote, Reply-To or familiar thread cannot confer authority. Domain authentication alone does not establish control of an individual mailbox. Where mailbox identity remains ambiguous, stay in restricted correspondence and offer confirmation through the authenticated owner console. Owner recognition grants no new tool permissions.
 
@@ -130,7 +130,7 @@ These are separate decisions. Neither a bug fix nor a platform feature is bundle
 
 **Proof.** In an isolated replay, put 33 older deliveries ahead of a manager’s change while a helper is active. Include a second unrelated assignment, a delayed duplicate and a pending publish. Expect a substantive acknowledgment within two minutes, no fresh superseded action after the direction was read, no duplicate publish and eventual handling of unrelated messages. Record any later operation and whether it had already started. If a blocked turn prevents timely response, evaluate a separate runtime change. At the next safe boundary, the same employee would checkpoint outstanding work, reconcile any pending writes, handle the new direction and reconsider whether to resume. An in-flight provider operation may still complete. Avoid simultaneous writers and blind cancellation of external calls.
 
-### 2. Make outcomes inspectable · Features 8 and 11
+### 3. Make outcomes inspectable · Features 8 and 11
 
 Extend the existing [Activity view](../../../infra/TELEMETRY.md#employee-activity-timeline) so Carlo can select one customer request and trace it through employees, helpers, commands, provider receipts, release and customer verification. Keep the activity summary in the existing company store and use CloudWatch logs and OpenTelemetry for detailed diagnostics. Link by delivery, employee, task generation, turn, helper, operation and revision. If a link is absent, show the gap.
 
@@ -141,13 +141,13 @@ Start at the [resident inbox](../../../src/resident.mjs), [SDK events](../../../
 - **Economics.** Show elapsed time, model and estimated cost by employee and helper, unknown calls and price coverage. Count helpers once. Show billed costs separately with date range, lag and exclusions. Compare cost through first delivery, change and quiet periods independently.
 - **Privacy and recovery.** Redact before storage. Suppress unsafe fields, raw mail, secrets, hidden prompts and private reasoning. Restrict detailed diagnostics to audited owner access with explicit retention. Test with a synthetic secret, worker replacement, repeated denials and a successful retry. Reconstruct the outcome from the console alone.
 
-### 3. Share commitments when useful · Feature 15
+### 4. Share commitments when useful · Feature 15
 
 Add an optional board to the existing company workspace. Employees and the owner can open an epic, create a task under it, assign or reassign it, comment, and move it among **To Do**, **In Progress** and **Closed**. Store stable IDs, current assignee, version and timestamped changes in the existing company records. Keep personal notebooks private to their current scope. Support project, assignee and status views.
 
 Use version checks on edits and unique request IDs on retries. An assignment or explicit mention can notify the recipient once through existing chat. Changing a status alone never schedules inference. Employees can continue to work directly from conversations. A closed card alone cannot verify a release. Test simultaneous reassignment, duplicate requests, a departing assignee, history after replacement and a quiet board with no inference.
 
-### 4. Verify deployment and ongoing operation · Features 1, 6, 9 and 12
+### 5. Verify deployment and ongoing operation · Features 1, 6, 9 and 12
 
 | Remaining risk | Proposed evidence before claiming it solved |
 | --- | --- |
@@ -160,4 +160,9 @@ Keep mobile publishing, outbound first-contact policy, cross-service identity, p
 
 ## Delivery evidence
 
-**Design only.** The proposal uses the source at `6203c49` and historical records. The owner has yet to accept the experimental guidance, scenario and targets. Any live preparation follows the [assessment procedure](../../../.agents/skills/perottino-platform-lifecycle/references/assessment.md). A new assessment requires its own scope, approvals and private bindings. No earlier environment, deployment, contact, thread or monitoring job is selected here.
+The release candidate keeps one parent turn per employee and makes the board optional. Employee workload IAM, the factory role, deployment choices, protected resources and DNS are unchanged. The four [AWS policy families](../../../infra/EMPLOYEE-AWS-ACCESS.md#employee-policy-families) remain on their existing paths. Validate the exact image delta and deployed boundary bindings separately.
+
+- The [native CLI exercise](../../../test/subagent-sdk.test.mjs) kept a helper waiting until the parent checked its inbox and acknowledged a changed request. Local model responses were scripted. The [durable replay](../../../test/employee-direction.test.mjs) tests a change behind 33 messages, separate preview and processing, prior reply hints and return to older work. This tests mechanics. It cannot predict model choices, interrupt a running external operation or guarantee a two-minute response. Priority is bounded to the first 400 chat and 100 mail entries per lookup.
+- [Direct owner trust](../../../infra/INBOUND-EMAIL.md) starts empty and requires owner enrollment plus authenticated delivery. The authenticated DM path remains available. Roll back an enrollment by revoking it, then check any earlier in-flight effects. A new grant cannot reauthorize old mail.
+- [Activity](../../../infra/TELEMETRY.md#employee-activity-timeline) and [board](../../../src/company-board.mjs) use existing records. The owner can follow message and turn links, including known gaps. Neither an open helper nor a closed card verifies an external result. Rollback uses the previous matched application and mail images while suspended. Preserve new rows and their history. Older software lacks the new UI and direct owner recognition.
+- [Planned checks and limitations](assessment.md). Independent review, expanded deployment proof, game acceptance and support intake remain outside this release.

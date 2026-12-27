@@ -11,11 +11,11 @@ export function inboxChannels({channels=types}) {
 export function residentInbox({conversations,mail,records}) {
   // Read only queues addressed to this employee. Do not fetch message bodies,
   // acknowledge notifications, claim work or tie inbox awareness to inference.
-  async function peek(actor,channels=types) {
+  async function peek(actor,channels=types,managerId) {
     const chat=channels.filter(channel=>channel!=='mail');
     const pending=[];
-    if (chat.length) pending.push({channels:chat,read:conversations.peek(actor,chat,limit)});
-    if (channels.includes('mail')) pending.push({channels:['mail'],read:mail.peek(actor,limit)});
+    if (chat.length) pending.push({channels:chat,read:conversations.peek(actor,chat,limit,managerId)});
+    if (channels.includes('mail')) pending.push({channels:['mail'],read:mail.peek(actor,limit,managerId)});
     const result={unread:{dm:0,group:0,mail:0},messages:[],more:false,urgent:false,unavailable:[]};
     const pages=await Promise.allSettled(pending.map(item=>item.read));
     for (const [index,page] of pages.entries()) {
@@ -67,4 +67,21 @@ export function residentInbox({conversations,mail,records}) {
     fail(409,'The active turn changed during renewal.');
   }
   return {peek,renew};
+}
+
+// Select a small number of recent notices per sender and channel. Leave
+// space for older work even when every message came from the same manager.
+// Sender priority is a scheduling hint. It grants no additional authority.
+export function directionsFirst(rows,managerId) {
+  const promoted=[], counts=new Map();
+  for (let i=rows.length-1;i>=0;i--) {
+    const row=rows[i], {urgent,senderId,channel}=row.notice ?? row;
+    const kind=urgent || senderId==='owner' ? 'owner' : managerId && senderId===managerId ? 'manager' : null;
+    if (!kind) continue;
+    const key=kind+'/'+channel;
+    if ((counts.get(key) ?? 0)>=2) continue;
+    counts.set(key,(counts.get(key) ?? 0)+1);
+    promoted.push(row);
+  }
+  return promoted.length ? [...promoted,...rows.filter(row=>!promoted.includes(row))] : rows;
 }

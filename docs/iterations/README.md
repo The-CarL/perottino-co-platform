@@ -2,7 +2,7 @@
 
 **17 identifiable company delivery attempts, 4 supporting cases and 12 platform iterations** from 26 November through 19 December 2026. We reconstructed these records on 21 December from the surviving evidence.
 
-**Current iteration** · [034 · Employee ownership and delegation](#open-design) is a proposal. No trial has started for that design.
+**Current iteration** · [034 · Employee ownership and delegation](#open-design) is in preparation. No trial has started.
 
 Iteration IDs follow the start of each work period in UTC. Overlapping entries keep their original start dates. Same-day entries follow the documented sequence. H01–H20 preserve earlier references in the bug tracker. The **Attempt** column counts company delivery attempts only.
 
@@ -72,7 +72,7 @@ Iteration IDs follow the start of each work period in UTC. Overlapping entries k
 
 | UTC dates | Attempt | Record | Decision |
 | --- | ---: | --- | --- |
-| 2026-12-21 → 2026-12-27 | — | [034 · Employee ownership and delegation](034-employee-ownership/design.md) | Proposed trial of helper guidance during a product launch, a supplier change and a concurrent question. No assessment has started. |
+| 2026-12-21 → 2026-12-27 | — | [034 · Employee ownership and delegation](034-employee-ownership/design.md) | [Planned assessment](034-employee-ownership/assessment.md) of delivery, responsiveness, helper use and ownership after launch. No trusted receipt yet. |
 
 ## What the team recorded after the trials
 

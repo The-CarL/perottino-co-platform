@@ -6,7 +6,9 @@ Record each new bug here when discovered. Give it a stable ID and capture the ob
 
 ## BUG-001 · CEO redirects the founder to the CEO
 
-**Open · Awaiting owner direction**
+**Open · Awaiting live verification**
+
+2026-12-27 · Carlo authorized this work in [034](docs/iterations/034-employee-ownership/design.md). An ordinary employee email now offers authenticated confirmation and avoids referring the founder back to the same office.
 
 Observed on 2026-12-19 UTC in release `71a93c0`.
 
@@ -25,7 +27,9 @@ The CEO should recognize their own role when explaining that a public email cann
 
 ## BUG-002 · Employees do not recognize the owner by email at their regular addresses
 
-**Open · Awaiting owner direction**
+**Open · Awaiting live verification**
+
+2026-12-27 · Carlo authorized this work in [034](docs/iterations/034-employee-ownership/design.md). Settings now supports exact trusted mailboxes with provider attestation, verified receipt and revocation. Live sender enrollment and proof are outstanding.
 
 Observed on 2026-12-19 UTC in release `71a93c0`.
 
@@ -105,7 +109,9 @@ The client lead reproduced two welcome messages during a single local session wi
 
 ## BUG-007 · CEO acts on urgent owner email without promptly acknowledging it
 
-**Open · Awaiting owner direction**
+**Open · Awaiting live verification**
+
+2026-12-27 · Carlo authorized this work in [034](docs/iterations/034-employee-ownership/design.md). Employees receive acknowledgment guidance and can reply to an addressed change during a helper session. Actual response quality and time remain unmeasured.
 
 Observed on 2026-12-19 UTC in platform release `71a93c0`.
 
@@ -125,7 +131,9 @@ During that interval the owner could not tell from email whether the team had re
 
 ## BUG-008 · Work continues while a manager’s stop messages wait behind earlier conversations
 
-**Open · Awaiting owner direction**
+**Open · Awaiting live verification**
+
+2026-12-27 · Carlo authorized this work in [034](docs/iterations/034-employee-ownership/design.md). Priority previews and bounded claim ordering expose new direction alongside older work. Quiet return and reliable stopping under real load remain unverified.
 
 Observed on 2026-12-19 UTC in platform release `71a93c0`. This concerns delivery to an employee after the CEO relayed a decision. BUG-007 covers the acknowledgment back to the owner.
 

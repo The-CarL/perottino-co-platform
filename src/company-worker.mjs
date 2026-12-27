@@ -314,7 +314,7 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
     return pending;
   }
   const execute=(op,input)=>{signal.throwIfAborted();return command(op,input,signal);};
-  const {agenda,runtimeSettings:polled,...inboxes}=await execute('worker.pulse',{workerId,leaseMs,...(channels && {channels})});
+  const {agenda,runtimeSettings:polled,...inboxes}=await execute('worker.pulse',{workerId,leaseMs,...(employeeSession && {prioritizeDirection:true}),...(channels && {channels})});
   const unit={...inputFor(inboxes),agenda,eventDriven:Boolean(employeeSession),workspaceBase:workspace?.base};
   const source=unit.message?.id ?? unit.mail?.messageId ?? agenda.revision;
   const id=inboxes.turnId ?? digest('employee-turn-v2',actor.id,unit.kind,source);
@@ -403,6 +403,9 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
       }
       if (ctx.agenda) {
         ctx.turnId=id;
+        if (inboxes.linkedReplies) ctx.linkedReplies=inboxes.linkedReplies;
+        const receivedAt=unit.message?.createdAt ?? unit.mail?.createdAt;
+        if (receivedAt && inboxes.latestDirection?.at>receivedAt) ctx.newerDirection=inboxes.latestDirection;
         ctx.resuming=Boolean(inboxes.resume || entry.steps.length || entry.failures || unit.delivery?.attempts>1 || unit.mail?.attempts>1);
       }
       const guidance={ownerVersion:runtimeSettings.ownerVersion,soulVersion:ctx.soul?.version ?? null};
@@ -485,6 +488,10 @@ export async function runCompanyPulse({actor,execute:invoke,decide,browse,signal
                 return {code:error.code,error:hiringErrors.get(error.code)};
               if (error.code==='GROUP_MENTION_UNRESOLVED')
                 return {code:error.code,error:'Message not sent. Check @handles against this group’s members or address them by ID in responders.'};
+              if (decision.op.startsWith('board.') && error.status===409)
+                return {error:'The board changed. Refresh board.get and board.history before another edit.'};
+              if (decision.op.startsWith('board.') && error.status===400)
+                return {error:'Check board IDs, current assignee, status and fields. Titles are up to 300 bytes. Comments are up to 3000 bytes with up to four coworker @handles.'};
               if (decision.op.startsWith('reorg.') && reorgErrors.has(error.code))
                 return {code:error.code,error:reorgErrors.get(error.code)};
               if (decision.op==='employee.fire' && error.status===409)

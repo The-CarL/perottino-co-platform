@@ -220,6 +220,36 @@ function settingValue(key, value) {
 
 const currency = (cents) =>
   new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(cents / 100);
+async function trustedSendersPage(body, token) {
+  const {version,senders}=await api('mail.trust.get');
+  if (token!==revision) return;
+  async function save(action,sender) {
+    await change('mail.trust.'+action,{expectedVersion:version,sender,
+      ...(action==='add' && {providerEnforcesMailbox:true})});
+    dialog.close();
+    await render();
+  }
+  const add=()=>form('Trust an owner mailbox',[
+    sectionNote('This address can direct any employee within their existing permissions. Enroll a mailbox only you control.'),
+    field('Email address',textControl('sender','',{type:'email',max:254})),
+    el('label',{},el('input',{type:'checkbox',required:true}),
+      ' I verified that this provider only lets the mailbox holder send as this address.'),
+  ],'Trust sender',data=>save('add',data.get('sender').trim()));
+  const rows=el('div',{class:'resource-body stack'});
+  rows.append(sectionNote('Send directly to one employee or unique role. New messages must pass SPF, DKIM and DMARC with matching sender and recipient details. Forwarded or ambiguous messages stay ordinary email. Confirm direction by DM from Mailboxes when needed.'));
+  rows.append(sectionNote('This list is private to the owner and survives a company reset. The separate private CEO address continues to work.'));
+  if (!senders.length) rows.append(empty('No trusted direct senders.'));
+  for (const {sender,since} of senders) {
+    const revoke=()=>form('Revoke direct instructions',[
+      sectionNote('Remove '+sender+' from trusted senders? New mail will be ordinary correspondence. Work already underway may continue.'),
+    ],'Revoke sender',()=>save('revoke',sender));
+    rows.append(el('div',{class:'resource-toolbar'},el('strong',{},sender),
+      sectionNote('Trusted since '+date(since)),btn('Revoke',revoke,{'aria-label':'Revoke '+sender})));
+  }
+  rows.append(el('div',{class:'actions'},btn('Add trusted sender',add,{class:'primary'})));
+  body.append(panel('Trusted owner email',rows));
+}
+
 async function settingsPage(token) {
   const tab = routeOption('tab') || 'configuration';
   const tabs = el(
@@ -227,6 +257,7 @@ async function settingsPage(token) {
     { class: 'resource-tabs' },
     ...[
       ['configuration', 'Agent configuration'],
+      ['senders', 'Trusted senders'],
       ['capacity', 'Hiring capacity'],
       ['payments', 'Payment methods'],
       ['costs', 'AWS costs'],
@@ -242,6 +273,7 @@ async function settingsPage(token) {
   );
   const body = el('div', { class: 'stack' });
   content.replaceChildren(tabs, body);
+  if (tab === 'senders') return trustedSendersPage(body,token);
   if (tab === 'payments') return paymentsPage(body, token);
   if (tab === 'costs') return companyCostsPage(body, token);
   if (tab === 'capacity' || tab === 'policy') return body.append(capacityPanel());

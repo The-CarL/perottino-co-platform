@@ -6,7 +6,7 @@ import { nativeCodexModel } from './bedrock-models.mjs';
 const triggers = new Set(['message','mail','pulse','timer','review','blocker','task','goal','other']);
 const tokenFields = ['inputTokens','outputTokens','cachedInputTokens','cacheWriteInputTokens','reasoningOutputTokens'];
 const receiptId = id => typeof id==='string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id);
-const fields = new Set(['callId','parentCallId','usageKind','partial','model','status','activity','trigger','projectId','reasoningEffort','inferenceActivity',...tokenFields]);
+const fields = new Set(['callId','parentCallId','helperRef','startedMs','finishedMs','usageKind','partial','model','status','activity','trigger','projectId','reasoningEffort','inferenceActivity',...tokenFields]);
 const count = n => Number.isSafeInteger(n) && n >= 0 && n <= 1_000_000_000;
 const project = id => typeof id === 'string' && /^p-[0-9a-f]{32}$/.test(id);
 
@@ -37,6 +37,10 @@ function projectOf(context, decision) {
 export function validModelUsage(input) {
   return Object.keys(input).every(key=>fields.has(key)) &&
     receiptId(input.callId) &&
+    (input.helperRef===undefined || (input.usageKind==='subagent' && typeof input.helperRef==='string' && /^[a-f0-9]{24}$/.test(input.helperRef))) &&
+    ((input.startedMs===undefined && input.finishedMs===undefined) ||
+      (Number.isSafeInteger(input.startedMs) && Number.isSafeInteger(input.finishedMs) && input.startedMs>=1_000_000_000_000 &&
+       input.finishedMs<=9_999_999_999_999 && input.finishedMs>=input.startedMs && input.finishedMs-input.startedMs<=86_400_000)) &&
     (input.usageKind==='subagent' ? receiptId(input.parentCallId) && input.parentCallId!==input.callId :
       (input.usageKind===undefined || input.usageKind==='direct') && input.parentCallId===undefined) &&
     (input.partial===undefined || (input.usageKind==='direct' && typeof input.partial==='boolean')) &&
@@ -76,7 +80,8 @@ export async function publishModelUsage(publish, {model,reasoningEffort,inferenc
       ...(inferenceActivities.includes(inferenceActivity) && {inferenceActivity}),...(projectId && {projectId})};
     const parent=measured?.parent;
     const directModel=parent?.model??(knownModel(model)?model:'unknown');
-    const direct={...common,usageKind:'direct',callId:parent?.callId??randomUUID(),
+    const timing=row=>row?.startedMs===undefined ? {} : {startedMs:row.startedMs,finishedMs:row.finishedMs};
+    const direct={...common,...timing(parent),usageKind:'direct',callId:parent?.callId??randomUUID(),
       model:directModel,status:succeeded?'succeeded':'failed',
       ...(reasoningEfforts.includes(reasoningEffort) && {reasoningEffort}),...counters(parent ? parent.usage : result?.usage,directModel)};
     const children=measured?.children??[];
@@ -93,13 +98,13 @@ export async function publishModelUsage(publish, {model,reasoningEffort,inferenc
     // Serialize writes to each employee's daily counters. A child report that
     // fails must neither drop its siblings nor conceal partial coverage.
     for (const child of children) {
-      const row={...common,usageKind:'subagent',parentCallId:direct.callId,callId:child.callId,
+      const row={...common,...timing(child),...(child.helperRef && {helperRef:child.helperRef}),usageKind:'subagent',parentCallId:direct.callId,callId:child.callId,
         model:child.model,...(reasoningEfforts.includes(child.reasoningEffort) && {reasoningEffort:child.reasoningEffort}),
         status:child.failed?'failed':'succeeded',...counters(child.usage,child.model)};
       add(row);
       subagentTokens+=row.inputTokens+row.outputTokens;
       operationEvent('model.subagent',{agent_id:context.agent?.id,work_id:context.turnId,
-        callId:row.callId,parentCallId:direct.callId,model:row.model,reasoningEffort:row.reasoningEffort,
+        callId:row.callId,parentCallId:direct.callId,helperRef:row.helperRef,model:row.model,reasoningEffort:row.reasoningEffort,
         subagentTokens:row.inputTokens+row.outputTokens});
       if (failures>=2 || performance.now()>=deadline) { partial=true; continue; }
       try { await publish?.(row); failures=0; }

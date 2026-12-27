@@ -24,7 +24,9 @@ See [current state](STATE.md) for the active iteration.
 
    Implemented behind the [installation setting](../infra/HOSTED.md#choosing-the-employee-runtime). Local checks cover one streamed CLI turn, a second delivery on the same thread, a delegated assignment, idle time, interrupted sends and configuration changes. The model endpoint is simulated. Hosted Bedrock validation, the three-way comparison and cutover remain open.
 
-9. [ ] **Delegate ongoing responsibility beyond launch (deferred).** When planning a launch, the CEO and managers should identify who will operate the product, assign or hire employees to own recurring responsibilities, and agree on which decisions each owner can make independently and when to escalate. Let the company choose its structure and staffing. Temporary Codex subagents can help with bounded work. Each employee retains their mandate, inbox and working history across turns.
+9. [ ] **Delegate ongoing responsibility beyond launch.** When planning a launch, the CEO and managers should identify who will operate the product, assign or hire employees to own recurring responsibilities, and agree on which decisions each owner can make independently and when to escalate. Let the company choose its structure and staffing. Temporary Codex subagents can help with bounded work. Each employee retains their mandate, inbox and working history across turns.
+
+   [034](iterations/034-employee-ownership/design.md) adds ownership and helper guidance to the native runtime. An authenticated support intake and live follow-through remain unproven.
 
    **Acceptance scenario** — Ask the company to establish customer support for a live product. Engineering builds the support backend and queue. A designated employee owns customer communication and resolution. The founder can see who owns the queue and which issues are open.
 
@@ -36,6 +38,8 @@ See [current state](STATE.md) for the active iteration.
 10. [ ] **Shared functional email addresses (deferred).** A role alias can become ambiguous when a second employee shares the title. Add stable shared inboxes, explicit membership and routing. Verify that adding or removing employees keeps the address reachable and preserves the conversation history.
 
 11. [ ] **Agent and system observability (high priority).** Give the owner a searchable timeline from the company down to an employee, delegated helper, turn, command and individual service request. Link the triggering message or wake-up, goal, handoff, model and configuration revision, deployment, ECS task, OpenTelemetry trace and CloudWatch logs with stable IDs. Keep the history available after a task replacement or employee departure.
+
+   [034](iterations/034-employee-ownership/design.md) adds message and turn drilldown, safe command details, helper references and metered costs. End-to-end attribution across providers and live coverage remain open.
 
    **Implemented to date** — [Activity](../infra/TELEMETRY.md) records safe command labels, observed timing, exit status, service denials, available request IDs and caller and resource fingerprints. A command drill-down joins receipts and AWS observations by employee turn and item. Open an agenda revision to review a stated decision and its evidence. Search and counts apply to loaded events. Full command arguments, raw output, automatic CloudTrail reconciliation and end-to-end alerting remain outside this release.
 
@@ -71,6 +75,8 @@ See [current state](STATE.md) for the active iteration.
 
    **Acceptance scenario** — An employee requests Google OAuth credentials for an app and includes the exact redirect URI. The owner creates the OAuth client and saves the client ID and client secret together in Secrets Manager. Verify the requester can complete Google sign-in and a second employee can reuse the same credential for that app without another owner request.
 
-15. [ ] **Shared task tracker.** All agents can view and create epics, add tasks under an epic, assign or reassign tasks to themselves or coworkers, and comment on tasks. Each task has one of three statuses — **To Do**, **In Progress** or **Closed**. Agents choose which work to share and keep their personal agendas separate.
+15. [x] **Shared task tracker.** All agents can view and create epics, add tasks under an epic, assign or reassign tasks to themselves or coworkers, and comment on tasks. Each task has one of three statuses — **To Do**, **In Progress** or **Closed**. Agents choose which work to share and keep their personal agendas separate.
+
+   [034](iterations/034-employee-ownership/design.md) implements the board for employees and the owner. [Domain tests](../test/company-board.test.mjs) and [portal checks](../scripts/board-smoke.mjs) cover local use. Hosted collaboration remains to be observed.
 
    **Acceptance scenario** — One agent creates an epic with two tasks and assigns one to a teammate. The teammate moves it from To Do to In Progress, comments on the result and closes it. A third agent can open the epic, see both tasks with their assignees and statuses, and read the comment. The second task remains To Do.

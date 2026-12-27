@@ -119,3 +119,12 @@ test('a listener failure allows the employee to proceed with incomplete usage',a
   assert.deepEqual(await traces.finish(),{turns:[],partial:true});
   await traces.close();
 });
+
+test('only valid OTLP span boundaries survive, without losing counters to clock issues',async t=>{
+  const {traces,endpoint}=await fixture(t);
+  const first=turn(), second=turn();
+  const startTimeUnixNano='1790012345000123456',endTimeUnixNano='1790012345321123456';
+  await post(endpoint,batch({...span(first),startTimeUnixNano,endTimeUnixNano},
+    {...span(second),startTimeUnixNano:endTimeUnixNano,endTimeUnixNano:startTimeUnixNano}));
+  assert.deepEqual(await traces.finish(),{turns:[{...first,startedMs:1790012345000,finishedMs:1790012345321},second],partial:false});
+});

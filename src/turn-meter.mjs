@@ -8,6 +8,13 @@ function receipt({threadId,turnId}) {
   return [hash.slice(0,8),hash.slice(8,12),hash.slice(12,16),hash.slice(16,20),hash.slice(20,32)].join('-');
 }
 
+// Pseudonym shared by the SDK callback and the metered helper. Never export a
+// provider thread ID, the assignment, result or collaboration state.
+export function helperRef(threadId) {
+  if (typeof threadId==='string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(threadId))
+    return createHash('sha256').update('helper-v1/'+threadId).digest('hex').slice(0,24);
+}
+
 const fields=['input_tokens','output_tokens','cached_input_tokens','cache_write_input_tokens','reasoning_output_tokens'];
 // The pinned CLI reports a cumulative parent summary on resume. Falling back
 // to the full summary would charge every preceding decision again.
@@ -65,6 +72,7 @@ export async function openTurnMeter(traces) {
         if (seen.has(callId)) continue;
         seen.add(callId);
         const row={callId,usage,model,reasoningEffort};
+        if (turn.startedMs!==undefined) Object.assign(row,{startedMs:turn.startedMs,finishedMs:turn.finishedMs});
         if (threadId===parentId) {
           if (parent) incomplete=true;
           else parent=row;
@@ -73,6 +81,7 @@ export async function openTurnMeter(traces) {
           if (remaining>1) expected.set(threadId,remaining-1);
           else expected.delete(threadId);
           if (failed.has(threadId)) row.failed=true;
+          row.helperRef=helperRef(threadId);
           children.push(row);
         }
       }

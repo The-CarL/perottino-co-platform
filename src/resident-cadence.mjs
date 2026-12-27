@@ -85,7 +85,7 @@ export function watchTurn({actor,workerId,turn,command,signal,abort,settings,now
   const started=now();
   let stale=false, inbox, lastProgress=started;
   const activeCommands=new Set();
-  const partial={};
+  const partial={}, detected=new Set();
   function repeat(delay,action,immediate=false) {
     jobs.push((async()=>{
       try {
@@ -136,7 +136,7 @@ export function watchTurn({actor,workerId,turn,command,signal,abort,settings,now
       if (turn.guidance && !stale) stale=(await call('journal.guidance',turn)).stale;
     });
     if (settings.inboxAwareness!==false) {
-      if (workspace) onInbox?.({active:true});
+      if (workspace) onInbox?.({active:true,turnId:turn.id});
       const clock=pollClock ?? inboxClock();
       if (!pollClock) clock.checked(Object.keys(channels),started);
       repeat(()=>Math.max(1,clock.next(settings)-now()),async()=>{
@@ -158,11 +158,19 @@ export function watchTurn({actor,workerId,turn,command,signal,abort,settings,now
             unavailable:result.unavailable?.includes(name),more:result.more,checkedAt};
         }
         const messages=Object.values(partial).flatMap(x=>x.messages);
-        inbox={checkedAt,messages,urgent:messages.some(m=>m.urgent),
+        inbox={turnId:turn.id,checkedAt,messages,urgent:messages.some(m=>m.urgent),
           unread:Object.fromEntries(Object.keys(partial).map(k=>[k,partial[k].unread])),
           unavailable:Object.keys(partial).filter(k=>partial[k].unavailable),
           more:Object.values(partial).some(x=>x.more)};
         if (workspace) onInbox?.(inbox);
+        // A poll is not a read. Record only newly noticed priority items,
+        // without blocking the independent lease renewal loop.
+        if (workspace && onInbox) await Promise.all(messages.filter(m=>m.urgent && !detected.has(m.messageId)).slice(-3).map(async m=>{
+          try {
+            const result=await call('worker.presented',{action:'detect',turnId:turn.id,messageId:m.messageId});
+            if (result?.recorded) detected.add(m.messageId);
+          } catch { /* A later poll can retry. */ }
+        }));
       });
     }
   }

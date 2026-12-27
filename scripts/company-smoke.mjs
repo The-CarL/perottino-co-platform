@@ -12,6 +12,7 @@ import { createStore } from '../src/store.mjs';
 import { makeSqliteRecords } from '../src/foundation-records.mjs';
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright-core';
+import { checkBoard, checkBoardMobile } from './board-smoke.mjs';
 import { checkCostReport } from './cost-report-smoke.mjs';
 import { checkPortalFileLinks } from './portal-links-smoke.mjs';
 import {
@@ -288,6 +289,7 @@ export async function runCompanySmoke() {
     await page.getByRole('heading', { name: 'Decision journal' }).waitFor();
     await nav(page, 'dashboard');
     await snapshot(page, 'desktop-dashboard');
+    await checkBoard({page,nav});
     const sourceProject = await checkProjectCreation({
       page,
       nav,
@@ -356,6 +358,7 @@ export async function runCompanySmoke() {
 
     const second = await openPage(await startServer(), { width: 390, height: 844 }, '/chat');
     const mobile = second.page;
+    await checkBoardMobile({page:mobile,nav});
     await checkHandoffAndCapacity({ page: mobile, nav });
     await checkBrowserControl({ page: mobile, nav });
     await nav(mobile, 'messages');

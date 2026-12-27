@@ -24,6 +24,11 @@ export async function startWorkspaceRuntime({ base, employeeId, signal, inbox })
   const clients = new Set();
   let active, draining, closing, tools, allowed = false, boundInbox = false;
 
+  let latestDirection;
+  function noticeInbox(value) {
+    latestDirection=value?.messages?.filter(message=>message.urgent).sort((a,b)=>b.at.localeCompare(a.at))[0];
+  }
+
   function inside(directory) {
     const actual = realpathSync(directory);
     if (actual !== root && !actual.startsWith(root + path.sep)) throw new Error('Run from your workspace.');
@@ -97,7 +102,10 @@ export async function startWorkspaceRuntime({ base, employeeId, signal, inbox })
             return client.end(JSON.stringify({error:'Only the employee parent thread can run company commands. Return findings to the parent.'}));
           client.setTimeout(120_000);
           const result = await turn.call(op,input,client);
-          const response = JSON.stringify({result});
+          const notice=latestDirection?.messageId;
+          const changed=notice && turn.lastNotice!==notice;
+          if (changed) turn.lastNotice=notice;
+          const response = JSON.stringify({result,...(changed && {pendingDirection:true})});
           if (Buffer.byteLength(response) > 256 * 1024) throw new Error('Response too large.');
           client.end(response);
         } catch {
@@ -213,6 +221,6 @@ export async function startWorkspaceRuntime({ base, employeeId, signal, inbox })
     await chmod(socket,0o600);
     signal?.addEventListener('abort',abort,{once:true});
     signal?.throwIfAborted();
-    return {path:root,base:path.dirname(root),socket,setEnabled,bindCompanyTools,close};
+    return {path:root,base:path.dirname(root),socket,setEnabled,bindCompanyTools,noticeInbox,close};
   } catch (error) { await close(); throw error; }
 }

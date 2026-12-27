@@ -1,3 +1,4 @@
+import { recordPresentation, priorReplies } from './inbox-observation.mjs';
 import {currentPulse, pulseStatus} from './employee-pulse.mjs';
 import { activityTimeline, recordNativeActivity } from './company-activity.mjs';
 import { companyCommunications, readCompanyMessage } from './company-communications.mjs';
@@ -20,6 +21,7 @@ import { createOperations } from './owner-operations.mjs';
 import { createSettings } from './company-settings.mjs';
 import { createKnowledge } from './company-knowledge.mjs';
 import { createGovernance } from './company-governance.mjs';
+import { executeBoard } from './company-board.mjs';
 import { executeReorg } from './company-reorg.mjs';
 import { handoffDirection } from './reorg-direction.mjs';
 import { createCompanyMail } from './company-mail.mjs';
@@ -177,6 +179,7 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       requireOwner(actor);
       return {links:adapters.observability ?? null};
     }
+    if (op.startsWith('board.')) return executeBoard({actor,op,input,records,store,getRun,projects,reorgContext});
     if (op.startsWith('reorg.')) return executeReorg({actor,op,input,records,store,getRun,reorgContext});
     if (op.startsWith('cost.')) return costs.execute(actor,op,input);
     if (op === 'directory' || op === 'directory.list') {
@@ -247,7 +250,7 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       const page = await records.list('company-events',opts);
       return {events:page.items.map(value),...(page.next && {next:page.next})};
     }
-    if (op === 'activity.timeline') return activityTimeline({actor,input,records,getRun});
+    if (op === 'activity.timeline') return activityTimeline({actor,input,records,getRun,rateCard:adapters.rateCard});
     if (op === 'activity.record') return recordNativeActivity({actor,input,records});
     if (op === 'activity.list') { requireOwner(actor); return activity(input); }
     if (op.startsWith('employee.') && /^(hire|fire|pause|resume)$/.test(op.slice(9))) {
@@ -297,7 +300,7 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       if (!await records.transact(eventRows('admin.unread.read',{actor},randomUUID())))
         throw problem(503,'Could not record administrative access.');
       return {unread:await Promise.all(ids.map(async employeeId=>{
-        const {unread,more,unavailable}=await inbox.peek(employeeId);
+        const {unread,more,unavailable}=await inbox.peek(employeeId,undefined,people.find(person=>person.id===employeeId)?.managerId);
         return {employeeId,...unread,more,unavailable};
       }))};
     }
@@ -305,10 +308,14 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       requireAgent(actor);
       return workspaceCheckpoint(records,adapters.blobs,actor,op,input);
     }
+    if (op === 'worker.presented') {
+      requireAgent(actor);
+      return recordPresentation(records,inbox,caller,input);
+    }
     if (op === 'worker.peek') {
       requireAgent(actor);
       if (Object.keys(input).some(key=>key!=='channels')) throw problem(400,'Invalid personal inbox request.');
-      return inbox.peek(actor,inboxChannels(input));
+      return inbox.peek(actor,inboxChannels(input),caller.managerId);
     }
     if (op === 'worker.renew') {
       requireAgent(actor);
@@ -328,14 +335,23 @@ export function createCompanyService({ records, store, employeeLimit = store.emp
       }
       const {activeTurn,pollOrder}=row ?? {};
       const channels=inboxChannels(input);
-      const options = {workerId,leaseMs,channels};
-      const response={agenda:snapshot,runtimeSettings};
+      const options = {workerId,leaseMs,channels,managerId:caller.managerId};
+      const response={agenda:snapshot,runtimeSettings,
+        ...(input.prioritizeDirection && pollOrder?.latestDirection && {latestDirection:pollOrder.latestDirection})};
       const blocked={...response,waitingForDelivery:true};
       if (row?.activeLease?.expiresAt>Date.now()) return {...blocked,retryAt:row.activeLease.expiresAt};
       const retryAt=()=>Date.now()+Math.min(30,runtimeSettings.settings.pulseSeconds ?? 30)*1000;
-      const poll=(channel,source)=>pollChannel(records,actor,channel==='chat'?'inbox':'mail',()=>
-        (channel==='chat'?conversations:mail).claimForPulse(actor,options,source,
-          (token,expiresAt)=>agenda.reserve(actor,row,channel,token,expiresAt)));
+      const poll=async(channel,source)=>{
+        const result=await pollChannel(records,actor,channel==='chat'?'inbox':'mail',()=>
+          (channel==='chat'?conversations:mail).claimForPulse(actor,{...options,
+            prioritizeDirection:input.prioritizeDirection===true && !pollOrder?.oldestNext?.[channel]},source,
+            (token,expiresAt,direction,expedited)=>agenda.reserve(actor,row,channel,token,expiresAt,direction,expedited)));
+        if (input.prioritizeDirection && result.delivery && (!result.delivery.external || result.delivery.trustedOwner)) {
+          const replies=await priorReplies(records,actor,result.delivery.messageId);
+          if (replies.length) response.linkedReplies=replies;
+        }
+        return result;
+      };
       const resume=(source,result,turnId,revision,receipt)=>({...response,[source.channel==='chat'?'inbox':'mail']:result,
         resume:true,turnId,originalRevision:revision ?? snapshot.revision,...(receipt && {postReceipt:receipt})});
       if (activeTurn) {

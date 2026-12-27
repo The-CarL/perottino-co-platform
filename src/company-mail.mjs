@@ -1,16 +1,19 @@
+import { previewTime } from './inbox-observation.mjs';
+import { directionsFirst } from './resident-inbox.mjs';
 import { deliveryBudget } from './foundation-records.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { eventRows } from './company-events.mjs';
 import { inCompanyRun } from './company-run.mjs';
 import { isChiefExecutive } from './executive.mjs';
 import { commitClaim } from './inbox-health.mjs';
+import { currentOwnerTrust, directMailRoutes, ownerMailSettings } from './owner-mail-trust.mjs';
 
 export const mailHash = (...values) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 export const failMail = (status, message) => Object.assign(new Error(message), { status });
 export const mailValue = row => { const { pk, sk, version, ...data } = row; return data; };
 export const writeMail = (pk, sk, value, expect = null) => ({ pk, sk, value, expect });
 export function mailActivity(kind,message,actor,employeeId,status,reasonCode) {
-  return eventRows(kind,{actor,employeeId,threadId:message.threadId,messageId:message.id,status,reasonCode},
+  return eventRows(kind,{actor,employeeId,threadId:message.threadId,messageId:message.id,replyTo:message.replyTo,status,reasonCode},
     [message.id,message.attempts??0,status].join('/'));
 }
 const keyPattern = /^[a-f0-9]{64}$/;
@@ -163,8 +166,9 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
         createdAt:current?.createdAt??at,updatedAt:new Date(updated).toISOString()};
       const status=direction==='outbound'?'queued':direction==='inbound'?'received':'delivered';
       const msg={id,threadId,requestHash,seq,from,to,sender:sender??null,recipient:recipient??null,subject,text,direction,status,createdAt:at,
-        ...(pinned?.length && {attachments:pinned}),inReplyTo:args.inReplyTo??null,references:args.references??[],rfcMessageId:args.rfcMessageId??null,
-        trustedOwner:Boolean(args.trustedOwner),ownerReplyRoute:Boolean(args.ownerReplyRoute),canReply:args.canReply!==false};
+        ...((args.replyTo ?? args.anchor) && {replyTo:args.replyTo ?? args.anchor}),...(pinned?.length && {attachments:pinned}),inReplyTo:args.inReplyTo??null,references:args.references??[],rfcMessageId:args.rfcMessageId??null,
+        trustedOwner:Boolean(args.trustedOwner),...(args.directGrant && {directGrant:args.directGrant}),
+        ownerReplyRoute:Boolean(args.ownerReplyRoute),canReply:args.canReply!==false};
       const changes=[writeMail('mail-messages',id,msg),writeMail('mail-threads',threadId,thread,current?.version??null),
         writeMail('mail-thread#'+threadId,sk,{id}),
         ...mailActivity(direction==='outbound'?'mail.queued':'mail.received',msg,args.actor,recipient??sender,status)];
@@ -213,7 +217,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     const chief=roster.find(person=>person.desiredState!=='fired' && isChiefExecutive(person));
     return append({id,runId:chief?.id,actor:input.trustedOwner===true?'owner':'external',requestHash:mailHash(input.providerId,employee.id,from,subject,text),...attachmentFields(input),...linked,from,to,subject,text,members:[employee.id],
       recipient:employee.id,direction:'inbound',contact:from,rfcMessageId:rfcId(input.rfcMessageId),inReplyTo:refs.at(-1),references:refs,
-      trustedOwner:input.trustedOwner===true,allowThreading:input.allowThreading!==false,canReply:input.canReply!==false,notify:input.notify!==false});
+      directGrant:input.directGrant,trustedOwner:input.trustedOwner===true,allowThreading:input.allowThreading!==false,canReply:input.canReply!==false,notify:input.notify!==false});
   }
   async function send(actor,op,input,completion) {
     const employeeId=actor==='owner'?input.employeeId:actor;
@@ -264,9 +268,9 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       return attachments.resolve(actor,input.attachments);
     } : undefined;
     const result=await append({id,actor,resolveAttachments,requestHash:mailHash(op,input.to??null,input.threadId??null,input.messageId??null,subject,text,...fingerprint),
-      threadId:thread?.id,from,to:target,subject,text,members:peer?[employeeId,peer.id].sort():[employeeId],
+      threadId:thread?.id,replyTo:anchor?.id,from,to:target,subject,text,members:peer?[employeeId,peer.id].sort():[employeeId],
       sender:employeeId,recipient:peer?.id,direction:peer?'internal':'outbound',contact:peer?null:target,references:refs,inReplyTo:refs.at(-1),
-      notify:!completion || completion.agenda,ownerReplyRoute:!peer && isChiefExecutive(user) && (anchor?.trustedOwner || anchor?.ownerReplyRoute),rfcMessageId:peer?'<'+id+'@'+domain+'>':null},completion);
+      notify:!completion || completion.agenda,ownerReplyRoute:!peer && isChiefExecutive(user) && !anchor?.directGrant && (anchor?.trustedOwner || anchor?.ownerReplyRoute),rfcMessageId:peer?'<'+id+'@'+domain+'>':null},completion);
     if(!peer && transport?.localCapture) {
       const {dispatchCompanyMail}=await import('./company-mail-outbox.mjs');
       await dispatchCompanyMail({records,store,domain,transport,attachments,now});
@@ -280,18 +284,19 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     return {channel:'mail',threadId:msg.threadId,messageId:msg.id,at:msg.createdAt,
       urgent:msg.trustedOwner===true,...(msg.direction==='internal' && {senderId:msg.sender})};
   }
-  async function peek(actor,limit) {
+  async function peek(actor,limit,managerId) {
     const page=await records.list('mail-inbox#'+actor,{limit:100,budget:deliveryBudget()});
     const pending=page.items.filter(delivery=>!(delivery.until>now()));
-    pending.sort((a,b)=>Number(b.notice?.urgent===true)-Number(a.notice?.urgent===true));
-    const messages=await Promise.all(pending.slice(0,limit+1).map(async delivery=>
-      delivery.notice ?? notice(await deliveryMessage(actor,delivery))));
+    const messages=await Promise.all(directionsFirst(pending,managerId).slice(0,limit+1).map(async delivery=>{
+      const item=delivery.notice ?? notice(await deliveryMessage(actor,delivery));
+      return managerId && item.senderId===managerId ? {...item,urgent:true} : item;
+    }));
     return {messages,more:Boolean(page.next) || pending.length>limit};
   }
   async function deliveryMessage(actor,delivery) {
     const msg=await records.get('mail-messages',delivery.messageId);
     if(!msg||msg.recipient!==actor) throw failMail(409,'Inconsistent mail delivery.');
-    return msg;
+    return currentOwnerTrust(records,msg);
   }
   async function work(actor,op,input,{checkpoint,durable=false,source,reserve,release=[]}={}) {
     if(actor==='owner') throw failMail(403,'Employee mail delivery requires a worker.');
@@ -302,7 +307,10 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       const budget=deliveryBudget();
       return mailRetry(async()=>{
         if(!source && !budget.available()) return {delivery:null};
-        const d=source ? await records.get(pk,source.deliveryId) : (await records.list(pk,{limit:1,budget})).items[0];
+        const priority=durable && input.prioritizeDirection;
+        const items=source ? [] : (await records.list(pk,{limit:priority?100:1,budget})).items;
+        const d=source ? await records.get(pk,source.deliveryId)
+          : (priority ? directionsFirst(items,input.managerId) : items)[0];
         if(!d || d.until>now()) return {delivery:null};
         const msg=await deliveryMessage(actor,d);
         if(!durable && !d.durable && d.attempts>=3) {
@@ -313,7 +321,9 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
         const token=randomUUID(),expires=now()+lease;
         if(await commitClaim(records,[writeMail(pk,d.sk,{...mailValue(d),until:expires,token,attempts:d.attempts+1,
             claimedAt:new Date(now()).toISOString(),...(durable && {durable:true})},d.version),
-            ...(reserve ? [reserve(token,expires)] : [])]))
+            ...(reserve ? [reserve(token,expires,
+              msg.trustedOwner || (input.managerId && msg.direction==='internal' && msg.sender===input.managerId)
+                ? {channel:'mail',messageId:msg.id,threadId:msg.threadId,at:msg.createdAt} : null,source ? undefined : d!==items[0])] : [])]))
           return {delivery:{id:d.sk,token,threadId:msg.threadId,messageId:msg.id,createdAt:msg.createdAt,from:msg.from,to:msg.to,subject:msg.subject,text:msg.text,...attachmentFields(msg),
             senderId:msg.sender,external:msg.direction==='inbound',trustedOwner:msg.trustedOwner,canReply:msg.canReply && (msg.direction!=='inbound'||outbound!=='disabled')}};
       });
@@ -345,6 +355,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       return {ok:true};
     }
     const done=[writeMail(pk,d.sk,null,d.version),writeMail('mail-finished#'+actor,d.sk,{token:d.token,...outcome,
+      ...(checkpoint && input.turnId && {turnId:input.turnId}),
       ...(checkpoint && input.turnInputAt && {turnInputAt:input.turnInputAt})}),
       ...(checkpoint ? checkpoint({threadId:msg.threadId,messageId:msg.id}) : [])];
     if(input.replyText!==undefined) {
@@ -357,16 +368,18 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
   async function canUseSource(actor,source) {
     try {
       const thread=await threadFor(actor,source.threadId);
-      const m=await records.get('mail-messages',source.messageId);
+      const m=await currentOwnerTrust(records,await records.get('mail-messages',source.messageId));
       return Boolean(m && m.threadId===thread.id && m.direction==='inbound' && m.trustedOwner && (actor==='owner' || m.recipient===actor));
     } catch(error) { if(error.status===404) return false;throw error; }
   }
-  async function routesForReceipt(id,routes) {
+  async function routesForReceipt(id,routes,proof) {
     if(!/^[a-zA-Z0-9-]{1,200}$/.test(id)) throw failMail(400,'Invalid SES receipt ID.');
     return mailRetry(async()=>{
       const row=await records.get('mail-routing',id);
       if(row) return row.routes;
-      if(await records.transact([writeMail('mail-routing',id,{routes})])) return routes;
+      const direct=await directMailRoutes(records,routes,proof);
+      const frozen=direct?.routes ?? routes;
+      if(await records.transact([writeMail('mail-routing',id,{routes:frozen}),...(direct?.checks ?? [])])) return frozen;
     });
   }
   async function ownerRead(kind,ids) {
@@ -383,8 +396,8 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     // Suppressed mail and some older records have no worker delivery.
     if (!row) return;
     const status=pending ? (pending.until>now() ? 'working' : 'queued') : done ? 'done' : msg.processingStatus || 'failed';
-    return [{recipientId,status,queuedAt:msg.createdAt,...(Number.isInteger(row.attempts) && {attempts:row.attempts}),
-      ...(row.claimedAt && {claimedAt:row.claimedAt}),...(row.turnInputAt && {turnInputAt:row.turnInputAt}),
+    return [{recipientId,status,queuedAt:msg.createdAt,...await previewTime(records,recipientId,msg.id),...(Number.isInteger(row.attempts) && {attempts:row.attempts}),
+      ...(row.claimedAt && {claimedAt:row.claimedAt}),...(row.turnId && {turnId:row.turnId}),...(row.turnInputAt && {turnInputAt:row.turnInputAt}),
       ...(row.finishedAt && {finishedAt:row.finishedAt})}];
   }
   async function inspectMessage(event,run,lookup,admin=false) {
@@ -416,6 +429,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
     },
     finishWithAgenda:(actor,input,changes)=>work(actor,'mail.finish',input,{checkpoint:changes}),
     async execute(actor,op,input={}) {
+    if(op.startsWith('mail.trust.')) return ownerMailSettings({records,actor,domain,op,input,address:mailAddress,now});
     if(op==='mail.list') {
       const employeeId=actor==='owner'?(input.employeeId??'owner'):actor;
       if(actor!=='owner'&&input.employeeId!==undefined&&input.employeeId!==actor) throw failMail(403,'Private employee mailbox.');
@@ -445,7 +459,7 @@ export function createCompanyMail({records,store,getRun,domain='company.invalid'
       }
       if(actor==='owner') await ownerRead('admin.mail.thread.read',{threadId:thread.id});
       const page=await records.list('mail-thread#'+thread.id,opts);
-      const messages=await Promise.all(page.items.map(i=>records.get('mail-messages',i.id)));
+      const messages=await Promise.all(page.items.map(async i=>currentOwnerTrust(records,await records.get('mail-messages',i.id))));
       return {domain,outbound,thread:publicThread(thread),messages:messages.map(publicMessage),...(page.next&&!input.throughMessageId&&{next:page.next})};
     }
     if(['mail.send','mail.reply'].includes(op)) return send(actor,op,input);

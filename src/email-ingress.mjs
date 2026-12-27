@@ -10,6 +10,7 @@ import PostalMime, { addressParser } from 'postal-mime';
 import { createCloudStore } from './cloud-store.mjs';
 import { makeDynamoRecords } from './foundation-records.mjs';
 import { createCompanyMail, mailAddress, mailRoute, rfcId } from './company-mail.mjs';
+import { directMailProof } from './owner-mail-trust.mjs';
 
 const inlineMailBytes = 150 * 1024;
 // SES accepts raw messages of up to 40 MB for S3 delivery. Keep the text of accepted
@@ -111,8 +112,14 @@ export function createEmailIngress({store,mail,mailForChief,domain,topicArn,read
       // Freeze alias ownership on first processing, including an unknown recipient. An SNS
       // retry after a promotion or hire must not deliver old correspondence to a new holder.
       const snapshot=[...recipients].map(([employeeId,route])=>({employeeId,...route}));
+      const messageId=header(mime,'message-id').length===1 && !/owner-[a-z2-7]{52}/i.test(mime.messageId??'') ? rfcId(mime.messageId) : null;
+      const toLines=header(mime,'to');
+      const addresses=toLines.length===1 ? addressParser(toLines[0].value) : [];
+      const direct=directMailProof({mime,from:singleFrom,envelope,recipients:proof.recipients,proof,auto,receivedAt,messageId,
+        appointedAt:appointment,hiredAt:Date.parse(directory.find(p=>p.id===snapshot[0]?.employeeId)?.createdAt),
+        to:addresses.length===1 && !addresses[0].group ? address(addresses[0].address) : null});
       let routes;
-      try { routes=mailbox.routesForReceipt ? await mailbox.routesForReceipt(item.mail.messageId,snapshot) : snapshot; }
+      try { routes=mailbox.routesForReceipt ? await mailbox.routesForReceipt(item.mail.messageId,snapshot,direct) : snapshot; }
       catch(error) {
         if(error.code!=='FOUNDATION_GUARD_DENIED') throw error;
         ignore('company_inactive');continue;
@@ -120,7 +127,6 @@ export function createEmailIngress({store,mail,mailForChief,domain,topicArn,read
       if(!routes.length){ignore('unknown_recipient');continue;}
       const refs=[...new Set([...header(mime,'references'),...header(mime,'in-reply-to')]
         .flatMap(h=>h.value.match(/<[^<>\s]{1,252}>/g)??[]).filter(v=>rfcId(v)&&!/owner-[a-z2-7]{52}/i.test(v)))].slice(-10);
-      const messageId=header(mime,'message-id').length===1 && !/owner-[a-z2-7]{52}/i.test(mime.messageId??'') ? rfcId(mime.messageId) : null;
       const subject=clean(mime.subject,250).replace(/[\r\n]/g,' ')||'(no subject)';
       let text=clean(mime.text,12000)||'[Message has no plain-text part.]';
       let attached=[];
@@ -141,6 +147,7 @@ export function createEmailIngress({store,mail,mailForChief,domain,topicArn,read
         const scrub=s=>s.replace(/owner-[a-z2-7]{52}(?:@[-.a-z0-9]+)?/gi,'[private owner address]');
         try {
           const receipt=await mailbox.receive({employeeId:rcpt.employeeId,to:rcpt.to,from,subject:scrub(subject),text:scrub(text),providerId:item.mail.messageId,
+            ...(rcpt.directGrant && {directGrant:rcpt.directGrant}),
             ...(attached.length && {attachments:attached}),rfcMessageId:messageId,references:refs,trustedOwner:rcpt.trustedOwner,canReply:!auto,allowThreading:Boolean(authenticatedSender),
             notify:!auto && Boolean(authenticatedSender)});
           operationEvent('mail.ingress',{agentId:rcpt.employeeId,messageId:receipt?.messageId,threadId:receipt?.threadId,

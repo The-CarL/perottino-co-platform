@@ -71,6 +71,7 @@ if (!args.length || args[0] === 'help' || args[0] === '--help') {
       });
     });
     if (reply.error) throw new Error(reply.error);
+    if (company && reply.pendingDirection) console.error('New direction may be waiting. Check employee-inbox list before continuing.');
     if (company && (reply.result?.ok === false || reply.result?.error)) process.exitCode = 1;
     console.log(company && args[1] === 'help' && typeof reply.result === 'string'
       ? reply.result : JSON.stringify(reply.result));

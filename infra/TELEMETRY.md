@@ -56,6 +56,12 @@ The reporting path has no spending controls. If a callback fails, the worker emi
 
 ## Employee activity timeline
 
+In Communications, inspect one delivery and follow its message and turn links into Activity. A poll can detect a priority message during work. Listing its metadata, opening its body, passing it to the model on a subsequent turn and completing the delivery are separate observations. None alone demonstrates understanding, a substantive reply or a verified external effect. Linked replies show what the sender attempted. Check provider receipts and the resulting product independently.
+
+The owner can inspect a turn’s sanitized command details, duration, result, any observed service denials, related helper activity and metered model calls. Review the employee’s recorded decision and next step alongside this evidence. A successful shell exit can include failed AWS calls. A helper can remain open without doing work. Observed call times and pseudonymous references help assess overlap. Missing events and unknown prices stay unknown. Estimates include measured helpers once. Compare tagged spend in Costs separately, checking billing lag and overlap.
+
+These links accumulate prospectively. Older assessments have no backfill. The company store retains the indexes until a scoped reset. Owner detail reads create audit events. Raw arguments, message text, unrestricted paths, credentials, private prompts and hidden reasoning stay out of these events. Use CloudWatch for platform diagnostics under its separate retention policy.
+
 The owner’s Activity view reads the company’s DynamoDB table. Each personal turn has a stable ID. Opening the turn shows linked business events, broker tool receipts and observed native actions across employee process replacements. Filter by employee, event kind, outcome or time. Turn lookups use their own chronological partition. Other filters read bounded pages of the company event partition, including compatible historical records. The response cursor belongs to the original run and filters.
 
 Filter Activity by `native.subagent` to see Codex helper operations under the parent employee’s turn. The action and status describe the SDK call. A completed spawn confirms the helper started. Only the parent can report the verified work. The callback omits prompts, child thread identifiers, private state and answers.

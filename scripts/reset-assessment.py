@@ -45,6 +45,9 @@ def target(pk, sk):
         return False
     elif pk == "V2#settings" and (sk == "company" or sk.startswith("role#")):
         return False
+    elif pk == "V2#mail-references" and sk == "owner-direct-v1":
+        # Explicit owner enrollment survives an assessment like other company settings.
+        return False
     elif pk in {"V2#governance:policy", "V2#billing:readers"} and sk in {"company", "owner"}:
         return False
     elif pk in {"DIRECTORY", "FACTORY#ROSTER"} or pk.startswith(("V2#", "AGENT#")):

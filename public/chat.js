@@ -16,6 +16,7 @@ const sections = {
   files: 'Files',
   settings: 'Settings',
   projects: 'Projects',
+  board: 'Shared board',
   mail: 'Mailboxes',
   browsers: 'Browsers',
 };
@@ -260,6 +261,7 @@ async function render() {
       files: filesPage,
       settings: settingsPage,
       projects: projectsPage,
+      board: boardPage,
       mail: mailPage,
       browsers: browsersPage,
     };
@@ -399,12 +401,13 @@ function denialSummary(event) {
 function eventDiagnostics(event) {
   const rows=[
     ['Observed at',event.at],['Employee ID',event.employeeId],['Turn ID',event.turnId],
-    ['Item ID',event.itemId],['Trace ID',event.traceId],['Event ID',event.id],
+    ['Task generation',event.taskGeneration],['Item ID',event.itemId],['Trace ID',event.traceId],['Event ID',event.id],
     ['Configuration revision',event.guidance?.ownerVersion],['SOUL revision',event.guidance?.soulVersion],
     ['Reason code',event.reasonCode],['Action fingerprint',event.actionId],
     ['Access path',event.accessPath],['Target class',event.targetClass],
     ['Caller type',event.principalType],['Caller fingerprint',event.principalId],
-    ['Duration (ms)',event.durationMs],
+    ['Duration (ms)',event.durationMs],['Helper reference',event.helperRef],
+    ['Message ID',event.messageId],['In reply to',event.replyTo],['Commit',event.commitSha],
   ].filter(([,value])=>value!=null);
   if (rows.length) return el('details',{class:'event-trace'},
     el('summary',{},'Diagnostics'),facts(rows.map(([title,value])=>[title,el('code',{},value)])));
@@ -424,10 +427,14 @@ function eventList(events, audited = false, compact = false, links) {
     events.map((event) => {
       const denial = event.kind==='aws.denied';
       const shell = event.kind==='native.shell';
-      const title = ({'aws.denied':'AWS permission failure','native.shell':'Shell command','native.file':'File edit','native.subagent':'SDK subagent','tool.executed':'Tool call'})[event.kind] || label(event.kind);
+      const title = ({'aws.denied':'AWS permission failure','native.shell':'Shell command','native.file':'File edit','native.subagent':'SDK subagent','tool.executed':'Tool call',
+        'inbox.detected':'Detected during a turn',
+        'inbox.presented':event.action==='read'?'Opened during a turn':'Shown in an inbox list'})[event.kind] || label(event.kind);
       const who = event.actor ? employeeName(event.actor) : '';
       const people = [who, event.employeeId && event.employeeId!==event.actor && employeeName(event.employeeId)].filter(Boolean).join(' → ');
-      const details = [people, date(event.at || event.createdAt), event.status && label(event.status),
+      const time=event.at || event.createdAt;
+      const details = [people, compact ? date(time) : new Date(time).toLocaleString(undefined,
+        {month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'}), event.status && label(event.status),
         ['turn.deferred','turn.interrupted'].includes(event.kind) && label(event.reasonCode)]
         .filter(Boolean)
         .join(' · ');
@@ -460,6 +467,10 @@ function eventList(events, audited = false, compact = false, links) {
           showDialog(channel==='email'?'Email':'Chat message',communicationCard(message,communicationPeople(message)));
         },{class:'link'}));
       }
+      if (!audited && /^(?:m-[a-f0-9]{40}|[a-f0-9]{64})$/.test(event.messageId) && event.messageId!==routeOption('messageId'))
+        related.append(el('a',{href:routeTo('activity',{messageId:event.messageId})},'Message history'));
+      if (!audited && event.replyTo && event.replyTo!==routeOption('messageId'))
+        related.append(el('a',{href:routeTo('activity',{messageId:event.replyTo})},'Original message history'));
       if (!audited && event.projectId && (event.prNumber || event.commitSha))
         related.append(btn(event.prNumber ? 'PR #'+event.prNumber : 'Project commit',()=>projectDialog(event.projectId),{class:'link'}));
       if (!audited && (shell || denial) && event.turnId && event.itemId && event.itemId!==routeOption('itemId'))
@@ -487,6 +498,12 @@ function eventList(events, audited = false, compact = false, links) {
             event.action ? el('span',{class:'event-action'},label(event.action)) : null,
           event.requirementId ? el('small',{},'Related requirement ',el('code',{},event.requirementId)) : null,
           denial ? denialSummary(event) : null,
+          event.helperRef ? el('small',{},'Helper '+event.helperRef.slice(0,8)) : null,
+          shell && event.shellDetail ? el('small',{},[
+            event.shellDetail.options.join(' '),
+            event.shellDetail.omitted && 'Arguments or shell syntax omitted',
+            ({workspace:'Workspace',changed:'Directory changed · path withheld',unknown:'Directory unknown'})[event.shellDetail.directory],
+          ].filter(Boolean).join(' · ')) : null,
           shell ? el('div',{class:'shell-result'},
             event.exitCode !== undefined ? el('small',{},'Exit code '+event.exitCode) : null,
             event.durationMs !== undefined ? el('small',{},event.durationMs.toLocaleString()+' ms') : null,
@@ -553,7 +570,8 @@ function activityViews({kind,status,...scope}) {
 
 function matchesActivity(event,query) {
   return [event.kind,event.status,event.commandName,event.action,event.apiAction,event.reasonCode,event.principalType,
-    event.requirementId,event.accessPath,event.targetClass,
+    event.requirementId,event.accessPath,event.targetClass,event.helperRef,
+    event.messageId,event.replyTo,event.commitSha,event.shellDetail?.options.join(' '),
     label(event.kind),label(event.reasonCode),event.shellStatus,
     event.exitCode!==undefined ? 'exit code '+event.exitCode : undefined,
     event.actor,event.employeeId,summaryName(event.actor || event.employeeId),event.turnId,event.itemId,
@@ -579,14 +597,61 @@ function activityCounts(events,total,more) {
       denials.length?' Commands may report past denials. Requests without IDs cannot be deduplicated.':''));
 }
 
+// Never turn receipt, model usage or a successful tool call into a claim
+// about what a customer experienced. Narrow this summary to loaded evidence.
+function turnEvidence(events,usage,more) {
+  const [turn]=observedTurns(events);
+  if (!turn) return null;
+  const saved=events.find(e=>e.kind==='agenda.saved' || e.kind==='turn.deferred');
+  const helperSpans=usage?.calls.filter(call=>call.usageKind==='subagent' && call.startedMs!=null) || [];
+  const during=events.filter(event=>['native.shell','native.file','inbox.presented','tool.executed'].includes(event.kind)
+    && helperSpans.some(span=>span.startedMs<=Date.parse(event.at) && span.finishedMs>=Date.parse(event.at)));
+  const receipt=events.find(e=>e.fileSha256 || e.mergeSha || e.kind==='mail.status');
+  const work=person(turn.actor);
+  const runTime=(turn.last-turn.first)/1000;
+  return el('div',{class:'turn-evidence'},
+    el('strong',{},summaryName(turn.actor)+' · '+turn.result),
+    el('small',{},(more?'Loaded observations span ':'Observed span ')+runTime.toLocaleString()+' s',
+      receipt ? ' · Latest receipt '+label(receipt.kind)+' '+(receipt.status || '') : ' · No linked provider receipt in these events'),
+    el('small',{},!helperSpans.length?'Helper overlap unknown.':
+      during.length+' parent events timestamped during helper spans. Timestamps alone cannot establish useful parallel work.'),
+    el('div',{class:'actions'},
+      saved && btn('Employee’s account',()=>showAgendaEntry(saved.employeeId,saved.agendaRevision),{class:'link'}),
+      work && employeeAgendaLink(work,'Current dependencies and next wake')));
+}
+
+function executionSummary(data) {
+  const usage=data.usage;
+  if (!usage) return sectionNote(data.usageUnavailable ? 'Turn usage could not be loaded.' :
+    'No usage receipts linked yet. The turn may still be running or predate turn metering.');
+  const totals=usage.totals;
+  const billing=usageSplit(totals).map(part=>el('div',{},el('strong',{},part.label),
+    el('span',{},part.tokens),part.estimate));
+  const stamp=ms=>new Date(ms).toISOString().slice(11,23);
+  const calls=usage.calls.slice().sort((a,b)=>(a.startedMs ?? Date.parse(a.at))-(b.startedMs ?? Date.parse(b.at)));
+  return el('section',{class:'turn-usage','aria-label':'Turn usage'},
+    el('div',{class:'turn-totals'},billing),
+    el('small',{},usage.truncated?'First 100 calls only. ':usage.partial?'Partial coverage. ':'',
+      priceCoverage(totals).text+'. Full turn estimate includes each observed helper call once. AWS billing may differ.'),
+    el('details',{},el('summary',{},'Model calls · '+totals.calls+' direct · '+totals.subagentTurns+' helper'),
+      el('small',{},'Model spans in UTC. Matching decision numbers link helpers to their parent.'),
+      el('ol',{class:'rows'},calls.map(call=>el('li',{class:'row'},el('div',{},
+        el('strong',{},summaryName(call.employee)+' · '+(call.usageKind==='subagent'?
+          'Helper '+(call.helperRef?.slice(0,8) || 'unidentified'):'Direct')),
+        el('small',{},['Decision '+call.decisionRef.slice(0,8),call.model,call.reasoningEffort,label(call.status),usageCount(call.totalTokens)+' tokens',
+          usageDollars(call.estimatedUsd),call.pricingStatus!=='complete' && label(call.pricingStatus)].filter(Boolean).join(' · ')),
+        el('small',{},call.startedMs ? stamp(call.startedMs)+' – '+stamp(call.finishedMs)+' · '+
+          (call.finishedMs-call.startedMs).toLocaleString()+' ms' : 'Span unavailable · recorded '+date(call.at))))))));
+}
+
 async function activityPage(token) {
-  const filters = Object.fromEntries(['employeeId','kind','status','turnId','itemId','since','until']
+  const filters = Object.fromEntries(['employeeId','kind','status','turnId','itemId','messageId','since','until']
     .map(key=>[key,routeOption(key)]).filter(([,value])=>value));
   const employee=optionSelect('employeeId',[['','All employees'],['owner','Owner'],...roster.map(a=>[a.id,a.name+' · '+a.role])],filters.employeeId,false);
-  const kinds=['turn.started','turn.interrupted','turn.deferred','model.failed','aws.denied','native.shell','native.file','native.subagent','tool.executed','message.posted','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved','browser.action','browser.resolved'];
+  const kinds=['turn.started','turn.interrupted','turn.deferred','model.failed','aws.denied','native.shell','native.file','native.subagent','tool.executed','message.posted','inbox.detected','inbox.presented','mail.queued','mail.dispatched','mail.status','file.written','agenda.saved','browser.action','browser.resolved'];
   const kind=textControl('kind',filters.kind,{required:false,max:80});
   kind.setAttribute('list','activity-kinds');
-  const statuses=['started','succeeded','rejected','failed','interrupted','denied','unknown','queued','sending','sent','delivered','bounced','complained','uncertain','refused'];
+  const statuses=['started','detected','presented','succeeded','rejected','failed','interrupted','denied','unknown','queued','sending','sent','delivered','bounced','complained','uncertain','refused'];
   if(filters.status&&!statuses.includes(filters.status)) statuses.push(filters.status);
   const outcome=optionSelect('status',[['','All outcomes'],...statuses.map(s=>[s,label(s)])],filters.status,false);
   const timeInput = key => {
@@ -608,16 +673,17 @@ async function activityPage(token) {
       since:since.value && new Date(since.value).toISOString(),until:until.value && new Date(until.value).toISOString()}).filter(([,v])=>v));
     location.hash=routeTo('activity',next);
   });
-  const rows=el('div'),events=[], destinations=el('div',{class:'actions'});
+  const rows=el('div'),events=[], execution=el('div'), destinations=el('div',{class:'actions'});
   const search=textControl('search','',{type:'search',max:180,required:false});
   search.placeholder='Command, action, employee or ID';
-  const counts=el('div',{'aria-live':'polite'});
-  let after,links;
+  const counts=el('div',{'aria-live':'polite'}),evidence=el('div');
+  let after,links,usage;
   function draw() {
     const query=search.value.trim().toLowerCase();
     const matches=query ? events.filter(event=>matchesActivity(event,query)) : events;
     counts.replaceChildren(activityCounts(matches,events.length,after));
-    rows.replaceChildren(matches.length ? eventList(matches,false,false,links) :
+    const ordered=filters.turnId || filters.messageId ? matches.slice().reverse() : matches;
+    rows.replaceChildren(matches.length ? eventList(ordered,false,false,links) :
       empty(query || after ? 'No matching events loaded.' : 'No activity matches this view.'));
   }
   search.addEventListener('input',draw);
@@ -627,8 +693,14 @@ async function activityPage(token) {
     try {
       const data=await api('activity.timeline',{limit:40,...filters,...(after && {after})});
       if(token!==revision) return;
+      if(!after && filters.turnId && !filters.itemId) {
+        usage=data.usage;
+        execution.replaceChildren(evidence,executionSummary(data));
+      }
       events.push(...data.events);
       after=data.next;
+      if(filters.turnId && !filters.itemId && !filters.kind && !filters.status && events.length)
+        evidence.replaceChildren(turnEvidence(events,usage,after));
       more.hidden=!after;
       draw();
     } finally {more.disabled=false;}
@@ -640,9 +712,10 @@ async function activityPage(token) {
       filters.since || filters.until ? ' · Time range applied' : ''),bar) : bar;
   const scope=filters.itemId ? el('p',{class:'section-note'},'Showing one command. ',
     el('a',{href:routeTo('activity',{turnId:filters.turnId})},'View turn')) :
-    filters.turnId ? sectionNote('Showing one employee turn.') : null;
+    filters.turnId ? sectionNote('Showing one employee turn. Exit codes and tool results describe execution. Check employee decisions and independent evidence for the actual outcome.') :
+    filters.messageId ? sectionNote('Message and directly linked replies, oldest first. A list preview or completed turn does not establish that the request was fulfilled.') : null;
   const diagnostics=el('div',{class:'activity-summary'},field('Search loaded events',search),counts);
-  content.replaceChildren(activityViews(filters),filterBox,...(scope?[scope]:[]),
+  content.replaceChildren(activityViews(filters),filterBox,...(scope?[scope]:[]),...(filters.turnId && !filters.itemId?[execution]:[]),
     panel(denials?'AWS permission failures':filters.itemId?'Command history':'Company events',el('div',{},diagnostics,rows),destinations),
     el('div',{class:'page-more'},more));
   const readLinks=api('telemetry.links').then(result=>{

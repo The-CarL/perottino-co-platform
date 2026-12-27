@@ -166,7 +166,8 @@ test('a six-minute direct message renews its claim and checks other mail while o
   assert.equal(calls.filter(op=>op==='worker.peek').length,24);
   assert.equal(calls.filter(op=>op==='worker.pulse').length,1);
   assert.deepEqual(saved,[...Array(6).fill('periodic'),'completed']);
-  assert.deepEqual(snapshots[0],{active:true},'The native inbox tool opens before the first auto check.');
+  assert.match(snapshots[0].turnId,/^[a-f0-9]{64}$/);
+  assert.equal(snapshots[0].active,true,'The native inbox tool opens before the first auto check.');
   assert.equal(snapshots.at(-1),null);
   assert.equal(closed,1);
   await pulse('ceo',ctx=>{

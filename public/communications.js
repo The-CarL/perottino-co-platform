@@ -17,14 +17,16 @@ function communicationPeople(message) {
 }
 
 function deliveryEvents(delivery) {
-  const {queuedAt,claimedAt,turnInputAt,finishedAt,status}=delivery;
+  const {queuedAt,claimedAt,detectedAt,presentedAt,turnInputAt,finishedAt,status}=delivery;
   const rows=[
     ['Queued',queuedAt],
     [delivery.attempts>1 ? 'Last worker claim' : 'Worker claimed',claimedAt],
+    ['Detected during a turn',detectedAt],
+    ['Opened during a turn',presentedAt],
     ['Turn input',turnInputAt],
     [status==='done' ? 'Processing completed' : label(status),finishedAt],
   ];
-  return el('ol',{class:'delivery-events'},rows.filter(([,at])=>at).map(([name,at])=>el('li',{},
+  return el('ol',{class:'delivery-events'},rows.filter(([,at])=>at).sort((a,b)=>Date.parse(a[1])-Date.parse(b[1])).map(([name,at])=>el('li',{},
     el('span',{},name),el('time',{datetime:at},new Date(at).toLocaleString(undefined,
       {month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'})))));
 }
@@ -46,7 +48,10 @@ function deliveryHistory(message) {
     summary.textContent=[...statuses].map(([status,names])=>
       (status==='retired' ? 'Employee retired' : status==='done' ? 'Processed' : label(status))+' · '+names.join(', ')).join(' / ');
     list.replaceChildren(...deliveries.map(row=>el('div',{},
-      el('strong',{},correspondenceName(row.recipientId)),deliveryEvents(row))));
+      el('strong',{},correspondenceName(row.recipientId)),deliveryEvents(row),
+      el('div',{class:'actions'},
+        row.previewTurnId && el('a',{href:routeTo('activity',{turnId:row.previewTurnId})},'First read'),
+        row.turnId && el('a',{href:routeTo('activity',{turnId:row.turnId})},'Processing turn')))));
   }
   draw(message.deliveries);
   const refresh=btn('Refresh delivery',async()=>{
@@ -82,7 +87,9 @@ function communicationCard(message, people) {
       ? el('span',{class:'feed-delivery'},'Processing ' + message.processingStatus) : null,
     email ? el('h3', {class:'feed-subject'}, message.subject || '(No subject)') : null,
     el('p', {class:'feed-body'}, protectedMessageText(message.text)), reorgLink(message),
-    mailAttachmentList(message.attachments), delivery, deliveryHistory(message));
+    mailAttachmentList(message.attachments), delivery, deliveryHistory(message),
+    /^(?:m-[a-f0-9]{40}|[a-f0-9]{64})$/.test(message.id) ?
+      el('a',{class:'message-history',href:routeTo('activity',{messageId:message.id})},'Message history') : null);
 }
 
 async function communicationsPage(token) {

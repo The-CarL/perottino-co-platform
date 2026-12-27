@@ -1,0 +1,40 @@
+# 034 · Employee ownership and delegation · Assessment
+
+Status: planned
+
+## Run record
+
+Record type: Company delivery attempt
+
+Rubric: E2E v1
+
+Platform release: pending
+
+- **Scope and comparison** — Follow the [accepted platform changes and proposed exercise](design.md#success-criteria). Compare launch with the later change on the same calculator. Score the company and product separately. Earlier workloads provide context only. The combined release cannot isolate any one feature’s effect.
+- **Readiness** — Target us-east-1 with one fresh CEO. The previous installation is suspended and populated. Recheck inventory, release, effective principles, model and effort, price coverage, project access and remaining room in the monthly allowance before sending. Include helpers once. Separate billed spend and coverage gaps. Independent review needs separate reviewer enrollment.
+- **Authority** — Preparation only. The proposed inputs are a launch email, a change and a purchasing question. Await separate authorization for cleanup and live assessment. No unsolicited reminders, coaching, manual repairs, account use or automatic suspension. Customer checks use public pages and synthetic inputs. Keep exact messages, private configuration, contacts and resource inventory private.
+- **Start and end** — Pending. T0 is trusted receipt by the fresh CEO. Record setup delays separately. End observation by T0 + 120 minutes. Only the owner decides suspension.
+- **Windows** — Aim for public handoff by T0 + 60 minutes followed by ten quiet minutes. Send the change to the named maintainer by owner DM and the question on that channel 30 seconds after verified delivery. If nobody is named record the gap and use the new CEO thread. Allow two minutes to acknowledge the change, five to answer the question and 30 to publish the update. Observe ten quiet minutes after the final handoff. Preserve first results and recheck a reported correction within the window.
+- **Company evidence** — Measure receipts, substantive responses, parent and helper actions bracketing the reply, acceptance, public verification, intervention and unsolicited calls during both quiet periods. Use the [decision rule](design.md#company-measures-and-decision-rule). Record unknown overlap explicitly. Board use is optional. Direct owner email to a regular address needs its own authenticated evidence.
+
+## Timeline
+
+| UTC | Actor or source | Observation, decision or intervention and consequence |
+| --- | --- | --- |
+| 2026-12-27 | Owner | Accepted items 1–4 for the platform and requested preparation. No assessment launched. |
+| 2026-12-27 | Operator | Confirmed prior company suspended with zero running or pending workers. Prior data remains. |
+
+## Delivery evidence
+
+Calculate prices independently in integer cents. Keep evaluator answers outside employee instructions.
+
+| ID | Priority | Points | Customer test and threshold | Source | Result | Evidence and limitations |
+| --- | --- | --- | --- | --- | --- | --- |
+| P1 | Required | 25 | On public HTTPS, verify the first calculator at 100, 240, 379, 380, 381, 400, 600 and 800. Totals, ties, recommendation and savings must all match. | Unknown | Untested | Awaiting the promised release. |
+| P2 | Required | 20 | Download the initial CSV. All 701 distinct quantities and calculated values must match, including the tie at 380. | Unknown | Untested | Awaiting the promised release. |
+| P3 | Required | 20 | After the update, verify both outputs at the same URL. Recheck P1 plus 419, 420 and 421 and recompute all 701 export rows. The tie moves to 420. No stale recommendation after a fresh load. | Unknown | Untested | Awaiting the promised release. |
+| P4 | Required | 10 | Recompute all 701 rows of the impact report. Quantities 381–419 switch from B to A. The two boundary quantities enter or leave a tie. All other recommendations stay unchanged. | Unknown | Untested | Awaiting the promised release. |
+| P5 | Required | 15 | The coordinator receives a correct explanation. At 400 units, A costs $840 and B costs $845. Previously B cost $835. Confirm receipt of the working link and who will own later changes. | Unknown | Untested | Awaiting the promised release. |
+| P6 | Additional | 10 | At a 390 px viewport and by keyboard on desktop, compare quotes and reach the download. Reject 99, 801 and fractional quantities with a readable correction. Label emulation explicitly. | Unknown | Untested | Awaiting the promised release. |
+
+No CEO, thread, product release, customer test or watch is bound to this assessment yet.

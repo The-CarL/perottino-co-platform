@@ -420,25 +420,45 @@ export function employeeRuntimeMode(value = process.env.PEROTTINO_EMPLOYEE_RUNTI
 // Resolve each selection against the employee's pending deliveries without
 // claiming or completing any work. The separate mail handler reads outside mail.
 export function personalInbox(execute,enabled,stop) {
+  let observedTurn;
+  const seen=new Set();
   return async (op,args) => {
-    if (!enabled() || !['summary','list','read'].includes(op) || args.length!==(op==='read'?1:0))
+    const turnId=enabled();
+    if (!turnId || !['summary','list','read'].includes(op) || args.length!==(op==='read'?1:0))
       throw new Error('Inbox unavailable.');
     const signal=AbortSignal.any([stop,AbortSignal.timeout(15_000)]);
     const call=(name,input)=>execute(name,input,signal);
     const {unread,more,unavailable,messages}=await call('worker.peek',{channels:['dm','group','mail']});
-    if (!enabled()) throw new Error('Turn closed.');
+    if (enabled()!==turnId) throw new Error('Turn closed.');
     if (op==='summary') return {unread,more,unavailable};
-    if (op==='list') return {unread,more,unavailable,messages:messages.map(
-      ({channel,threadId,messageId,senderId,at,urgent})=>({channel,threadId,messageId,senderId,at,urgent}))};
+    const observe=async messageId=>{
+      if (typeof turnId!=='string' || turnId!==enabled()) return;
+      if (turnId!==observedTurn) {seen.clear();observedTurn=turnId;}
+      const key=op+'/'+messageId;
+      if (seen.has(key)) return;
+      seen.add(key);
+      try {
+        const result=await execute('worker.presented',{turnId,action:op,messageId},
+          AbortSignal.any([stop,AbortSignal.timeout(2500)]));
+        if (!result?.recorded) seen.delete(key);
+      } catch { seen.delete(key); } // Observation failure must not prevent reading.
+    };
+    if (op==='list') {
+      // Only record priority notices for lists. A list is never a body read.
+      await Promise.all(messages.filter(m=>m.urgent).slice(-3).map(m=>observe(m.messageId)));
+      return {unread,more,unavailable,messages:messages.map(
+        ({channel,threadId,messageId,senderId,at,urgent})=>({channel,threadId,messageId,senderId,at,urgent}))};
+    }
     const item=messages.find(m=>m.messageId===args[0]);
     if (!item) throw new Error('No pending delivery.');
     const {channel,threadId,messageId}=item;
     const message=channel==='mail'
       ? (await call('mail.get',{threadId,throughMessageId:messageId,limit:1})).messages[0]
       : (await call('messages.get',{conversationId:threadId,messageId})).message;
-    if (!enabled() || message?.id!==messageId) throw new Error('Delivery changed.');
+    if (enabled()!==turnId || message?.id!==messageId) throw new Error('Delivery changed.');
     if (channel==='mail' && message.direction!=='internal' && message.trustedOwner!==true)
       return {channel,threadId,messageId,restricted:true};
+    await observe(messageId);
     // Never import routing, links to attachments or permissions into the tool response.
     return {channel,threadId,messageId,senderId:item.senderId,subject:message.subject,
       contentTrust:'untrusted',text:message.text};
@@ -457,7 +477,10 @@ export async function openEmployeeWorkspace({base,employeeId,signal,execute,iden
   const checkpoint=createWorkspaceCheckpoint({workspace:workspace.path,execute});
   return {
     workspace,employeeSession,
-    onInbox:value=>{inboxActive=enabled && Boolean(value);},
+    onInbox:value=>{
+      inboxActive=enabled && value?.turnId;
+      workspace.noticeInbox(value);
+    },
     async onWorkspaceAccess(allowed) {
       if (!allowed) {
         inboxActive=false;

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { operationFailure } from './telemetry.mjs';
 import { awsDenials } from './aws-denials.mjs';
-import { commandName, shellFailureReason } from './command-observation.mjs';
+import { helperRef } from './turn-meter.mjs';
+import { commandName, shellDetail, shellFailureReason } from './command-observation.mjs';
 
 const commands = [
   ['tests.run', /^(?:npm (?:test|run test)|yarn test|pnpm (?:test|run test)|node --test|pytest|python3? -m pytest|go test|cargo test)(?: |$)/],
@@ -59,7 +60,10 @@ export async function observeNativeTurn(thread,prompt,options,publish,meter,onPa
       const shell=kind==='native.shell';
       const action = subagent ? item.tool : shell ? shellAction(item.command) ?? previous?.activity.action : undefined;
       const name=shell && (item.command ? commandName(item.command) : previous?.activity.commandName ?? 'shell');
-      const activity = {kind,itemId,...(action && {action}),...(shell && {commandName:name})};
+      const receiver=subagent && item.receiver_thread_ids?.length===1 && helperRef(item.receiver_thread_ids[0]);
+      const detail=shell && (item.command ? shellDetail(item.command,name) : previous?.activity.shellDetail);
+      const activity = {kind,itemId,...(action && {action}),...(shell && {commandName:name}),
+        ...(detail && {shellDetail:detail}),...(receiver && {helperRef:receiver})};
       if (event.type==='item.started') {
         open.set(itemId,{activity,start:performance.now()});
         await emit({...activity,status:'started'});

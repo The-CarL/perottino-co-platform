@@ -224,6 +224,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
       assert.equal(calls.get(chief.id).owner,undefined);
       assert.equal(context.nativeWorkspace,undefined);
       assert.equal(context.hiringCapacity,undefined);
+      assert.match(guidance,/did not authorize or start work.*Never redirect the sender back/);
       assert.doesNotMatch(guidance,/You lead the company|promotion\.approve|employee\.hire|workspace tools|standing authority|Function URLs|WORKSPACE.md/);
       assert.ok(operations.every(op=>['reply','pass'].includes(op)));
       continue;

@@ -5,6 +5,11 @@ import {settingRanges} from './company-settings.mjs';
 // The runtime supplies the actor, lease and idempotency keys. Decisions
 // describe business inputs only; no decision can call a generic broker command.
 export const capabilityFields = {
+  'board.list':{kind:'?string',projectId:'?string',epicId:'?string',assigneeId:'?string',status:'?string',after:'?string'},
+  'board.get':{taskId:'string'}, 'board.history':{taskId:'string',after:'?string'},
+  'board.epic':{title:'string',projectId:'?string'}, 'board.task':{title:'string',epicId:'string',assigneeId:'?string'},
+  'board.update':{taskId:'string',expectedVersion:'integer',status:'?string',assigneeId:'?string'},
+  'board.comment':{taskId:'string',expectedVersion:'integer',text:'string'},
   'directory.team':{employeeId:'?string',after:'?string'},
   'reorg.list':{after:'?string'}, 'reorg.get':{proposalId:'string',offset:'?integer'},
   'reorg.propose':{employeeIds:'array',newManagerId:'string',reason:'string',replacesId:'?string'},
@@ -43,9 +48,11 @@ export const capabilityFields = {
   'project.handoff':{projectId:'string',branch:'?string',prNumber:'integer',commitSha:'string',previousSha:'?string'},
 };
 const read = ['capabilities.list','communications.list','communications.read','directory.team','agenda.history','agenda.entry','journal.inspect','payment.get','payment.list','files.list','files.read','files.versions','soul.get','settings.effective','settings.summary','settings.preferences','knowledge.list','knowledge.read','search',
+  'board.list','board.get','board.history',
   'reorg.list','reorg.get','project.list','project.get','project.history','project.review.status'];
 const browser = ['browser.list','browser.start','browser.navigate','browser.read','browser.input','browser.resolve','browser.stop','browser.download','browser.screenshot'];
 const write = ['settings.prefer','payment.request','files.write','knowledge.save','knowledge.forget',
+  'board.epic','board.task','board.update','board.comment',
   'reorg.propose','reorg.decide','reorg.apply','mail.list','mail.get','mail.send','mail.reply', ...browser];
 
 // The mail broker identifies the enrolled owner and verified company senders.
@@ -100,7 +107,7 @@ function small(value,budget=10000,maxItems=28) {
 // Previous turns may contain private message bodies, artifact contents and
 // provider metadata. Only return the references needed to reconcile an action.
 function journalReferences(value = {}) {
-  const keys=['id','turnId','revision','version','status','role','peerId','employeeId','agentId','projectId','branch','prNumber',
+  const keys=['id','turnId','revision','version','status','role','peerId','taskId','epicId','assigneeId','employeeId','agentId','projectId','branch','prNumber',
     'commitSha','sha','previousSha','messageId','conversationId','threadId','to','path','paymentId','proposalId','sessionId','actionId','outcome',
     'operation','cluster','service','desiredCount','mappingId','queue','functionName','batchSize'];
   return Object.fromEntries(keys.filter(key=>['number','string'].includes(typeof value[key])).map(key=>[key,value[key]]));
@@ -143,7 +150,7 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
       const step={index:next,op:decision.op,status,input:journalReferences(decision.input)};
       if (result) {
         step.result={...journalReferences(result),...(result.error && {returnedError:true})};
-        for (const kind of ['employee','project','handoff','review','merge','file','payment','proposal','session','thread','message'])
+        for (const kind of ['employee','project','handoff','review','merge','file','payment','proposal','session','thread','message','epic','task'])
           if (result[kind]) step.result[kind]=journalReferences(result[kind]);
       }
       const reference=small(step);
@@ -172,6 +179,10 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     const {entry}=await execute(op,input);
     return small({entry:{revision:entry.revision,at:entry.at,evidence:entry.evidence,decision:entry.decision,reason:entry.reason}},20_000);
   }
+  if (op === 'board.list') return execute(op,{...input,limit:8});
+  if (op === 'board.history') return execute(op,{...input,limit:1});
+  if (op === 'board.get') return execute(op,input);
+  if (op.startsWith('board.')) return call(op,input);
   if (op === 'reorg.list') {
     const {proposals,next}=await execute(op,{...input,limit:8});
     return {proposals:proposals.map(({id,status,proposerId,approverId,createdAt,newManagerId,moves,affectedEmployeeIds})=>({

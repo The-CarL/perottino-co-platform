@@ -171,7 +171,7 @@ test('native Codex builds and shares, handles a subsequent DM, then recovers a f
   async function pulse() {
     try {
       const result=await runCompanyPulse({actor,execute,mode:'bedrock',signal,workspace,nativeWorkspace:true,employeeSession,
-        onInbox:value=>{inboxActive=Boolean(value);},decide:()=>assert.fail('Unexpected legacy decision.')});
+        onInbox:value=>{inboxActive=value?.turnId;workspace.noticeInbox(value);},decide:()=>assert.fail('Unexpected legacy decision.')});
       if (failure) throw failure;
       return result;
     } catch(error) {throw failure??error;}
