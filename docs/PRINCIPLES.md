@@ -5,7 +5,7 @@ These are standing decisions for the platform development partner. Use them with
 | Principle | Review question |
 | --- | --- |
 | Dedicated compute | Does each active employee retain a dedicated, long-running Fargate task, identity, local workspace and ability to receive messages during work? |
-| Employee ownership | Do employees control their own goals, notes, decisions and organization? Can they wait quietly when there is nothing useful to do? |
+| Employee ownership | Do employees control their own goals, notes, decisions and organization? Does [shared work](decisions/002-employee-ownership.md) leave execution with employees? Can they wait quietly when there is nothing useful to do? |
 | Organic staffing | Can the company choose its own roles, hiring, delegation and reporting structure within owner policy, without a hardcoded executive hierarchy? |
 | Technology freedom | Would another architecture meeting the owner’s actual outcome pass? Are shared tools and integrations optional where the mandate leaves the choice open? |
 | Direct AWS use | Can employees build and publish through their task role with broad native service access? Avoid inserting an infrastructure intermediary. |

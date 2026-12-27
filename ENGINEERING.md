@@ -45,6 +45,8 @@ Settings previews resolve company, role, employee and preference overrides throu
 
 Run `node --test test/owner-operations.test.mjs test/company-operations-ui.test.mjs test/factory.test.mjs test/infra-hosted.test.mjs` with Chromium and the local DynamoDB endpoint for portal acceptance. Local checks exercise suspension, incomplete observations, owner decisions, fallback routing, retained revisions, partial cost coverage and late mail receipts. Hosted acceptance remains separate. Follow [the release procedure](#hosted-delivery-and-acceptance) and confirm the current gate, revision and configured capabilities before resuming work. A successful synthesis or a configured reviewer slot provides no end-to-end verification.
 
+The [034 release record](docs/iterations/034-employee-ownership/design.md#delivery-evidence) covers the verified runtime and mail release. The [assessment](docs/iterations/034-employee-ownership/assessment.md) remains in preparation. A successful update leaves the old company intact.
+
 ## Employee sessions
 
 An acknowledgment must leave the assignment actionable. In native Codex mode, progress replies now use the same mail and chat receipts as explicit sends. The resident commits the parent’s chosen outcome after the SDK finishes. A failed stream returns to the same delivery with its receipts, even if an acknowledgment was sent. The [delivery lifecycle and local regression checks](infra/EMPLOYEE-RUNTIME.md#delivery-lifecycle) cover this change. Hosted acceptance requires a fresh authorized brief. Never replay a closed delivery to validate a release.

@@ -2,11 +2,11 @@
 
 Iteration: 034-employee-ownership
 
-Phase: build
+Phase: prepare
 
-Updated: 2026-12-27T22:41Z
+Updated: 2026-12-27T22:55Z
 
-Next: Verify the image-only rollout and prepare the quote calculator assessment. Leave the existing installation suspended.
+Next: Review the prior product inventory and the proposed three business inputs. Preserve the suspension until the owner authorizes cleanup and a fresh assessment.
 
 ## Active work
 
@@ -19,12 +19,13 @@ Next: Verify the image-only rollout and prepare the quote calculator assessment.
 | Item | Last recorded evidence |
 | --- | --- |
 | Platform source | Cumulative [feature/reproducible-ceo](https://github.com/The-CarL/perottino-co-platform/pull/1). Use Git to verify the current head independently of the deployed revision. |
-| Assessment release | `71a93c03568a093b02889f6a7a3b90a452bdc42f` in us-east-1 on 19 December 2026 |
-| Company | Suspended by owner request. Follow-up at 04:45 UTC on 19 December found zero running or pending employee tasks. |
-| Product | Preview `18345de` was still online at the suspension check. Customer acceptance remained incomplete. |
+| Current platform | [386abe9](https://github.com/The-CarL/perottino-co-platform/commit/386abe9159bfc86693cf7f4b13eb4ed9ddfc32c1) in us-east-1. Verified platform and mail rollout on 27 December 2026. |
+| Last assessment release | `71a93c03568a093b02889f6a7a3b90a452bdc42f` in us-east-1 on 19 December 2026 |
+| Company | Suspended by owner request. The 27 December release preserved the prior roster and company gate with zero running or pending employees. |
+| Previous product | The separate service still had a running task on 27 December. Its customer experience was not rechecked. |
 | Last assessment | [033 · Iron Meridian](iterations/033-iron-meridian/assessment.md) · [Retrospective and scorecard](iterations/033-iron-meridian/retrospective.md) |
 
-Historical observations can become stale. Verify the actual target before an operation. No CEO, thread, watch or deployment is bound to iteration 034.
+Historical observations can become stale. Verify the actual target before an operation. The platform candidate for 034 is verified. No new CEO, thread, project or watch has been commissioned.
 
 ## Earlier trials
 

@@ -8,7 +8,7 @@ Record type: Company delivery attempt
 
 Rubric: E2E v1
 
-Platform release: pending
+Platform release: 386abe9159bfc86693cf7f4b13eb4ed9ddfc32c1
 
 - **Scope and comparison** — Follow the [accepted platform changes and proposed exercise](design.md#success-criteria). Compare launch with the later change on the same calculator. Score the company and product separately. Earlier workloads provide context only. The combined release cannot isolate any one feature’s effect.
 - **Readiness** — Target us-east-1 with one fresh CEO. The previous installation is suspended and populated. Recheck inventory, release, effective principles, model and effort, price coverage, project access and remaining room in the monthly allowance before sending. Include helpers once. Separate billed spend and coverage gaps. Independent review needs separate reviewer enrollment.
@@ -23,6 +23,7 @@ Platform release: pending
 | --- | --- | --- |
 | 2026-12-27 | Owner | Accepted items 1–4 for the platform and requested preparation. No assessment launched. |
 | 2026-12-27 | Operator | Confirmed prior company suspended with zero running or pending workers. Prior data remains. |
+| 2026-12-27T22:55Z | Release verification | [386abe9](https://github.com/The-CarL/perottino-co-platform/commit/386abe9159bfc86693cf7f4b13eb4ed9ddfc32c1) is deployed. Suspension and existing workforce confirmed. The new brief, follow-ups and integer-cent reference sheet are prepared privately. No test email sent. |
 
 ## Delivery evidence
 
@@ -37,4 +38,6 @@ Calculate prices independently in integer cents. Keep evaluator answers outside 
 | P5 | Required | 15 | The coordinator receives a correct explanation. At 400 units, A costs $840 and B costs $845. Previously B cost $835. Confirm receipt of the working link and who will own later changes. | Unknown | Untested | Awaiting the promised release. |
 | P6 | Additional | 10 | At a 390 px viewport and by keyboard on desktop, compare quotes and reach the download. Reject 99, 801 and fractional quantities with a readable correction. Label emulation explicitly. | Unknown | Untested | Awaiting the promised release. |
 
-No CEO, thread, product release, customer test or watch is bound to this assessment yet.
+The operator confirmed a configured native runtime, the default principles, the company’s 15-second pulse and 500-step limit. A new CEO’s effective model routing and rates must be verified at commissioning. The example synthesis warns about a different unpriced profile. The installed default has a catalog price. Check rate coverage per actual call. Tagged month-to-date spend omits inference billed without the assessment tag and can lag. The remaining monthly allowance is unresolved.
+
+The previous product still has a separately running service and a load balancer. A suspended company preserves those resources. Keep the scoped resource inventory and branches private. Before execution, recheck ownership, obtain cleanup approval and verify a clean company and resolved product resources. Verify sender enrollment if using trusted direct email. The established private CEO route remains available for launch. No new CEO, thread, product release, customer test or watch is bound to this assessment yet.
