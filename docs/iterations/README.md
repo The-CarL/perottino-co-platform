@@ -72,7 +72,7 @@ Iteration IDs follow the start of each work period in UTC. Overlapping entries k
 
 | UTC dates | Attempt | Record | Decision |
 | --- | ---: | --- | --- |
-| 2026-12-21 → 2026-12-27 | — | [034 · Employee ownership and delegation](034-employee-ownership/design.md) | [Planned assessment](034-employee-ownership/assessment.md) of delivery, responsiveness, helper use and ownership after launch. No trusted receipt yet. |
+| 2026-12-21 → 2026-12-28 | — | [034 · Employee ownership and delegation](034-employee-ownership/design.md) | [Planned assessment](034-employee-ownership/assessment.md) of delivery, responsiveness, helper use and ownership after launch. No trusted receipt yet. |
 
 ## What the team recorded after the trials
 
