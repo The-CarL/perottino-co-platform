@@ -278,8 +278,9 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
     const page=await call(op,input);
     // Keep complete per-recipient results for one message even in a company-wide
     // thread. For large pages expose every status count and allow drill-down by ID.
-    const receipts=page.receipts.map(({messageId,senderId,postedAt,textMatches,deliveries})=>({
+    const receipts=page.receipts.map(({messageId,senderId,postedAt,textMatches,deliveries,automation})=>({
       messageId,senderId,postedAt,...(textMatches!==undefined && {textMatches}),
+      ...(automation && {automation}),
       ...(deliveries && {deliveries:deliveries.map(({recipientId,status,attempts})=>({recipientId,status,attempts}))}),
     }));
     const result={conversationId:page.conversationId,receipts,...(page.previousBeforeSeq && {previousBeforeSeq:page.previousBeforeSeq})};
@@ -320,8 +321,9 @@ export async function useCapability(op,input,{ctx,unit,execute,call,browse,signa
   }
   if (op === 'communications.list') {
     const page=await execute(op,{...input,limit:6});
-    const messages=page.messages.filter(row=>!unit?.eventDriven || row.direction!=='inbound').map(({channel,id,conversationId,threadId,at,senderId,members,title,subject,from,to,text,reorgId})=>({
+    const messages=page.messages.filter(row=>!unit?.eventDriven || row.direction!=='inbound').map(({channel,id,conversationId,threadId,at,senderId,members,title,subject,from,to,text,reorgId,automation})=>({
       channel,threadId:conversationId ?? threadId,messageId:id,at,senderId,members:members.slice(0,8),memberCount:members.length,
+      ...(automation && {automation}),
       ...(reorgId && {reorgId}),
       ...(title && {title}),...(subject && {subject}),...(from && {from,to}),excerpt:Array.from(text).slice(0,180).join(''),
     }));

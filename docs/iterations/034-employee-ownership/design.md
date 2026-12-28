@@ -147,6 +147,10 @@ Add an optional board to the existing company workspace. Employees and the owner
 
 Use version checks on edits and unique request IDs on retries. An assignment or explicit mention can notify the recipient once through existing chat. Changing a status alone never schedules inference. Employees can continue to work directly from conversations. A closed card alone cannot verify a release. Test simultaneous reassignment, duplicate requests, a departing assignee, history after replacement and a quiet board with no inference.
 
+#### 28 December clarification · Automated chat notices
+
+Carlo confirmed [one CLI for custom tools](../../decisions/003-employee-cli.md) as a standing design principle and approved explicit attribution for automated notices. Mark new board assignments, mentions and reporting change notices when the service creates them. Keep the person behind each action as sender, preserve the existing conversation, replies and delivery rules, and show the source to both employees and the owner. A copied message, a personal reply and historical messages must remain unmarked. Reject caller-supplied markers. Verify the API, inbox, employee context and dashboard with both generated and manually composed messages.
+
 ### 5. Verify deployment and ongoing operation · Features 1, 6, 9 and 12
 
 | Remaining risk | Proposed evidence before claiming it solved |

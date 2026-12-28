@@ -289,7 +289,7 @@ export async function runCompanySmoke() {
     await page.getByRole('heading', { name: 'Decision journal' }).waitFor();
     await nav(page, 'dashboard');
     await snapshot(page, 'desktop-dashboard');
-    await checkBoard({page,nav});
+    await checkBoard({page,nav,chief});
     const sourceProject = await checkProjectCreation({
       page,
       nav,

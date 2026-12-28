@@ -73,7 +73,8 @@ function communicationCard(message, people) {
   const who = el('div', {class:'feed-route'},
     el('strong', {}, people.sender.name),
     el('span', {class:'feed-arrow', 'aria-hidden':'true'}, '→'),
-    el('span', {class:'sr-only'}, ' to '), el('strong', {}, people.target));
+    el('span', {class:'sr-only'}, ' to '), el('strong', {}, people.target),
+    automationBadge(message));
   const meta = el('div', {class:'feed-meta'},
     el('span', {class:email ? 'feed-kind email' : 'feed-kind'}, email ? 'Email' : people.group ? 'Group chat' : 'Direct message'),
     el('time', {dateTime:message.at, title:time.toLocaleString()}, time.toLocaleTimeString(undefined, {hour:'numeric',minute:'2-digit',second:'2-digit'})));

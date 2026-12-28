@@ -118,8 +118,9 @@ async function plan({actor,op,input,records,projects,pk,run,people,id}) {
   // A new DM, its delivery and audit indexes share the 100-write transaction.
   if (notify.size>4) invalid('Mention at most four other employees per comment.');
   for (const recipient of notify) {
-    const action = op==='board.comment' ? 'mentioned you on' : 'assigned you';
-    const notice = await boardMessageWrites(records,{actor,recipient,runId:run.id,taskId:task.id,requestId:id,at,
+    const event = op==='board.comment' ? 'mention' : 'assignment';
+    const action = event==='mention' ? 'mentioned you on' : 'assigned you';
+    const notice = await boardMessageWrites(records,{actor,recipient,runId:run.id,taskId:task.id,event,requestId:id,at,
       text:'Shared board · '+action+' “'+task.title+'” ('+task.id+'). Check board.get and board.history for context.'});
     changes.push(...notice.changes);
   }

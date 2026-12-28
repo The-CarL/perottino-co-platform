@@ -14,7 +14,7 @@ function fixture(t) {
   const chat = conversations.execute;
   const build = fields => reorgMessageWrites(records,{
     actor:'lead',recipients:['chief'],proposalId:'r-abc',runId:'chief',
-    requestId:'propose',text:'Please review the move.',at:new Date().toISOString(),...fields,
+    requestId:'propose',event:'pending',text:'Please review the move.',at:new Date().toISOString(),...fields,
   });
   const claim = actor => chat(actor,'deliveries.claim',{workerId:'worker'});
   const feed = actor => companyCommunications({records,getRun,conversations,actor,input:{channel:'chat'}});
@@ -31,11 +31,14 @@ test('a proposal and its DM commit together and reach the manager through normal
   assert.equal((await chat('chief','conversations.dm',{peerId:'lead'})).conversation.id,conversationId);
   const [notice] = (await conversations.peek('chief',['dm'],5)).messages;
   assert.equal(notice.reorgId,'r-abc');
+  assert.deepEqual(notice.automation,{source:'reorg',event:'pending',proposalId:'r-abc'});
   const {message} = await claim('chief');
   assert.equal(message.id,messageId);
   assert.equal(message.reorgId,'r-abc');
   assert.deepEqual(message.responders,['chief']);
-  assert.equal((await feed('owner')).messages[0].reorgId,'r-abc');
+  const [entry]=(await feed('owner')).messages;
+  assert.equal(entry.reorgId,'r-abc');
+  assert.deepEqual(entry.automation,notice.automation);
   assert.equal((await feed('lead')).messages[0].reorgId,'r-abc');
   await assert.rejects(chat('lead','messages.post',{
     conversationId,text:'Ordinary message',requestId:'post',reorgId:'r-abc',
@@ -47,11 +50,12 @@ test('a declined reorg still delivers the decision to its single DM recipient', 
   for (const recipients of [[],['lead'],['chief','owner']])
     await assert.rejects(build({recipients}),{status:400});
   const {changes,conversationId} = await build({actor:'chief',recipients:['lead'],
-    requestId:'decline',text:'Declined.',informational:true});
+    requestId:'decline',event:'declined',text:'Declined.',informational:true});
   assert.equal(await records.transact(changes),true);
   const {delivery}=await claim('lead');
   const [message] = (await chat('lead','messages.list',{conversationId})).messages;
   assert.equal(message.informational,true);
+  assert.deepEqual(message.automation,{source:'reorg',event:'declined',proposalId:'r-abc'});
   assert.deepEqual(message.responders,['lead']);
   assert.equal(delivery.messageId,message.id);
   await chat('lead','deliveries.ack',delivery);
@@ -79,7 +83,7 @@ test('appending after a concurrent DM retries at the next sequence and refreshes
   assert.equal(index.lastSeq,2);
   assert.equal(index.lastSenderId,'chief');
   assert.equal(index.lastMessageAt,messages[1].createdAt);
-  const decision = await build({actor:'owner',recipients:['chief'],requestId:'decide',text:'Approved.'});
+  const decision = await build({actor:'owner',recipients:['chief'],requestId:'decide',event:'approved',text:'Approved.'});
   assert.equal(await records.transact(decision.changes),true);
   const {delivery}=await claim('chief');
   assert.equal(delivery.messageId,messages[0].id);
@@ -95,9 +99,9 @@ test('a quiet group announcement reaches the entire company and preserves a paus
   const {records,build,chat,claim,paused} = fixture(t);
   paused.add('employee');
   const recipients = ['owner','employee','chief',...Array.from({length:97},(_,i)=>'coworker-'+i)];
-  const input = {recipients,groupTitle:'Team changes',text:'Employee now reports to Chief.',requestId:'apply'};
+  const input = {recipients,groupTitle:'Team changes',text:'Employee now reports to Chief.',requestId:'apply',event:'applied'};
   const group = await build(input);
-  const handoff = await build({actor:'employee',text:'Which option should we use?',requestId:'handoff'});
+  const handoff = await build({actor:'employee',text:'Which option should we use?',requestId:'handoff',event:'handoff'});
   assert.equal(await records.transact([...group.changes,...handoff.changes]),true);
   assert.equal(await records.transact((await build(input)).changes),false);
   const [index] = (await chat('owner','conversations.list')).conversations;

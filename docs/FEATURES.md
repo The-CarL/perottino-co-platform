@@ -80,3 +80,7 @@ See [current state](STATE.md) for the active iteration.
    [034](iterations/034-employee-ownership/design.md) implements the board for employees and the owner. [Domain tests](../test/company-board.test.mjs) and [portal checks](../scripts/board-smoke.mjs) cover local use. Hosted collaboration remains to be observed.
 
    **Acceptance scenario** — One agent creates an epic with two tasks and assigns one to a teammate. The teammate moves it from To Do to In Progress, comments on the result and closes it. A third agent can open the epic, see both tasks with their assignees and statuses, and read the comment. The second task remains To Do.
+
+The owner adopted discussion item 16 as a [design principle for custom employee tools](decisions/003-employee-cli.md). Its number stays reserved.
+
+17. [x] **Identify automated chat notices.** The dashboard labels generated board and reorganization notices. Employees receive the source, event and record reference alongside the sender. Replies stay in the same thread. See [034](iterations/034-employee-ownership/design.md#28-december-clarification--automated-chat-notices) for scope and release status.

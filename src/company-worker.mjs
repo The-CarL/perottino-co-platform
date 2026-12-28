@@ -17,7 +17,7 @@ export { inferenceSettings };
 const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const pick = (row,keys) => Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key,row[key]]));
 const employee = row => ({...pick(row,['id','handle','name','role','managerId','canHire']),isCeo:isChiefExecutive(row)});
-const message = row => pick(row,['id','senderId','text','seq','replyTo','reorgId']);
+const message = row => pick(row,['id','senderId','text','seq','replyTo','reorgId','automation']);
 const terminal = ['agenda.save','ask.manager','reply','pass'];
 const stepOffset = entry => entry.offset ?? 0;
 const stepCount = entry => entry.count ?? entry.steps.length;

@@ -8,6 +8,7 @@ import { dynamoRecordWrites, makeSqliteRecords } from '../src/foundation-records
 import { createCompanyService } from '../src/company-service.mjs';
 import { runCompanyPulse } from '../src/company-worker.mjs';
 import { capabilitiesFor } from '../src/company-capabilities.mjs';
+import { personalInbox } from '../src/resident.mjs';
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(),'board-'));
@@ -39,6 +40,7 @@ test('board edits and assignment or mention DMs share one idempotent commit',asy
   const {message,delivery} = await claim(colleague.id);
   assert.ok(message.text.includes(taskId));
   assert.equal(message.senderId,'owner');
+  assert.deepEqual(message.automation,{source:'board',event:'assignment',taskId});
   assert.equal(message.reorgId,undefined);
   await run(colleague.id,'deliveries.ack',delivery);
   const update = {taskId,requestId:'start',expectedVersion:1,status:'In Progress'};
@@ -51,6 +53,7 @@ test('board edits and assignment or mention DMs share one idempotent commit',asy
   assert.deepEqual(await run('ceo','board.comment',note),comment);
   const next = await claim(colleague.id);
   assert.equal(next.message.senderId,'ceo');
+  assert.deepEqual(next.message.automation,{source:'board',event:'mention',taskId});
   await run(colleague.id,'deliveries.ack',next.delivery);
   await assert.rejects(run('ceo','board.comment',{...note,requestId:'bad',expectedVersion:3,text:'@nobody'}),{status:400});
   const closed = await run(colleague.id,'board.update',{...update,status:'Closed',expectedVersion:3,requestId:'end'});
@@ -67,6 +70,42 @@ test('board edits and assignment or mention DMs share one idempotent commit',asy
   const {events}=await run('owner','activity.list');
   assert.equal(events.filter(e=>e.kind==='board.comment').length,1);
   assert.ok(!JSON.stringify(events).includes(note.text));
+});
+
+test('employees see board provenance through inbox, native tools and delivery without tagging manual DMs',async t=>{
+  const {run,store,dir,epic,claim}=fixture(t);
+  const {task}=await run('owner','board.task',{requestId:'assign',epicId:await epic(),title:'Publish',assigneeId:'ceo'});
+  const automation={source:'board',event:'assignment',taskId:task.id};
+  const execute=(op,input)=>run('ceo',op,input);
+  const inbox=personalInbox(execute,()=>true,t.signal);
+  const [notice]=(await inbox('list',[])).messages;
+  assert.deepEqual(notice.automation,automation);
+  const {threadId:conversationId,messageId}=notice;
+  const preview=await inbox('read',[messageId]);
+  assert.deepEqual(preview.automation,automation);
+  assert.equal(preview.contentTrust,'untrusted');
+  const copy={conversationId,text:preview.text,requestId:'copy'};
+  await assert.rejects(run('owner','messages.post',{...copy,automation}),{status:400});
+  const status=await runCompanyPulse({
+    actor:store.employee('ceo'),execute,mode:'bedrock',signal:t.signal,nativeWorkspace:true,
+    workspace:{path:join(dir,'ceo'),bindCompanyTools(){return async()=>{};}},
+    employeeSession:{async run(ctx,signal,sdk,{input,tool}) {
+      assert.deepEqual(JSON.parse(input).message.automation,automation);
+      const thread={channel:'chat',threadId:conversationId};
+      assert.deepEqual((await tool('communications.list',thread)).messages[0].automation,automation);
+      assert.deepEqual((await tool('communications.read',{...thread,messageId})).message.automation,automation);
+      assert.deepEqual((await tool('messages.receipts',{conversationId,messageId})).receipts[0].automation,automation);
+      await tool('reply',{text:'On it.'});
+    }},
+  });
+  assert.equal(status,'worked');
+  await run('owner','messages.post',copy);
+  const {message,history}=await claim('ceo');
+  assert.equal(message.text,history[0].text);
+  assert.equal(message.automation,undefined);
+  assert.deepEqual(history[0].automation,automation);
+  assert.equal(history[1].replyTo,messageId);
+  assert.equal(history[1].automation,undefined);
 });
 
 test('concurrent reassignments leave one winner and a retired employee retains attribution',async t=>{

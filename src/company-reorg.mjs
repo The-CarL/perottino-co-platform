@@ -106,7 +106,7 @@ function checkPreview(input,plan) {
 async function notify(records,runId,people,p,actor,at) {
   const name = id => id==='owner' ? 'Owner' : people.get(id)?.name ?? id;
   const changes = p.moves.map(m=>name(m.employeeId)+' · '+name(m.fromManagerId)+' → '+name(m.toManagerId)).join('\n');
-  const send = options => reorgMessageWrites(records,{actor,runId,at,proposalId:p.id,requestId:p.id+'.'+p.status,...options});
+  const send = options => reorgMessageWrites(records,{actor,runId,at,proposalId:p.id,event:p.status,requestId:p.id+'.'+p.status,...options});
   if (p.status==='applied') {
     const members = unique([...p.affectedEmployeeIds,...p.moves.map(m=>m.fromManagerId),p.newManagerId,p.approverId]);
     return send({recipients:members.filter(id=>id && id!==actor),groupTitle:'Reporting change · '+name(p.newManagerId),

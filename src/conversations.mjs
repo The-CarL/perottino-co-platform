@@ -70,6 +70,12 @@ function conversationWrites(row, first) {
     ...eventRows('conversation.created', { actor, conversationId: id }, 'conversation-' + id)];
 }
 
+// Only the internal notice writers set automation. Old rows and copied text
+// have no provenance marker. Keep reorgId for existing clients.
+function noticeMetadata({automation,reorgId}) {
+  return {...(automation && {automation}), ...(reorgId && {reorgId})};
+}
+
 function messageWrites(conv, msg, explicitTargets) {
   const { id, seq, senderId:actor, responders } = msg;
   const pk = stream(conv.id);
@@ -86,7 +92,7 @@ function messageWrites(conv, msg, explicitTargets) {
   return [insert(pk, sequence(seq), msg), insert(pk, messageIndex(id), index),
     ...Array.from(recipients, ([pk, pendingFor]) => insert(pk, queued(msg), {
       conversationId: conv.id, messageId: id, pendingFor, channel:conv.type, senderId:actor, at:msg.createdAt,
-      ...(msg.reorgId && {reorgId:msg.reorgId}),
+      ...noticeMetadata(msg),
       ...(conv.runId && {runId:conv.runId}), ...(traceparent && {traceparent}),
     })), ...eventRows('message.posted', {actor, conversationId:conv.id, messageId:id, replyTo:msg.replyTo, proposalId:msg.reorgId}, 'post-' + id)];
 }
@@ -106,24 +112,27 @@ async function buildMessage(records, conv, fields, timestamp, explicitTargets) {
 
 // Changes to shared records can include chat delivery in the same guarded
 // transaction. On contention the caller rebuilds against the current DM sequence.
-export function reorgMessageWrites(records, args) {
-  return noticeWrites(records,{...args,kind:'reorg'});
+export function reorgMessageWrites(records, {proposalId,event,...args}) {
+  return noticeWrites(records,{...args,automation:{source:'reorg',event,proposalId}});
 }
-export function boardMessageWrites(records, {actor, recipient, requestId, runId, taskId, text, at}) {
-  return noticeWrites(records,{kind:'board',actor,recipients:[recipient],requestId,runId,proposalId:taskId,text,at});
+export function boardMessageWrites(records, {actor, recipient, requestId, runId, taskId, event, text, at}) {
+  return noticeWrites(records,{automation:{source:'board',event,taskId},actor,recipients:[recipient],requestId,runId,text,at});
 }
 async function noticeWrites(records, {
-  kind,
-  actor, recipients, requestId, runId, proposalId, text, informational = false, groupTitle, at,
+  automation,
+  actor, recipients, requestId, runId, text, informational = false, groupTitle, at,
 }) {
+  const {source,taskId}=automation;
+  const referenceId=taskId ?? automation.proposalId;
   const group = groupTitle !== undefined;
   const peers = participants(recipients, 'notification recipients');
   if (peers.includes(participant(actor)) || peers.length > 100 || !peers.length || (!group && peers.length !== 1))
     throw error(400, 'Invalid notification recipients.');
   const members = [actor,...peers].sort();
-  const conversationId = group ? 'c-' + hash('reorg',runId,proposalId).slice(0,40) : dmId(members);
-  const messageId = 'm-' + hash(kind,proposalId,conversationId,actor,requestId).slice(0,40);
-  const fields = {id:messageId, senderId:actor, text:string(text,16_000,'message'), ...(kind==='reorg' && {reorgId:proposalId}),
+  const conversationId = group ? 'c-' + hash('reorg',runId,referenceId).slice(0,40) : dmId(members);
+  const messageId = 'm-' + hash(source,referenceId,conversationId,actor,requestId).slice(0,40);
+  const fields = {id:messageId, senderId:actor, text:string(text,16_000,'message'), automation,
+    ...(source==='reorg' && {reorgId:referenceId}),
     responders:group || peers[0]===owner ? [] : peers, ...((group || informational) && {informational:true})};
   const prior = !group && await records.get(catalog,indexKey(conversationId));
   if (prior) {
@@ -343,6 +352,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     // A post receipt records when the broker persisted the message.
     const receipts = await Promise.all(page.messages.map(async row => ({
       messageId:row.id, senderId:row.senderId, postedAt:row.createdAt,
+      ...(row.automation && {automation:row.automation}),
       ...(row.informational && {informational:true}),
       ...(expected !== undefined && { textMatches:row.text === expected }),
       ...(row.senderId===actor && row.responders.length && {deliveries:await deliveryOutcomes(row)}),
@@ -367,6 +377,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
   async function post(actor, input) {
     const text = string(input.text, 16_000, 'message'), requestId = string(input.requestId, 160, 'request ID');
     if ('senderId' in input || 'author' in input) throw error(400, 'Message sender is assigned by the service.');
+    if ('automation' in input) throw error(400, 'Only the service can mark automated notices.');
     if ('reorgId' in input) throw error(400, 'Reorg references are assigned by the service.');
     const {informational = false} = input;
     if (typeof informational !== 'boolean') throw error(400, 'Invalid informational flag.');
@@ -432,14 +443,16 @@ export function createConversations({ records, employee, getRun, now = Date.now 
   async function notice(actor,schedule) {
     const {conversationId,messageId}=schedule;
     let {channel,senderId,at}=schedule;
+    let metadata=schedule;
     if (!channel) { // Previously enqueued items have no summary on the index.
       const {conv,msg}=await deliverable(actor,schedule);
       channel=conv.type;
       senderId=msg.senderId;
       at=msg.createdAt;
+      metadata=msg;
     }
     return {channel,conversationId,threadId:conversationId,messageId,senderId,at,urgent:senderId===owner,
-      ...(schedule.reorgId && {reorgId:schedule.reorgId})};
+      ...noticeMetadata(metadata)};
   }
   async function nextSchedule(actor,channels,budget,{prioritizeDirection,managerId}) {
     const selected=channels?.filter(channel=>channel!=='mail');
@@ -501,7 +514,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
       if (await commitClaim(records,[row ? update(row, next) : insert(pk, key, next),
           ...(reserve ? [reserve(token,expiresAt,
             msg.senderId===owner || msg.senderId===input.managerId
-              ? {channel:conv.type,messageId:msg.id,conversationId:conv.id,at:msg.createdAt} : null,expedited)] : [])])) return { delivery: { id: msg.id, messageId: msg.id,
+              ? {channel:conv.type,messageId:msg.id,conversationId:conv.id,at:msg.createdAt,...noticeMetadata(msg)} : null,expedited)] : [])])) return { delivery: { id: msg.id, messageId: msg.id,
         conversationId: conv.id, token, attempts, expiresAt, ...(schedule.traceparent && { traceparent: schedule.traceparent }),
         ...(row?.plan !== undefined && { plan: row.plan }) },
         message: msg, conversation: publicConversation(conv), history };
@@ -607,7 +620,7 @@ export function createConversations({ records, employee, getRun, now = Date.now 
     if (!inCompanyRun(run,msg.createdAt)) return null;
     return {channel:'chat',id:msg.id,at:event.at ?? msg.createdAt,text:msg.text,senderId:msg.senderId,
       members:thread.members,conversationId:thread.id,conversationType:thread.type,title:thread.title,
-      ...(msg.reorgId && {reorgId:msg.reorgId}),
+      ...noticeMetadata(msg),
       ...(msg.informational && {informational:true}),
       ...(admin && msg.responders.length && {deliveries:await deliveryOutcomes(msg,false,true)})};
   }

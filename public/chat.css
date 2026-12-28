@@ -612,6 +612,10 @@ textarea {
   margin-bottom: 4px;
 }
 
+.message header .automation {
+  margin-inline-start: .45rem;
+}
+
 .bubble {
   white-space: pre-wrap;
   background: #eef0e9;

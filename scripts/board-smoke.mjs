@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export async function checkBoard({page,nav}) {
+export async function checkBoard({page,nav,chief}) {
   await nav(page,'board');
   const button = name => page.getByRole('button',{name,exact:true});
   const card = page.locator('.board-card').filter({hasText:'Check preview'});
@@ -9,6 +9,7 @@ export async function checkBoard({page,nav}) {
   await button('Create epic').click();
   await button('New task').click();
   await page.getByLabel('Task title').fill('Check preview');
+  await page.getByRole('dialog').getByLabel('Assignee').selectOption(chief.id);
   await button('Create task').click();
   await card.click();
   await button('Add comment').click();
@@ -21,6 +22,24 @@ export async function checkBoard({page,nav}) {
   await page.getByRole('dialog').getByLabel('Status').selectOption('In Progress');
   await button('Save changes').click();
   await page.locator('.board-column[aria-label="In Progress"] .board-card').waitFor();
+
+  // Send the same text by hand. Only the server-generated notice gets a badge.
+  await nav(page,'messages');
+  await page.locator('#conversation-list').getByRole('button',{name:chief.name,exact:true}).click();
+  const label = 'Automated · Board assignment';
+  const notice = page.locator('#timeline .own').filter({has:page.getByText(label,{exact:true})});
+  await notice.getByRole('button',{name:'Delivery'}).waitFor();
+  assert.match(await notice.locator('header').innerText(),/^Owner/);
+  const text = await notice.locator('.bubble').innerText();
+  await page.locator('#messageText').fill(text);
+  await page.locator('#send').click();
+  const twins = page.locator('#timeline .own').filter({hasText:text});
+  await twins.nth(1).waitFor();
+  assert.equal(await twins.nth(1).locator('.automation').count(),0);
+  await nav(page,'chat');
+  const cards = page.locator('.feed-message').filter({hasText:text});
+  await cards.nth(1).waitFor();
+  assert.deepEqual(await cards.locator('.automation').allTextContents(),[label]);
 }
 
 export async function checkBoardMobile({page,nav}) {

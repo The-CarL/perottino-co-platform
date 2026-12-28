@@ -6,3 +6,4 @@ Use the next free number and a short name, such as `002-employee-execution.md`. 
 
 - [001 · Repository-scoped development lifecycle](001-platform-lifecycle.md)
 - [002 · Continuing ownership, bounded help and shared work](002-employee-ownership.md)
+- [003 · One CLI for custom employee tools](003-employee-cli.md)

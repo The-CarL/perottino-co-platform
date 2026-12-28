@@ -70,10 +70,11 @@ async function company(t,dynamo) {
   return {store,run,hire};
 }
 
-async function acknowledgeNotice(run,recipient,sender,proposalId) {
+async function acknowledgeNotice(run,recipient,sender,proposal) {
   const {message,delivery} = await run(recipient,'deliveries.claim',{workerId:'worker-'+recipient});
   assert.equal(message.senderId,sender);
-  assert.equal(message.reorgId,proposalId);
+  assert.equal(message.reorgId,proposal.id);
+  assert.deepEqual(message.automation,{source:'reorg',event:proposal.status,proposalId:proposal.id});
   await run(recipient,'deliveries.ack',delivery);
 }
 
@@ -121,11 +122,11 @@ async function reviewAndMove({store,run,hire}) {
   const apply = {...ref,requestId:'move'};
   await assert.rejects(run(director,'reorg.decide',approval),{status:403});
   await assert.rejects(run(director,'reorg.apply',apply),{status:409});
-  await acknowledgeNotice(run,'ceo',director,proposal.id);
+  await acknowledgeNotice(run,'ceo',director,proposal);
   const {proposal:approved} = await run('ceo','reorg.decide',approval);
   assert.equal(approved.status,'approved');
   assert.deepEqual((await run('ceo','reorg.decide',approval)).proposal,approved);
-  await acknowledgeNotice(run,director,'ceo',proposal.id);
+  await acknowledgeNotice(run,director,'ceo',approved);
   await assert.rejects(run('ceo','reorg.apply',apply),{status:403});
   assert.deepEqual(await store.employee(lead),original);
   assert.equal((await store.employee(designer)).managerId,director);
@@ -147,6 +148,7 @@ async function reviewAndMove({store,run,hire}) {
   const {messages} = await run(engineer,'messages.list',{conversationId:conversations[0].id});
   assert.equal(messages.length,1);
   assert.equal(messages[0].reorgId,proposal.id);
+  assert.deepEqual(messages[0].automation,{source:'reorg',event:'applied',proposalId:proposal.id});
   assert.equal(messages[0].id,first.proposal.announcementId);
   assert.equal(messages[0].informational,true);
   assert.deepEqual(messages[0].responders,[]);
@@ -170,6 +172,7 @@ async function reviewAndMove({store,run,hire}) {
   assert.equal(pending.message.id,agenda.waitingForDirection.messageId);
   assert.equal(pending.message.senderId,lead);
   assert.equal(pending.message.text,question.text);
+  assert.deepEqual(pending.message.automation,{source:'reorg',event:'handoff',proposalId:proposal.id});
   await run(recipient,'deliveries.ack',pending.delivery);
   assert.equal((await run(recipient,'deliveries.claim',{workerId:'receiver'})).delivery,null);
 
@@ -192,6 +195,7 @@ async function chiefAndOwner({store,run,hire}) {
   await assert.rejects(run('owner','reorg.decide',revise),{status:400});
   const {proposal:returned} = await run('owner','reorg.decide',{...revise,note:'Explain the benefit.'});
   assert.equal(returned.status,'returned');
+  await acknowledgeNotice(run,'ceo','owner',returned);
   await assert.rejects(run('ceo','reorg.apply',{proposalId:draft.id,requestId:'early'}),{status:409});
   const {proposal:revision} = await run('ceo','reorg.propose',{...brief,requestId:'revision',
     replacesId:draft.id,reason:'Put release decisions under one manager.'});

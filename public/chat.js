@@ -919,6 +919,14 @@ function correspondenceName(id) {
   if (id === 'owner' || person(id)) return nameOf(id);
   return /^e-[a-f0-9]{24}$/.test(id) ? 'Former employee (' + id.slice(2, 10) + ')' : nameOf(id);
 }
+function automationBadge({ automation }) {
+  if (!automation) return null;
+  let label;
+  if (automation.source === 'board' && automation.event === 'assignment') label = 'Board assignment';
+  if (automation.source === 'board' && automation.event === 'mention') label = 'Board mention';
+  if (automation.source === 'reorg') label = 'Reorg';
+  return label ? el('span', { class: 'badge automation' }, 'Automated · ' + label) : null;
+}
 function inspectionControls(view) {
   const employee = routeOption('employeeId') || '';
   const internal = routeOption('scope') === 'internal';
@@ -1131,6 +1139,7 @@ function transcriptMessage(msg, showDelivery = false, onReply) {
       correspondenceName(msg.senderId),
       ' · ',
       el('time', { datetime: msg.createdAt }, date(msg.createdAt)),
+      automationBadge(msg),
     ),
     el('p', { class: 'bubble' }, protectedMessageText(msg.text)),
     reorgLink(msg),

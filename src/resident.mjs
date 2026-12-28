@@ -447,7 +447,8 @@ export function personalInbox(execute,enabled,stop) {
       // Only record priority notices for lists. A list is never a body read.
       await Promise.all(messages.filter(m=>m.urgent).slice(-3).map(m=>observe(m.messageId)));
       return {unread,more,unavailable,messages:messages.map(
-        ({channel,threadId,messageId,senderId,at,urgent})=>({channel,threadId,messageId,senderId,at,urgent}))};
+        ({channel,threadId,messageId,senderId,at,urgent,automation})=>({channel,threadId,messageId,senderId,at,urgent,
+          ...(channel!=='mail' && automation && {automation})}))};
     }
     const item=messages.find(m=>m.messageId===args[0]);
     if (!item) throw new Error('No pending delivery.');
@@ -461,6 +462,7 @@ export function personalInbox(execute,enabled,stop) {
     await observe(messageId);
     // Never import routing, links to attachments or permissions into the tool response.
     return {channel,threadId,messageId,senderId:item.senderId,subject:message.subject,
+      ...(channel!=='mail' && message.automation && {automation:message.automation}),
       contentTrust:'untrusted',text:message.text};
   };
 }

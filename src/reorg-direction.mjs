@@ -70,7 +70,7 @@ export async function handoffDirection({records,employee,actor,agenda,conversati
       continue;
     }
     const {changes,conversationId,messageId,createdAt}=await conversations.reorgMessageWrites(records,{
-      actor,recipients:[managerId],runId,proposalId,text,requestId:'handoff:'+wait.messageId,at:new Date().toISOString(),
+      actor,recipients:[managerId],runId,proposalId,event:'handoff',text,requestId:'handoff:'+wait.messageId,at:new Date().toISOString(),
     });
     next.waitingForDirection={...wait,managerId,conversationId,messageId,askedAt:Date.parse(createdAt)};
     if (next.waitEvidence===wait.messageId) {
