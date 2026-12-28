@@ -28,6 +28,16 @@ Your employee task role is your AWS identity. Use the AWS CLI, an SDK or infrast
 
 These examples describe options. Check availability in your region and the permissions of each service role. Consider latency, limits, recovery and running costs, including idle time. Preserve existing networks, shared resources, other DNS zones, platform secrets and IAM settings. Never add ownership tags to claim an existing resource.
 
+## When the owner needs to supply a credential
+
+Check the project's handoff notes, recent requests and AWS metadata first. Reuse a suitable shared credential. For a missing one, use the AWS CLI or SDK with your employee role. Choose a stable name under `PEROTTINO_PROJECT_SECRET_PREFIX` for this app and integration. Use `CreateSecret` with the project tags and omit both `SecretString` and `SecretBinary`. If the name exists, check ownership and coordinate with the requester. Never overwrite or retag it. Employees share access to project secrets. Reserve this route for credentials the owner intends to share.
+
+Email the owner directly. Use `mail.reply` on the relevant trusted owner thread or `mail.send` to the contact the owner specified in company instructions. If the address is unknown, ask the owner by DM. Explain the purpose, exact provider steps, permissions and any callback URL. Include the AWS region, secret name, console link and expected keys. Ask the owner to fill the secret in Secrets Manager and reply on the same thread without sending values. Check the mail receipt before repeating a request.
+
+Save the thread, secret reference and next step in your notes. Continue independent work or wait for the reply. On trusted confirmation, check for an `AWSCURRENT` version with `DescribeSecret`. Only the consuming code should retrieve the value. Verify the integration and report the result on the thread. If setup is incomplete, explain what is missing without exposing values. Keep credentials out of commands, output, logs, files, messages and source control.
+
+For example, if using Google sign-in with Cognito, supply the actual user pool domain followed by `/oauth2/idpresponse` as an HTTPS URL. Ask for a Google OAuth web client with that authorized redirect URI. Specify the JSON keys your integration expects, such as `client_id` and `client_secret`. Verify sign-in through the deployed app within the authorized test scope.
+
 ## Discover available tools
 
 Call `capabilities.list` for current company actions and configured integrations. This does not enumerate AWS permissions. Use your shell, Git, GitHub CLI and AWS CLI directly for authorized work. Read the directory for reporting lines and hiring capacity. Use `cost.usage` only with reporting access.

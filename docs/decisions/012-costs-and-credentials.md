@@ -17,6 +17,10 @@ Keep three questions separate.
 - **16–19 Dec.** [Helper metering](../iterations/020-platform-turns-and-helper-usage/assessment.md) addressed invisible parallel work. [Lantern Relay](../iterations/021-lantern-relay/assessment.md) recorded $90.20 provisionally, including $16.74 of helper use. Missing usage limited confidence. [Model selection](../iterations/026-platform-model-catalog-and-pricing/assessment.md) then exposed missing rates. [Iron Meridian](../iterations/033-iron-meridian/assessment.md) demonstrated the need to track work continuing after a stop request.
 - **December assessment instructions.** The owner increased a monthly allowance from $100 to $500 and later reserved suspension decisions. The [034 preparation record](../iterations/034-employee-ownership/assessment.md) calls for a warning when estimated inference, employee runtime and public IP costs for the calculator trial together exceed $30. These figures have different scopes. Never carry an old threshold into a new assignment by default.
 
+## 28 December 2026 · Owner-supplied integration credentials
+
+The owner clarified [feature 14](../FEATURES.md#feature-14). The employee prepares the empty project secret before asking for help. The owner creates any provider-side credential, saves the values and replies. The employee remains responsible for resuming and verifying the work. The [handoff](../../infra/WORKSPACE.md#when-the-owner-needs-to-supply-a-credential) uses the existing employee task role, native AWS tools and [trusted mail](006-communications.md). Keep this as operating guidance. The earlier idea of having the owner also create the AWS secret adds avoidable manual work.
+
 ## Verification and open questions
 
 Check [metering coverage](../../infra/TELEMETRY.md#employee-model-usage) alongside the actual [model selection](011-model-routing.md). [Features 5, 11 and 14](../FEATURES.md) distinguish a proposed CFO decision by chat or email, fuller attribution and an employee requesting a shared integration credential. Keep secret values in Secrets Manager and out of correspondence and public records.
