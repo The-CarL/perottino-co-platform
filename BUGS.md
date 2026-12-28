@@ -6,6 +6,22 @@ Record each new bug here when discovered. Give it a stable ID and capture the ob
 
 **Stop after recording.** Wait for the owner's explicit direction on that bug before designing or implementing a fix. Record any authorization and subsequent verification under the same ID.
 
+## BUG-017 · Worker ownership fallback bypasses a reserved name
+
+**Release check failed · 28 December 2026**
+
+**Observed behavior**
+
+During the [worker access rollout](docs/iterations/034-employee-ownership/design.md#worker-access-review), IAM simulation allowed `ecr:DeleteRepository` on a synthetic unrelated name when the request context supplied all three stored employee tags. The earlier local check omitted those tags.
+
+**Expected behavior**
+
+The owner requested broad authority over employee resources while protecting existing infrastructure. A general grant must preserve the reserved names used by the existing service policies.
+
+**Evidence and impact**
+
+The [independent deployment check](scripts/smoke-release-iam.mjs) recorded one mismatch on the first candidate. An unrelated repository with matching tags could have become writable. The company stayed empty and suspended. The simulation did not delete a repository.
+
 ## BUG-001 · CEO redirects the founder to the CEO
 
 **Open · Awaiting live verification**
