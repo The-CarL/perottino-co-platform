@@ -1,5 +1,7 @@
 # Platform bug tracker
 
+Use [tracker coverage](docs/decisions/README.md#tracker-coverage) to trace each defect to the relevant design history. A reference gives context only. The authorization rule below still applies.
+
 Record each new bug here when discovered. Give it a stable ID and capture the observed behavior, expected behavior, impact and evidence. Keep private data and raw logs out of this file.
 
 **Stop after recording.** Wait for the owner's explicit direction on that bug before designing or implementing a fix. Record any authorization and subsequent verification under the same ID.

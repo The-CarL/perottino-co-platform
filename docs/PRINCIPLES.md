@@ -4,14 +4,20 @@ These are standing decisions for the platform development partner. Use them with
 
 | Principle | Review question |
 | --- | --- |
-| Dedicated compute | Does each active employee retain a dedicated, long-running Fargate task, identity, local workspace and ability to receive messages during work? |
-| Employee ownership | Do employees control their own goals, notes, decisions and organization? Does [shared work](decisions/002-employee-ownership.md) leave execution with employees? Can they wait quietly when there is nothing useful to do? |
-| Organic staffing | Can the company choose its own roles, hiring, delegation and reporting structure within owner policy, without a hardcoded executive hierarchy? |
-| Technology freedom | Would another architecture meeting the owner’s actual outcome pass? Are shared tools and integrations optional where the mandate leaves the choice open? |
+| [Dedicated compute](decisions/004-resident-compute.md) | Does each active employee retain a dedicated, long-running Fargate task, identity, local workspace and ability to receive messages during work? |
+| [Employee ownership](decisions/002-employee-ownership.md) | Can employees do the work directly, use temporary help or hire for continuing ownership? Can they wait quietly when there is nothing useful to do? |
+| [Organic staffing](decisions/005-staffing.md) | Can the company choose its roles and reporting structure? Can any active employee hire within headcount? Do directory relationships govern dismissals and transfers? Does the owner alone edit SOUL? |
+| [Communications](decisions/006-communications.md) | Can the owner reach any employee? Do we verify sender authority, separate personal delivery from team visibility and distinguish a reply from follow-through? |
+| [Work and memory](decisions/007-work-and-memory.md) | Do goals and notes stay with the employee? Can employees share durable files and use the board voluntarily? Are automated notices identifiable? |
+| [Technology freedom](decisions/009-product-delivery.md) | Would another architecture meeting the owner’s actual outcome pass? Are shared tools and integrations optional where the mandate leaves the choice open? |
 | [Employee tools](decisions/003-employee-cli.md) | Can employees discover and use each custom company capability through `employee help` and the `employee` CLI? Keep established tools such as AWS CLI, Git and GitHub CLI directly available. |
-| Direct AWS use | Can employees build and publish through their task role with broad native service access? Avoid inserting an infrastructure intermediary. |
+| [Development and review](decisions/010-workspaces-and-review.md) | Can every employee write, run, test and push code directly? Can a different employee independently review the exact revision through a distinct GitHub identity? |
+| [Direct AWS use](decisions/008-employee-infrastructure.md) | Can employees build and publish through their task role with broad native service access? Avoid inserting an infrastructure intermediary. |
 | Resource protection | Do focused restrictions preserve existing infrastructure, unrelated projects, DNS, credentials and account administration? Check [all four policy families](../infra/EMPLOYEE-AWS-ACCESS.md#employee-policy-families) and the effective boundary. |
-| Visibility and control | Can the owner see actions, outcomes, decisions and costs, set authority and choose when to suspend or resume? Keep sensitive information private. |
-| Reproducibility | Can a fresh operator reproduce the release from Git, infrastructure as code and separately managed configuration? Keep company products separate from platform code. |
+| [Configuration](decisions/011-model-routing.md) | Can the owner steer instructions, models and effort without a release and see what each resident loaded? |
+| [Costs and credentials](decisions/012-costs-and-credentials.md) | Are estimates, reported charges, warnings, purchasing authority and access to credentials distinct? |
+| [Visibility and control](decisions/013-owner-visibility.md) | Can the owner see actions, outcomes, decisions and costs, set authority and choose when to suspend or resume? Keep sensitive information private. |
+| [Reproducibility](decisions/014-platform-delivery.md) | Can a fresh operator reproduce the release from Git, infrastructure as code and separately managed configuration? Keep company products separate from platform code. |
+| [Assessment integrity](decisions/015-assessment-protocol.md) | Did the team deliver the customer outcome independently? Can we identify the exact attempt, interventions, missing proof and verified result? |
 
-When a project decision changes, record the date, reason and superseded choice in the [decision history](decisions/README.md). Reconcile conflicting instructions in the same update. Keep proposals, such as mandatory subagent execution, in their iteration until the owner decides.
+Follow the [project lifecycle](decisions/001-platform-lifecycle.md). When a decision changes, record the date, reason and superseded choice in the [decision history](decisions/README.md). Reconcile conflicting instructions in the same update. Keep proposals in their iteration until the owner decides.

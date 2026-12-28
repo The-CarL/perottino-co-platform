@@ -4,6 +4,10 @@ The owner wanted a company that could take a product brief, organize itself and 
 
 ## The starting point
 
+The owner used Naïve, Paperclip and OpenCompany as early reference points. The question was whether an owner-controlled installation could build a team on demand and maintain a real product in the owner's AWS account. The repository documents the [custom platform](../decisions/014-platform-delivery.md). Its history gives no comparative benchmark against those alternatives.
+
+The early proposal paired a CEO mailbox with a recruiting service, promotion grants, durable assignments, short-lived tasks and template-based provisioning. The owner's later direction kept individual identities and a company directory, moved [execution](../decisions/004-resident-compute.md) and [work tracking](../decisions/007-work-and-memory.md) into employees’ hands, opened [hiring](../decisions/005-staffing.md) to every active employee and put [product infrastructure](../decisions/008-employee-infrastructure.md) under the employee task role. Use the later decisions when reviewing new work.
+
 The original test was a small public-data application. One founder email would reach a CEO who could hire an engineer, deliver a preview, and take a change on the same thread a week later. The owner wanted to know what worked, how long it took, what it cost and when people had to intervene. The scope eventually grew to a live multiplayer game. The evidence for the original maintenance question is still split between [real elapsed time on a mail thread](../iterations/005-mail-continuity/assessment.md) and [a working same-day application change](../iterations/012-field-day/assessment.md).
 
 The development contract also mattered from day one. Keep the platform and employee products in separate repositories, ship reproducible infrastructure, run local checks without asking the owner to operate them, and make the next account installable from source. The owner chose a single cumulative platform branch. Employees can use separate branches for independent product work. See the [early packaging work](https://github.com/The-CarL/perottino-co-platform/commit/8dc22b7c42963e2049ec485562f49bb52b6bb0c9) and the [infrastructure naming change](https://github.com/The-CarL/perottino-co-platform/commit/895a82d16a4c3167b084ab51c50b6e9f9e6636c2).
@@ -64,14 +68,20 @@ In [Secret Pick](../iterations/017-secret-pick/assessment.md) the ordinary addre
 
 The owner expects to email any employee directly. The first delivery reached the CEO's ordinary address but lacked owner authority. Later, a trusted instruction prompted internal action before the founder received an acknowledgment. A separate stop relay waited behind earlier work. [BUG-001, BUG-002, BUG-007 and BUG-008](../../BUGS.md) distinguish recipient understanding, sender recognition, acknowledgment and processing. Email transport alone cannot prove any of them.
 
-**Responsibility and initiative.** The latest feedback favors hiring for a recurring obligation, such as responding to support requests, noticing dependency changes or following up on player behavior. Writing a patch or reviewing a design may need only a temporary helper. The owner wants employees to make useful decisions without inventing tasks to look busy. These are examples for the next discussion. The owner has left job titles and team structure open.
+**Responsibility and initiative.** The latest feedback favors hiring for a recurring obligation, such as responding to support requests, noticing dependency changes or following up on player behavior. Writing a patch or reviewing a design may need only a temporary helper. The owner wants employees to make useful decisions without inventing tasks to look busy. These examples leave job titles and team structure open.
 
-The [next design](../iterations/034-employee-ownership/design.md) asks whether persistent owners can delegate bounded work, stay responsive and avoid manufacturing activity. Mandatory delegation remains a proposal. Follow the [standing charter](../PRINCIPLES.md) for current decisions.
+## 21–28 December · Keep ownership and make coordination optional
+
+On 21 December the owner asked to preserve each cycle of design, delivery, assessment and review in Git. The [project lifecycle](../decisions/001-platform-lifecycle.md) applies to the platform developer. The [decision history](../decisions/README.md) links earlier evidence to the rules that survived.
+
+On 27 December the owner accepted [items 1–4](../iterations/034-employee-ownership/design.md). An employee can complete work directly, use a temporary helper or hire for an ongoing need. We considered requiring every employee to delegate execution. [The accepted approach](../decisions/002-employee-ownership.md) keeps that choice with the employee. Direct owner mail, responsiveness during work and visibility into follow-through still need live evidence.
+
+On 28 December the owner confirmed that [the board](../decisions/007-work-and-memory.md) stays optional and that [custom tools](../decisions/003-employee-cli.md) should share a CLI. The board is deployed. Source labels passed local checks and await rollout. See [current state](../STATE.md) for rollout status.
 
 
 ## Where to find commitments outside the game trials
 
-Use [the numbered feature list](../FEATURES.md) for current status. This map preserves why the owner raised each topic. A trial's scope does not decide the wider backlog.
+Use [the numbered feature list](../FEATURES.md) for current status and [tracker coverage](../decisions/README.md#tracker-coverage) for related defects and decisions. This map preserves why the owner raised each topic.
 
 | Owner concern | Backlog reference |
 | --- | --- |
@@ -82,3 +92,5 @@ Use [the numbered feature list](../FEATURES.md) for current status. This map pre
 | Make product registration and recovery usable on the public host. A particular third-party login provider was withdrawn from the game brief. | 6 · Customer accounts and HTTPS |
 | Let managers change reporting lines through approval and let employees retain their work and own a business function beyond delivery. | 7, 8 and 9 · Structure, continuity and ownership |
 | See commands and outcomes, investigate denials for the actual employee role and tailor model settings without a new platform release. | 11, 12 and 13 · Observability, AWS and configuration |
+| Let the team share commitments and tell a generated notice from a personal message. Keep adoption voluntary. | 15 and 17 · Shared board and notice attribution |
+| Use a consistent interface for custom company tools while leaving Git, GitHub CLI and AWS CLI available directly. | 16 · Reserved design principle |

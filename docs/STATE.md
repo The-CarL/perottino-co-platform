@@ -4,7 +4,7 @@ Iteration: 034-employee-ownership
 
 Phase: prepare
 
-Updated: 2026-12-28T19:00Z
+Updated: 2026-12-28T19:21Z
 
 Next: Keep the company empty and suspended. The automated notice update awaits rollout authorization. When the owner resumes the calculator trial, recheck the release and stores, then commission one CEO, send the launch brief once and bind the $30 warning to the new run.
 
@@ -12,7 +12,7 @@ Next: Keep the company empty and suspended. The automated notice update awaits r
 
 [034 · Employee ownership and delegation](iterations/034-employee-ownership/design.md) combines helper guidance, trusted sender enrollment, more responsive inboxes, linked Activity evidence and the optional shared board. The [assessment](iterations/034-employee-ownership/assessment.md) remains planned. Reset, commissioning and sending are separate actions.
 
-[Architecture charter](PRINCIPLES.md) · [Decisions](decisions/README.md) · [Features](FEATURES.md) · [Bugs](../BUGS.md)
+[Architecture charter](PRINCIPLES.md) · [Decision history](decisions/README.md) · [Tracker coverage](decisions/README.md#tracker-coverage) · [Features](FEATURES.md) · [Bugs](../BUGS.md)
 
 ## Last verified checkpoint
 

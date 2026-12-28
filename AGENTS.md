@@ -20,8 +20,12 @@ Use [current state](docs/STATE.md) to find the active design and last verified r
 
 | When working on | Read |
 | --- | --- |
-| Design and review | [Principles](docs/PRINCIPLES.md), [accepted decisions](docs/decisions/README.md) and the [design and review guide](.agents/skills/perottino-platform-lifecycle/references/design.md) |
+| Design and review | [Principles](docs/PRINCIPLES.md), [decision history](docs/decisions/README.md), [feature and bug coverage](docs/decisions/README.md#tracker-coverage) and the [design and review guide](.agents/skills/perottino-platform-lifecycle/references/design.md) |
 | Standing decisions | [Development lifecycle](docs/decisions/001-platform-lifecycle.md), [employee ownership](docs/decisions/002-employee-ownership.md) and [one CLI for custom tools](docs/decisions/003-employee-cli.md) |
+| How the company evolved | [Resident compute](docs/decisions/004-resident-compute.md), [staffing and authority](docs/decisions/005-staffing.md), [mail and chat](docs/decisions/006-communications.md) and [memory, files and the board](docs/decisions/007-work-and-memory.md) |
+| How employees ship | [AWS permissions](docs/decisions/008-employee-infrastructure.md), [product architecture and identity](docs/decisions/009-product-delivery.md) and [workspaces and peer review](docs/decisions/010-workspaces-and-review.md) |
+| How the owner steers | [Models and settings](docs/decisions/011-model-routing.md), [costs and credentials](docs/decisions/012-costs-and-credentials.md) and [operator visibility](docs/decisions/013-owner-visibility.md) |
+| How to reproduce results | [Platform delivery](docs/decisions/014-platform-delivery.md) and [assessment protocol](docs/decisions/015-assessment-protocol.md) |
 | Planning and evidence | [Features](docs/FEATURES.md), [bugs](BUGS.md), [iteration records](docs/iterations/README.md), [owner feedback](docs/history/owner-feedback.md) and [lessons across runs](docs/history/README.md) |
 | Employee behavior and tools | [Runtime](infra/EMPLOYEE-RUNTIME.md), [workspace](infra/WORKSPACE.md), [company commands](infra/RESIDENT-TOOLS.md) and [project handoffs](infra/PROJECTS.md) |
 | Company integrations | [Email](infra/INBOUND-EMAIL.md), [payment methods](infra/PAYMENT-METHODS.md) and [cost reports](infra/COST-REPORTS.md) |
@@ -29,7 +33,7 @@ Use [current state](docs/STATE.md) to find the active design and last verified r
 | Build and release | [Local setup](README.md#run-locally), [optional AWS foundation](infra/README.md), [hosted platform](infra/HOSTED.md), [account portability](infra/PORTABILITY.md) and [delivery checks](.agents/skills/perottino-platform-lifecycle/references/delivery.md) |
 | Assessment and monitoring | [Assessment guide](.agents/skills/perottino-platform-lifecycle/references/assessment.md), [rubric](.agents/skills/perottino-platform-lifecycle/references/performance.md), [telemetry](infra/TELEMETRY.md), [hosted browser fixture](test/hosted/README.md) and [customer sign-in example](examples/customer-auth/README.md) |
 
-Keep every project document reachable from this file. Link new documents from the relevant index or guide and check the links when moving or renaming files. When a standing decision changes, update the charter, decision history and affected guidance together.
+Keep every project document reachable from this file. Link new documents from the relevant index or guide and check the links when moving or renaming files. When a standing decision changes, update the charter, decision history and affected guidance together. Link the decision to its source iterations and back from the iteration index. Update tracker coverage when adding a feature or bug. Distinguish an owner's decision from an experiment, a superseded choice and a verified deployment.
 
 ## Platform pull requests
 

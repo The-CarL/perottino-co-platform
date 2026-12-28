@@ -1,0 +1,22 @@
+# 012 · Reporting costs, approving purchases and sharing credentials
+Reconstructed 2026-12-28 · [Decision history](README.md)
+
+## Current decision
+
+**Report costs and leave spending decisions with the owner.** Inference runs without an employee wallet debit or balance check. A planning allowance or warning gives the owner information. It creates no AWS budget, buying power or automatic pause. Only the owner decides when to suspend.
+
+Keep three questions separate.
+
+1. **What did the models use?** Count employee and helper usage once. Apply the exact model’s rates in effect on the usage date, including cache categories. Show missing calls, partial counts and unknown prices alongside provisional totals.
+2. **What has AWS reported?** [Cost Explorer](../../infra/COST-REPORTS.md) reports delayed charges in the tagged scope. Check gaps and overlapping Bedrock coverage before combining figures. Only explicitly authorized employees can query these reports.
+3. **Who may spend or obtain a secret?** The owner can review a [payment method request](../../infra/PAYMENT-METHODS.md) and enroll a secret separately. The current workflow cannot charge a card. A title or access to costs confers no purchasing authority.
+
+## How it changed
+
+- **27–29 Nov.** [An early budget experiment](../iterations/004-platform-staffing-and-budget/assessment.md) reserved funds for maximum model attempts. [The replacement](https://github.com/The-CarL/perottino-co-platform/commit/cadecc6f450e9f0ee1ab04dff03e34217d977766) separated accounting from payment requests. The [early monthly worksheet](../../infra/ASSESSMENT-BUDGET.md) documents assumptions for that pilot.
+- **16–19 Dec.** [Helper metering](../iterations/020-platform-turns-and-helper-usage/assessment.md) addressed invisible parallel work. [Lantern Relay](../iterations/021-lantern-relay/assessment.md) recorded $90.20 provisionally, including $16.74 of helper use. Missing usage limited confidence. [Model selection](../iterations/026-platform-model-catalog-and-pricing/assessment.md) then exposed missing rates. [Iron Meridian](../iterations/033-iron-meridian/assessment.md) demonstrated the need to track work continuing after a stop request.
+- **December assessment instructions.** The owner increased a monthly allowance from $100 to $500 and later reserved suspension decisions. The [034 preparation record](../iterations/034-employee-ownership/assessment.md) calls for a warning when estimated inference, employee runtime and public IP costs for the calculator trial together exceed $30. These figures have different scopes. Never carry an old threshold into a new assignment by default.
+
+## Verification and open questions
+
+Check [metering coverage](../../infra/TELEMETRY.md#employee-model-usage) alongside the actual [model selection](011-model-routing.md). [Features 5, 11 and 14](../FEATURES.md) distinguish a proposed CFO decision by chat or email, fuller attribution and an employee requesting a shared integration credential. Keep secret values in Secrets Manager and out of correspondence and public records.

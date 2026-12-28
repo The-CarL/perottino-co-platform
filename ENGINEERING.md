@@ -4,7 +4,7 @@ Carlo owns the AWS account, company mandate, spending authority and release deci
 
 ## Product architecture decisions
 
-Use the [project lifecycle skill](.agents/skills/perottino-platform-lifecycle/SKILL.md) and [current iteration](docs/STATE.md) to resume work. The [architecture charter](docs/PRINCIPLES.md) separates standing decisions from proposals. Validate these records locally with `node .agents/skills/perottino-platform-lifecycle/scripts/check.mjs` from the repository root.
+Use the [project lifecycle skill](.agents/skills/perottino-platform-lifecycle/SKILL.md) and [current iteration](docs/STATE.md) to resume work. The [architecture charter](docs/PRINCIPLES.md) summarizes standing decisions. The [decision history](docs/decisions/README.md) explains what changed, why and what remains unverified. Validate the lifecycle records locally with `node .agents/skills/perottino-platform-lifecycle/scripts/check.mjs` from the repository root.
 
 Apply the [six standing decisions](AGENTS.md#employee-autonomy) on every update. Compare each change with the owner’s intended behavior before implementation and again before delivery. Current policies, older tests and examples describe implementation choices. Resolve discrepancies in favor of the owner’s design and surface conflicts with resource ownership before changing access.
 
@@ -25,7 +25,7 @@ When reviewing a brief, prompt, template or acceptance test, ask whether a diffe
 
 The [numbered platform feature list](docs/FEATURES.md) is the sole backlog. Record observed defects in the [bug tracker](BUGS.md).
 
-[Iteration 034](docs/iterations/034-employee-ownership/design.md) proposes how to test employee availability during delegated work. It also maps remaining gaps to verification steps. The proposal has no effect on the current runtime or employee instructions.
+[Iteration 034](docs/iterations/034-employee-ownership/design.md) records the accepted ownership changes and a planned live assessment. Check [current state](docs/STATE.md) for the deployed scope and later branch changes.
 
 ## Current delivery decisions
 
@@ -144,7 +144,7 @@ If a team plus the authority checks and receipts exceed DynamoDB’s 100-item tr
 
 ## Employee-owned work
 
-Each employee decides what to do on a turn. The owner and managers give direction through chat, email and standing mandates. The employee can perform the work, ask a colleague, hire within its grant, or set a reminder. The corporate service authenticates calls, delivers communications and persists what the employee records. The factory handles employment and compute lifecycle.
+Each employee decides what to do on a turn. The owner and managers give direction through chat, email and standing mandates. The employee can perform the work, ask a colleague, [hire within company headcount](docs/decisions/005-staffing.md), or set a reminder. The corporate service authenticates calls, delivers communications and persists what the employee records. The factory handles employment and compute lifecycle.
 
 The default mandate waits for a brief or assignment. Once work is underway, employees decide how to deliver it, consult their peers, recover from setbacks and verify results. The executive handles routine tradeoffs and seeks founder decisions when only the owner has authority. For work arriving by trusted founder email, use the original thread. Employees can still message the owner, and the owner can intervene at any time. Owner settings under **Agent configuration** supply additional operating instructions and can override the default mandate.
 
