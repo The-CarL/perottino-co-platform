@@ -30,7 +30,8 @@ test('a project can pass the dedicated DNS role only for tagged record stacks',(
   assert.ok(grant.statements.some(s=>s.Effect==='Deny'&&s.Action.includes('cloudformation:UpdateStack')&&
     s.Condition.StringNotEquals['cloudformation:RoleArn']===dns.roleArn));
   assert.ok(grant.statements.some(s=>s.Effect==='Deny'&&s.Action.includes('cloudformation:ExecuteChangeSet')));
-  const reads=policies.filter(s=>s.Effect==='Allow'&&[s.Action].flat().some(a=>a.startsWith('route53:')));
+  for(const s of policies.filter(s=>s.NotAction))assert.ok(s.NotAction.includes('route53:*'));
+  const reads=policies.filter(s=>s.Effect==='Allow'&&[s.Action??[]].flat().some(a=>a.startsWith('route53:')));
   assert.deepEqual(reads,[{Effect:'Allow',Action:['route53:GetHostedZone','route53:ListResourceRecordSets'],
     Resource:'arn:aws:route53:::hostedzone/ZEXAMPLE'}]);
 });

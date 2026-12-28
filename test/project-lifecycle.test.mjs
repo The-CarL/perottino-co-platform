@@ -302,13 +302,13 @@ test('DynamoDB includes backup cleanup and runtime data access, S3 drains multip
   const s3 = { 's3:ResourceAccount':account };
   check('s3','CreateBucket',bucket,create);
   check('s3','TagResource',bucket,{ ...create, ...s3 });
-  check('s3','GetBucketLocation PutBucketVersioning PutLifecycleConfiguration',bucket,s3);
+  check('s3','GetBucketLocation PutBucketVersioning PutLifecycleConfiguration PutBucketPolicy',bucket,s3);
   check('s3','PutObject GetObject',object,s3,'app');
   check('s3','ListBucketMultipartUploads ListBucketVersions',bucket,s3);
   check('s3','AbortMultipartUpload DeleteObject DeleteObjectVersion',object,s3);
-  check('s3','DeleteBucket',bucket,s3);
+  check('s3','DeleteBucketPolicy DeleteBucket',bucket,s3);
   denied('s3','DeleteBucket',bucket,{ 's3:ResourceAccount':'222222222222' });
-  denied('s3','PutBucketPolicy PutBucketAcl PutBucketPublicAccessBlock',bucket,s3);
+  denied('s3','PutBucketAcl PutBucketPublicAccessBlock',bucket,s3);
 });
 
 test('queue consumers disable and remove their mapping and subscription before endpoint deletion', () => {

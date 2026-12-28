@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { infrastructureNames } from './naming.mjs';
 import { projectDeploymentAccess, projectManagedPolicies } from './project-permissions.mjs';
+import { namedWorkloads } from './employee-ownership.mjs';
 import { projectDnsAccess } from './project-dns.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -24,30 +25,52 @@ function one(statements, match, subject) {
   return items[0];
 }
 
-// If the shared document is full, turn conditional exclusions on services
-// outside the employee grants into stronger, unconditional exclusions. Never
-// delete a protection to fit. Refuse this compaction if an employee needs one.
-function compactDenies(statements, grants) {
-  const services = ['autoscaling', 'servicecatalog', 'ssm'];
-  const covered = action => services.includes(action.split(':')[0]);
-  const used = grants.filter(s => s.Effect === 'Allow').flatMap(s => list(s.Action));
-  requireSource(used.every(a => typeof a === 'string' && a !== '*' && !covered(a)),
-    'quota compaction conflicts with an employee grant');
+// Parameter Store uses a project-only namespace. This exclusion is a ceiling,
+// never a grant. The worker identity still controls actions and ownership tags.
+function parameterGuard({account, region, scope}) {
+  return { Effect:'Deny', Action:'ssm:*',
+    NotResource:'arn:aws:ssm:' + region + ':' + account + ':parameter/factory/' + scope + '/projects/*' };
+}
+
+// A compacted policy denies these services everywhere except the parameter
+// namespace above. Preserve unknown SSM restrictions, including all restrictions
+// that might apply to parameter ARNs. Fail rather than discard a protection.
+function compactDenies(statements, grants, context, discovery) {
+  const services = ['autoscaling', 'servicecatalog'];
+  const guard = parameterGuard(context);
+  const outsideParameters = new Set(['ssm:StartSession','ssm:SendCommand','ssm:CreateAssociation*',
+    'ssm:UpdateAssociation','ssm:StartAssociationsOnce','ssm:RegisterTaskWithMaintenanceWindow',
+    'ssm:UpdateMaintenanceWindowTask','ssm:*teDocument*','ssm:ModifyDocumentPermission','ssm:StartAutomationExecution']);
+  const names=namedWorkloads({...context,...projectDeploymentAccess(context)});
+  for (const rule of grants.filter(s => s.Effect === 'Allow')) {
+    if (rule.Action==='*' && names.some(s=>isDeepStrictEqual(s,rule))) continue;
+    const safe = rule.NotAction
+      ? [...services,'ssm'].every(service=>list(rule.NotAction).includes(service + ':*'))
+      : list(rule.Action).every(a => typeof a === 'string' && a !== '*' && !services.includes(a.split(':')[0]) &&
+        (!a.startsWith('ssm:') || list(rule.Resource).every(r => r === guard.NotResource)));
+    requireSource(safe, 'quota compaction conflicts with an employee grant');
+  }
   const retained = [];
   for (const s of statements) {
     if (s.Effect !== 'Deny' || !s.Action) { retained.push(s); continue; }
-    const remaining = list(s.Action).filter(a => !covered(a));
+    const remaining = list(s.Action).filter(a => !services.includes(a.split(':')[0]) &&
+      !(discovery ? a.startsWith('ssm:') : outsideParameters.has(a)));
     if (remaining.length) retained.push({ ...s, Action:remaining.length === 1 ? remaining[0] : remaining });
   }
   const administration = one(retained,s => s.Effect === 'Deny' && s.Resource === '*' &&
     !s.Condition && list(s.Action).includes('organizations:*'), 'account administration deny');
   administration.Action = [...list(administration.Action), ...services.map(s => s + ':*')];
+  // Keep the original compacted discovery policy reproducible for migration.
+  if (discovery) administration.Action.push('ssm:*');
+  else retained.push(guard);
   return retained;
 }
 
 export function workerBoundaryCandidate(config, hosted, source, sha256) {
   requireSource(typeof sha256 === 'string' && sha256 === hash(source), 'source SHA-256 mismatch');
   const input = JSON.parse(source);
+  if (input.Upgrade === 'project-parameters')
+    return workerParameterBoundaryCandidate(config, hosted, source, sha256);
   const { Role, Policy, PolicyVersion, Shared, Previous } = input;
   if (Shared === undefined && Previous === undefined)
     return proposal(config, hosted, Role, input, sha256);
@@ -81,6 +104,58 @@ export function workerBoundaryCandidate(config, hosted, source, sha256) {
 function currentVersion({ Policy, PolicyVersion }) {
   return /^v[1-9][0-9]*$/.test(Policy?.DefaultVersionId) &&
     PolicyVersion?.VersionId === Policy.DefaultVersionId && PolicyVersion.IsDefaultVersion === true;
+}
+
+// Replace exactly one compacted SSM deny on an installed direct-DNS boundary.
+// Use the reviewed document's original key order for its content-addressed ARN.
+// AWS can return the identical policy with its object keys in a different order.
+export function workerParameterBoundaryCandidate(config, hosted, source, sha256) {
+  requireSource(typeof sha256 === 'string' && sha256 === hash(source), 'source SHA-256 mismatch');
+  const input = JSON.parse(source);
+  const { Role, Policy, PolicyVersion, PreviousDocument } = input;
+  const { account, projectDns, workerPermissionsBoundaryArn: current } = config;
+  const worker = hosted.Resources.WorkerRole.Properties;
+  const tags = Object.fromEntries(worker.Tags.map(t => [t.Key,t.Value]));
+  const scope = tags['factory:s'];
+  const context = { ...config, scope };
+  const { prefix, tags: ownership } = projectDeploymentAccess(context);
+  const path = '/factory/' + scope + '/';
+  requireSource(config.factoryScopedNames && (!config.scope || scope === config.scope) && (projectDns?.nativeRecords || projectDns?.protectedRecords !== undefined) &&
+    projectDns.domain === 'apps.' + config.mailDomain, 'direct child-zone DNS required');
+  requireSource(Role?.RoleId && Role.Arn === 'arn:aws:iam::' + account + ':role' + path + Role.RoleName &&
+    /^[\w+=,.@-]{1,64}$/.test(Role.RoleName) && Role.Path === path && worker.Path === path &&
+    ['Name','factory:managed-by','factory:s'].every(key =>
+      tags[key] && Role.Tags?.some(t => t.Key === key && t.Value === tags[key])) &&
+    current && current !== config.permissionsBoundaryArn && worker.PermissionsBoundary === current &&
+    Role.PermissionsBoundary?.PermissionsBoundaryArn === current, 'unexpected installed worker or boundary');
+  requireSource(Policy?.Arn === current && Policy.PolicyId && Policy.PermissionsBoundaryUsageCount === 1 &&
+    Policy.AttachmentCount === 0 && currentVersion(input), 'expected the dedicated worker policy in use only by this role');
+  const document = PreviousDocument ?? PolicyVersion.Document;
+  requireSource(document?.Version === '2012-10-17' && Array.isArray(document.Statement) && size(document) <= maxSize &&
+    isDeepStrictEqual(document, PolicyVersion.Document) && policyIdentity(config, scope, document).arn === current,
+  'installed document differs from the reviewed employee boundary');
+
+  const rules = document.Statement;
+  const dns = projectDnsAccess({ ...context, prefix, tags:ownership });
+  const child = dns.statements.filter(s => (s.Effect === 'Allow' || s.Sid==='ProtectDNS') &&
+    list(s.Action).every(a => a.startsWith('route53:')));
+  requireSource(isDeepStrictEqual(rules.filter(s => s.Effect === 'Allow' || s.Sid === 'ProtectDNS'),
+    [{Effect:'Allow', NotAction:['route53:*','route53domains:*'], Resource:'*'}, ...child]),
+  'unexpected DNS, scope or additional grants');
+  const hardDeny = condition => rules.some(s => s.Effect === 'Deny' && s.Action === '*' && s.Resource === '*' &&
+    isDeepStrictEqual(s.Condition,condition));
+  requireSource(hardDeny({ArnNotEquals:{'aws:PrincipalArn':Role.Arn}}) &&
+    hardDeny({StringNotEquals:{[scopeTag]:scope}}) && hardDeny({Bool:{'aws:SecureTransport':'false'}}) &&
+    rules.some(s => s.Effect === 'Deny' && list(s.Action).includes('iam:PutRolePermissionsBoundary') &&
+      s.Condition?.ArnNotEquals?.['iam:PermissionsBoundary'] === config.permissionsBoundaryArn),
+  'missing worker, scope, transport or factory guard');
+  const administration = one(rules,s => s.Effect === 'Deny' && s.Resource === '*' && !s.Condition &&
+    Array.isArray(s.Action) && s.Action.includes('ssm:*'), 'compacted Systems Manager deny');
+  requireSource(['organizations:*','account:*','sts:*','iam:DeleteRolePermissionsBoundary','autoscaling:*','servicecatalog:*']
+    .every(action => administration.Action.includes(action)), 'incomplete account controls');
+  administration.Action = administration.Action.filter(action => action !== 'ssm:*');
+  rules.push(parameterGuard(context));
+  return template({ config, scope, document, sha256, Role, Policy, installed:Policy });
 }
 
 function proposal(config, hosted, Role, shared, sha256, installed) {
@@ -144,14 +219,27 @@ function proposal(config, hosted, Role, shared, sha256, installed) {
   denies.push({Effect:'Deny',NotAction:'iam:GetRole',Resource:linked + '*'});
   const child = dns.statements.filter(s => (s.Effect === 'Allow' || s.Sid==='ProtectDNS') &&
     list(s.Action).every(a => a.startsWith('route53:')));
-  document.Statement = [broad, ...child, ...denies];
-  if (size(document) > maxSize) document.Statement = compactDenies(document.Statement, grants);
-  requireSource(size(document) <= maxSize,'policy exceeds 6,144 characters (' + size(document) + '), preserve account controls');
+  const baseline = [broad, ...child, ...denies];
+  // Keep the original discovery-only policy reproducible while validating an
+  // upgrade. Every new direct-DNS proposal includes the same SSM protection.
+  const discovery = !projectDns.nativeRecords && projectDns.protectedRecords === undefined;
+  document.Statement = discovery ? baseline : [...baseline, parameterGuard(context)];
+  if (size(document) > maxSize) document.Statement = compactDenies(baseline, grants, context, discovery);
+  return template({ config, scope, document, sha256, Role, Policy, installed });
+}
 
+function policyIdentity(config, scope, document) {
   const digest = hash(JSON.stringify(document));
   const name = infrastructureNames(scope, config).label('employee-boundary-' + digest.slice(0,16));
   const policyPath = '/factory-boundaries/' + scope + '/';
-  const arn = 'arn:aws:iam::' + account + ':policy' + policyPath + name;
+  const arn = 'arn:aws:iam::' + config.account + ':policy' + policyPath + name;
+  return { digest, name, policyPath, arn };
+}
+
+function template({ config, scope, document, sha256, Role, Policy, installed }) {
+  requireSource(size(document) <= maxSize,'policy exceeds 6,144 characters (' + size(document) + '), preserve account controls');
+
+  const { digest, name, policyPath, arn } = policyIdentity(config, scope, document);
   requireSource(installed ? arn !== installed.Arn : !config.workerPermissionsBoundaryArn || config.workerPermissionsBoundaryArn === arn,
     'configured ARN does not match reviewed output');
   return {

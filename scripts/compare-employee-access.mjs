@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { WORKER_POLICY_LIMIT } from '../infra/project-permissions.mjs';
+import { actionSelector } from './employee-policy-eval.mjs';
 
 const roleIds = ['WorkerRole', 'ExecutionRole', 'ManagerRole', 'ProjectRuntimeRole', 'ApplicationEcsExecutionRole',
   'ApplicationEcsTaskRole', 'ApplicationCodeBuildRole', 'ApplicationStatesRole'];
@@ -41,17 +42,22 @@ function rules(documents) {
     requireValue(doc?.Version === '2012-10-17' && list(doc.Statement).length);
     for (const s of list(doc.Statement)) {
       const exclusion = record(s) && Object.hasOwn(s,'NotResource');
-      requireValue(record(s) && Object.hasOwn(result, s.Effect) &&
-        Object.keys(s).every(k => ['Effect', 'Action', 'Resource', 'NotResource', 'Condition', 'Sid'].includes(k)) &&
+      requireValue(record(s) &&
+        Object.keys(s).every(k => ['Effect', 'Action', 'NotAction', 'Resource', 'NotResource', 'Condition', 'Sid'].includes(k)) &&
         (!exclusion || (s.Effect==='Deny' && !Object.hasOwn(s,'Resource') && typeof s.NotResource==='string')) &&
-        list(s.Action).length && list(s.Resource ?? s.NotResource).length, 'Unsupported employee IAM statement.');
+        list(s.Resource ?? s.NotResource).length, 'Unsupported employee IAM statement.');
+      const { except, actions } = actionSelector(s);
+      // Splitting a NotAction list creates independent complements that can
+      // grant every action when combined. Preserve it as a single selector.
+      const selectors = except
+        ? ['NotAction(' + [...new Set(actions.map(a => a.toLowerCase()))].sort().join(',') + ')']
+        : actions;
       const condition = s.Condition === undefined ? null : digest(conditions(s.Condition));
       for (const target of list(s.Resource ?? s.NotResource)) {
         requireValue((typeof target === 'string' && target.length) || record(target));
         const scope = exclusion ? 'except' : record(target) ? 'expression' : target === '*' ? 'all' : /[*?]/.test(target) ? 'pattern' : 'exact';
         const resource = digest(exclusion ? { NotResource:target } : target);
-        for (const action of list(s.Action)) {
-          requireValue(typeof action === 'string' && /^(?:\*|[a-z0-9-]+:[a-z0-9*?]+)$/i.test(action));
+        for (const action of selectors) {
           result[s.Effect].set(json([action.toLowerCase(), resource, condition]), { action, scope, resource, condition });
         }
       }

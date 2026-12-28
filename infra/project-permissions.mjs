@@ -1,3 +1,4 @@
+import { employeeOwnership, namedWorkloads } from './employee-ownership.mjs';
 import { existingGuards, platformGuards } from './employee-protection.mjs';
 import { projectBalancingStatements } from './project-balancing.mjs';
 import { projectServiceStatements, projectServiceRuntimeStatements } from './project-services.mjs';
@@ -8,6 +9,7 @@ import { projectDnsAccess } from './project-dns.mjs';
 import { projectEdgeStatements } from './project-edge.mjs';
 import { projectEventStatements, projectEventRuntimeStatements } from './project-events.mjs';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { Token } from 'aws-cdk-lib';
 import { infrastructureNames } from './naming.mjs';
 import { projectNetworkStatements, projectNetworkDiscovery } from './project-network.mjs';
@@ -29,7 +31,8 @@ export function workerTagGuards(tags) {
 
 // Only platform IaC assigns namespaces. Resources with caller-chosen names must
 // match a reserved ARN even when tags are missing during a provider's rollback.
-// Never use a tag alone as a grant across arbitrary AWS services.
+// Resource-free, creation and service-specific operations complement the
+// cross-service grant for resources with stored employee ownership.
 export function projectDeploymentAccess({ account, region, scope, resourceNamePrefix, factoryScopedNames, projectDns }) {
   if (!/^\d{12}$/.test(account) || !/^[a-z]{2}-[a-z]+-\d+$/.test(region)) {
     throw new Error('Project deployment requires an AWS account and commercial region.');
@@ -136,6 +139,14 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
       ...statements, ...workloadReads, ...projectPassRoleStatements(context),
     ], 'Action'), 'Resource');
   }
+  // The wildcard also matches CreateBucket if S3 supplies an owner. Both
+  // grants must enforce the same location, ownership and ACL constraints.
+  const privateBucket = {
+    StringEqualsIfExists: { ...existing, 's3:LocationConstraint': region, 's3:x-amz-acl': 'private',
+      's3:x-amz-object-ownership': 'BucketOwnerEnforced' },
+    Null: { 's3:x-amz-grant-full-control': 'true', 's3:x-amz-grant-read': 'true',
+      's3:x-amz-grant-read-acp': 'true', 's3:x-amz-grant-write': 'true', 's3:x-amz-grant-write-acp': 'true' },
+  };
   const storage = [
     allow('logs:CreateLogGroup', logs, create),
     tag(['logs:TagResource', 'logs:TagLogGroup'], logs),
@@ -145,25 +156,18 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow(namespaced('logs', 'DeleteLogGroup DescribeLogStreams ListTagsForResource ListTagsLogGroup FilterLogEvents ' +
       'PutRetentionPolicy DeleteRetentionPolicy CreateLogStream'), logs),
     allow(namespaced('logs', 'GetLogEvents PutLogEvents DeleteLogStream'), logs + ':log-stream:*'),
-    allow('s3:CreateBucket', bucket, {
-      StringEquals: { ...regional.StringEquals, ...request, ...(region !== 'us-east-1' && { 's3:LocationConstraint': region }) },
-      StringEqualsIfExists: { ...(region === 'us-east-1' && { 's3:LocationConstraint': region }), 's3:x-amz-acl': 'private',
-        's3:x-amz-object-ownership': 'BucketOwnerEnforced' },
-      Null: { 's3:x-amz-grant-full-control': 'true', 's3:x-amz-grant-read': 'true',
-        's3:x-amz-grant-read-acp': 'true', 's3:x-amz-grant-write': 'true', 's3:x-amz-grant-write-acp': 'true' },
-    }),
-    // PutBucketTagging replaces the complete tag set. Use additive tagging instead.
-    allow('s3:TagResource', bucket, { StringEquals: s3Owner, StringEqualsIfExists: { ...request, ...existing } }),
-    allow('s3:UntagResource', bucket, { StringEquals: s3Owner, ...mutable }),
-    // S3 ownership is the reserved bucket namespace plus ResourceAccount. Object
-    // operations don't inherit bucket tags. Keep the private bucket perimeter.
+    allow('s3:CreateBucket', bucket, { ...privateBucket, StringEquals: { ...regional.StringEquals, ...request },
+      StringEqualsIfExists: { ...privateBucket.StringEqualsIfExists, 's3:ResourceAccount': account } }),
+    // A missing key must fail independently. The inline guards reject wrong tag values.
+    ...[...Object.keys(request), ...(region === 'us-east-1' ? [] : ['s3:LocationConstraint'])].map(key => ({
+      Effect:'Deny', Action:'s3:CreateBucket', Resource:bucket, Condition:{ Null:{ [key]:'true' } },
+    })),
+    // Workers can configure an origin policy. Keep Block Public Access, ACLs,
+    // ownership, reserved tags and retention protected across both ARN types.
+    allow('s3:*', bucket, { StringEquals: s3Owner, ...privateBucket }),
     allow('s3:*', bucket+'/*', { StringEquals: s3Owner }),
-    allow(namespaced('s3','GetBucket* ListBucket* ListTagsForResource DeleteBucket GetLifecycleConfiguration ' +
-      'GetAccelerateConfiguration GetIntelligentTieringConfiguration GetMetricsConfiguration PutMetricsConfiguration ' +
-      'GetEncryptionConfiguration GetInventoryConfiguration GetReplicationConfiguration GetAnalyticsConfiguration ' +
-      'PutBucketVersioning PutLifecycleConfiguration PutBucketCORS PutEncryptionConfiguration'),
-      bucket, { StringEquals: s3Owner }),
-    { Effect:'Deny', Action:namespaced('s3', 'PutBucketPolicy DeleteBucketPolicy PutBucketAcl PutObjectAcl PutObjectVersionAcl ' +
+    { Effect:'Deny', Action:'s3:UntagResource', Resource:bucket, Condition:{ Null:{ 'aws:TagKeys':'true' } } },
+    { Effect:'Deny', Action:namespaced('s3', 'PutBucketAcl PutObjectAcl PutObjectVersionAcl ' +
       'PutBucketPublicAccessBlock PutBucketOwnershipControls PutBucketTagging BypassGovernanceRetention ' +
       'PutReplicationConfiguration PutBucketObjectLockConfiguration PutObjectRetention PutObjectLegalHold'),
       Resource:[bucket,bucket+'/*'] },
@@ -231,7 +235,7 @@ function combineIdentical(statements, field) {
   const groups = new Map();
   for (const item of statements) {
     // An exclusion is a single complement set. Never merge exclusions.
-    if (item.NotResource) { groups.set(item,item); continue; }
+    if (item.NotResource || item.NotAction) { groups.set(item,item); continue; }
     const { [field]: values, ...rest } = item;
     const key = JSON.stringify(rest);
     const prior = groups.get(key);
@@ -246,10 +250,13 @@ export function managedPolicy(options, purpose, Statement) {
   const {scope, account} = options;
   const document = { Version: '2012-10-17', Statement };
   if (!Array.isArray(Statement) || Statement.some(s=>!s || !['Allow','Deny'].includes(s.Effect) ||
+    (Object.hasOwn(s,'NotAction') && !isDeepStrictEqual(s,employeeOwnership({
+      ...options,tags:projectDeploymentAccess(options).tags,
+    }).find(rule=>rule.Sid==='EmployeeOwnedResources'))) ||
     (Object.hasOwn(s,'NotResource') && (s.Effect!=='Deny' || Object.hasOwn(s,'Resource') ||
       s.Action!=='route53:ChangeResourceRecordSets' || typeof s.NotResource!=='string' ||
       !/^arn:aws:route53:::hostedzone\/Z[A-Z0-9]{5,32}$/.test(s.NotResource))) ||
-    !['Action',Object.hasOwn(s,'NotResource')?'NotResource':'Resource'].every(key=>[s[key]].flat().length && [s[key]].flat().every(value=>
+    ![s.NotAction?'NotAction':'Action',Object.hasOwn(s,'NotResource')?'NotResource':'Resource'].every(key=>[s[key]].flat().length && [s[key]].flat().every(value=>
       typeof value==='string' && value.trim() && !Token.isUnresolved(value)))))
     throw new Error('Invalid managed policy statement for ' + purpose);
   if (JSON.stringify(document).length>6144)
@@ -360,7 +367,7 @@ export function projectManagedPolicies(options) {
   ];
   const families = { storage:storageAndLogs, services, api:publicApi, network,
     balancing:projectBalancingStatements(context), integration:projectServiceStatements(context) };
-  const statements = [...Object.values(families).flat(), ...extra];
+  const statements = [...Object.values(families).flat(), ...extra, ...employeeOwnership(context)];
   // Keep the authorization layers separate. Attachment order has no meaning in IAM.
   // Resource-free operations need their own grants, since a service wildcard
   // on a resource ARN cannot cover APIs that authorize against '*'.
@@ -374,7 +381,7 @@ export function projectManagedPolicies(options) {
     } },
   ] : [];
   const groups = {
-    'broad-access': statements.filter(s=>s.Effect==='Allow').map(compactRequestTags(tags)),
+    'broad-access': [...statements.filter(s=>s.Effect==='Allow').map(compactRequestTags(tags)),...namedWorkloads(context)],
     'protect-existing': existingGuards(options),
     'protect-dns': [...zoneGuards,...dns.statements,...statements.filter(s=>s.Effect==='Deny' && dnsOnly(s))],
     'protect-platform': [...platformGuards(options,infrastructureNames(options.scope,options)),

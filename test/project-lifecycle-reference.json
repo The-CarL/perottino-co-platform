@@ -109,7 +109,7 @@
   },
   "s3": {
     "*": "ListAllMyBuckets",
-    "arn:${Partition}:s3:::${BucketName}": "CreateBucket DeleteBucket GetBucketLocation ListBucketMultipartUploads ListBucketVersions PutBucketAcl PutBucketPolicy PutBucketPublicAccessBlock PutBucketVersioning PutLifecycleConfiguration TagResource",
+    "arn:${Partition}:s3:::${BucketName}": "CreateBucket DeleteBucket DeleteBucketPolicy GetBucketLocation ListBucketMultipartUploads ListBucketVersions PutBucketAcl PutBucketPolicy PutBucketPublicAccessBlock PutBucketVersioning PutLifecycleConfiguration TagResource",
     "arn:${Partition}:s3:::${BucketName}/${ObjectName}": "AbortMultipartUpload DeleteObject DeleteObjectVersion GetObject PutObject"
   },
   "s3vectors": {

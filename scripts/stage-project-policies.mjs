@@ -29,6 +29,30 @@ function document(value) {
   catch { throw new Error('Invalid IAM policy document.'); }
 }
 
+// A generated CloudFront ID cannot be scoped by application name during
+// creation. Never release the tag-on-create grant over an unreviewed inventory.
+export async function verifyEdgeInventory(target, request) {
+  const {account,protectedResourceArns=[]}=target;
+  const {DistributionList:list}=await request('cloudfront','list-distributions');
+  const entries=list?.Items ?? [];
+  check(list && Array.isArray(entries) && !list.IsTruncated && !list.NextMarker && !list.NextToken &&
+    Number.isInteger(list.Quantity) && list.Quantity===entries.length &&
+    new Set(entries.map(d=>d.ARN)).size===entries.length, 'Incomplete CloudFront inventory.');
+  for(const entry of entries) {
+    check(/^E[A-Z0-9]+$/.test(entry.Id) && entry.ARN==='arn:aws:cloudfront::'+account+':distribution/'+entry.Id,
+      'Unexpected CloudFront distribution.');
+    if (protectedResourceArns.includes(entry.ARN)) continue;
+    // A previous employee release may have created a distribution. Never
+    // turn it into a protected resource just to pass the next release.
+    const items=(await request('cloudfront','list-tags-for-resource','--resource',entry.ARN))?.Tags?.Items;
+    const expected={...projectDeploymentAccess(target).tags,'perottino:edge-domain':target.projectDns.domain};
+    check(Array.isArray(items) && new Set(items.map(t=>t.Key?.toLowerCase())).size===items.length &&
+      !items.some(t=>t.Key?.toLowerCase()==='perottino:protected') &&
+      Object.entries(expected).every(([key,value])=>value && items.some(t=>t.Key===key && t.Value===value)),
+      'Unprotected existing CloudFront distribution.');
+  }
+}
+
 // CloudFormation cannot supply the required tags when creating a customer-managed
 // policy. Stage an immutable, content-addressed document. Only the stack attaches it.
 export async function stageProjectPolicies(target, worker, identity, request) {
@@ -65,6 +89,7 @@ export async function stageProjectPolicies(target, worker, identity, request) {
       'iam:PassedToService':'cloudformation.amazonaws.com','aws:RequestedRegion':target.region,
     }),'Employee role retained CloudFormation DNS PassRole after direct activation.');
   }
+  if (target.projectDns?.protectedRecords!==undefined) await verifyEdgeInventory(target,request);
   const app = applicationRolePolicy(target);
   check(target.applicationRolePolicyArn === app.arn, 'Unexpected application runtime policy.');
   policies.push(app);

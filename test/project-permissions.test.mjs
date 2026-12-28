@@ -16,7 +16,7 @@ const arnFor = (service, name) => 'arn:aws:' + service + ':' + target.region + '
 const occurrences = (policy, action) => policy.filter(s => s.Effect==='Allow' && [s.Action].flat().includes(action));
 const match = (value,pattern) => new RegExp('^'+pattern.split('*').map(RegExp.escape).join('.*')+'$','i').test(value);
 const applicable = (op,resource,effect='Allow') => worker.filter(s => s.Effect===effect &&
-  [s.Action].flat().some(action=>match(op,action)) && [s.Resource].flat().some(arn=>match(resource,arn)));
+  (s.NotAction ? !s.NotAction.some(action=>match(op,action)) : [s.Action].flat().some(action=>match(op,action))) && [s.Resource].flat().some(arn=>match(resource,arn)));
 
 test('native resource namespaces distinguish company workloads, accounts, regions and other installations', () => {
   assert.equal(access.prefix, 'factory-' + target.scope + '-r-work-');
@@ -74,7 +74,6 @@ test('employees can publish and roll back project versions and transact on app d
       [arnFor('dynamodb', 'table/' + access.prefix + '*')]);
     const actions = policy.filter(s=>s.Effect==='Allow').flatMap(s => s.Action);
     assert.ok(!actions.some(a => /^(route53|route53domains|organizations|cloudfront):/.test(a)));
-    assert.ok(!actions.includes('s3:PutBucketPolicy'));
   }
 });
 
@@ -210,7 +209,7 @@ test('packed log grants preserve each action, resource and ownership check', () 
   const unpack = statements => statements.flatMap(({ Effect, Action, Resource, Condition }) => {
     const fields=Object.entries(Condition??{}).flatMap(([op,checks])=>Object.entries(checks)
       .filter(([key])=>!key.startsWith('aws:RequestTag/')).map(([key,v])=>[op,key,v])).sort();
-    return [Action].flat().filter(a=>a.startsWith('logs:')).flatMap(a=>
+    return [Action ?? []].flat().filter(a=>a.startsWith('logs:')).flatMap(a=>
       [Resource].flat().map(r=>JSON.stringify([Effect,a,r,fields])));
   }).sort();
   const request=Object.fromEntries(Object.entries(access.tags).map(([k,v])=>['aws:RequestTag/'+k,v]));
@@ -227,20 +226,66 @@ test('packed log grants preserve each action, resource and ownership check', () 
     unpack([...access.storage, ...access.services, ...access.publicApi, ...access.inspection, ...compute]));
 });
 
-test('global S3 operations enforce the bucket owner; new buckets remain private in the target region', () => {
+test('S3 bucket and object wildcards cannot bypass private tagged creation in the target region', () => {
   for (const region of ['us-east-1','eu-west-1']) {
-    const p = projectDeploymentAccess({ ...target, region });
-    for (const s of [...p.workerStatements(role), ...p.runtimeStatements, ...p.storage]) {
-      const actions = [s.Action].flat().filter(a => a.startsWith('s3:'));
-      if (!actions.length || s.Effect!=='Allow') continue;
-      assert.ok(actions.every(a => !/BucketAcl|BucketPolicy|PutBucketPublicAccessBlock|AccountPublicAccessBlock/.test(a)));
-      assert.equal(s.Condition.StringEquals['aws:RequestedRegion'], region);
-      if (actions.includes('s3:CreateBucket')) {
-        assert.equal(s.Condition.StringEqualsIfExists['s3:x-amz-acl'], 'private');
-        const op = region === 'us-east-1' ? 'StringEqualsIfExists' : 'StringEquals';
-        assert.equal(s.Condition[op]['s3:LocationConstraint'], region);
-      } else assert.equal(s.Condition.StringEquals['s3:ResourceAccount'], target.account);
+    const config = { ...target, region };
+    const p = projectDeploymentAccess(config);
+    const policy = [...p.workerStatements(role), ...projectManagedPolicies(config).flatMap(m=>m.document.Statement)];
+    const bucket = 'arn:aws:s3:::'+p.bucketPrefix+'web';
+    const tags = Object.fromEntries(Object.entries(p.tags).map(([k,v])=>['aws:RequestTag/'+k,v]));
+    const create = context=>allows(policy,'s3:CreateBucket',bucket,context);
+    for (const owner of [undefined,target.account]) {
+      const context = { ...tags,'aws:RequestedRegion':region,'s3:ResourceAccount':owner,
+        ...(region!=='us-east-1' && {'s3:LocationConstraint':region}) };
+      assert.ok(create(context));
+      for (const key of Object.keys(tags)) {
+        assert.ok(!create({...context,[key]:undefined}),key);
+        assert.ok(!create({...context,[key]:'foreign'}),key);
+      }
+      if (region!=='us-east-1') assert.ok(!create({...context,'s3:LocationConstraint':undefined}));
+      for (const [key,value] of Object.entries({
+        's3:LocationConstraint':'us-west-2','aws:RequestedRegion':'us-west-2','s3:ResourceAccount':'222222222222',
+        's3:x-amz-acl':'public-read','s3:x-amz-object-ownership':'ObjectWriter','s3:x-amz-grant-read':'foreign',
+      })) assert.ok(!create({...context,[key]:value}),key);
     }
+  }
+});
+
+test('only the worker can manage project bucket policies and public access protections stay intact', () => {
+  const bucket = 'arn:aws:s3:::'+access.bucketPrefix+'web';
+  const context = {'aws:RequestedRegion':target.region,'s3:ResourceAccount':target.account};
+  const protectedPolicy = projectManagedPolicies({...target,protectedResourceArns:[bucket]}).flatMap(m=>m.document.Statement);
+  const runtimes = [access.runtimeStatements,applicationRolePolicy(target).document.Statement];
+  for (const policy of [worker,...runtimes]) {
+    assert.ok(allows(policy,'s3:GetObject',bucket+'/index.html',context));
+    assert.ok(!allows(policy,'s3:GetObject',bucket+'/index.html',{...context,'s3:ResourceAccount':'222222222222'}));
+    assert.ok(!allows(policy,'s3:GetObject',bucket+'/index.html',{...context,'aws:RequestedRegion':'eu-west-1'}));
+    assert.ok(!allows(policy,'s3:PutAccountPublicAccessBlock','*',context));
+  }
+  for (const action of ['s3:PutBucketPolicy','s3:DeleteBucketPolicy','s3:PutBucketWebsite']) {
+    assert.ok(allows(worker,action,bucket,context),action);
+    assert.ok(!allows(worker,action,'arn:aws:s3:::personal-site',context));
+    assert.ok(!allows(protectedPolicy,action,bucket,context));
+    for (const policy of runtimes) {
+      assert.ok(!allows(policy,action,bucket,context));
+    }
+    for (const extra of [{'s3:ResourceAccount':undefined},{'s3:ResourceAccount':'222222222222'},
+      {'aws:RequestedRegion':'eu-west-1'},{'aws:ResourceTag/perottino:protected':'true'},
+      {'aws:ResourceTag/perottino:purpose':'unrelated'}]) {
+      assert.ok(!allows(worker,action,bucket,{...context,...extra}));
+    }
+  }
+  for (const op of ['PutBucketAcl','PutBucketOwnershipControls','PutBucketPublicAccessBlock','PutBucketTagging',
+    'PutBucketObjectLockConfiguration','PutReplicationConfiguration','UntagResource']) {
+    assert.ok(!allows(worker,'s3:'+op,bucket,context),op);
+  }
+  for (const op of ['PutObjectAcl','PutObjectVersionAcl','PutObjectRetention','PutObjectLegalHold','BypassGovernanceRetention']) {
+    assert.ok(!allows(worker,'s3:'+op,bucket+'/index.html',context),op);
+  }
+  assert.ok(allows(worker,'s3:UntagResource',bucket,{...context,'aws:TagKeys':['app:version']}));
+  for (const key of Object.keys(access.tags)) {
+    assert.ok(!allows(worker,'s3:UntagResource',bucket,{...context,'aws:TagKeys':['app:version',key]}));
+    assert.ok(!allows(worker,'s3:TagResource',bucket,{...context,['aws:RequestTag/'+key]:'foreign'}));
   }
 });
 
@@ -256,6 +301,29 @@ test('employee policies are immutable, regional and fit both IAM quotas', () => 
       assert.ok(JSON.stringify(p.document).length <= 6144);
       assert.ok(p.document.Statement.length);
       for (const s of p.document.Statement.filter(s=>s.Effect==='Allow')) {
+        if(s.Action==='*') {
+          assert.match(s.Sid,/^EmployeeNamedWorkloads\d+$/);
+          assert.ok(s.Resource.every(r=>r.startsWith('arn:aws:') &&
+            r.includes(':'+config.region+':'+config.account+':') &&
+            r.endsWith(projectDeploymentAccess(config).prefix+'*') &&
+            !['iam','sts','route53','ssm','ecs','s3'].includes(r.split(':')[2])));
+          for(const [k,v] of Object.entries(access.tags)) {
+            assert.equal(s.Condition.StringEquals['aws:RequestTag/'+k],v);
+            assert.equal(s.Condition.StringEqualsIfExists['aws:ResourceTag/'+k],v);
+          }
+          continue;
+        }
+        if(s.NotAction) {
+          assert.equal(s.Sid,'EmployeeOwnedResources');
+          assert.equal(s.Resource,'*');
+          for(const service of ['iam','sts','route53','organizations','ssm','secretsmanager','ec2','ecs','s3'])
+            assert.ok(s.NotAction.includes(service+':*'));
+          assert.deepEqual(s.Condition.StringEquals,{
+            ...Object.fromEntries(Object.entries(access.tags).map(([k,v])=>['aws:ResourceTag/'+k,v])),
+            'aws:ResourceAccount':config.account, 'aws:RequestedRegion':config.region,
+          });
+          continue;
+        }
         for (const action of [s.Action].flat()) {
           assert.doesNotMatch(action,/^[^:]*[*?]|^(?:route53|organizations|sts):/);
           if (/[*?]/.test(action)) {
@@ -325,7 +393,7 @@ test('app log lifecycle, tagging and reserved capacity are independent of platfo
   for(const action of ['RollbackStack','ContinueUpdateRollback','CancelUpdateStack']) {
     assert.equal(occurrences(worker,'cloudformation:'+action)[0].Condition.Null['cloudformation:RoleArn'],'true');
   }
-  assert.equal(applicable('s3:PutBucketTagging','arn:aws:s3:::'+access.bucketPrefix+'test').length,0);
+  assert.ok(applicable('s3:PutBucketTagging','arn:aws:s3:::'+access.bucketPrefix+'test','Deny').length);
   assert.equal(occurrences(worker,'s3:CreateBucket')[0].Condition.Null['aws:RequestTag/factory:s'],'false');
 });
 
@@ -389,7 +457,9 @@ test('whole-service actions cover owned applications without touching the platfo
     const matches=applicable(service+':'+example,own);
     assert.ok(matches.some(g=>[g.Action].flat().includes(service+':*')),service);
     for(const other of ['personal','platform','other-installation']) {
-      assert.equal(applicable(service+':'+example,arnFor(service,resource+other)).length,0,service);
+      const ctx={'aws:ResourceAccount':target.account,'aws:RequestedRegion':target.region};
+      for(const owned of [{},{'aws:ResourceTag/factory:s':'other'}])
+        assert.equal(allows(worker,service+':'+example,arnFor(service,resource+other),{...ctx,...owned}),false,service);
     }
   }
   for(const op of ['iam:CreateRole','sts:AssumeRole','route53:ChangeResourceRecordSets','logs:PutAccountPolicy']) {

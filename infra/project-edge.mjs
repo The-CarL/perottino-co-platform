@@ -71,11 +71,9 @@ export function projectCertificateTemplate(config, provenance) {
   };
 }
 
-// RequestCertificate can constrain domain names, but AddTagsToCertificate
-// cannot distinguish a new ID from an existing untagged certificate. Likewise,
-// TagResource on a generated distribution ID can adopt an existing distribution.
-// UpdateDistribution also replaces aliases and certificate references without
-// enforcing our hosted-zone boundary. Keep both grants scoped to existing uses.
+// CloudFront creates an ID and requires a separate TagResource permission.
+// Every pre-existing distribution must be covered by the operator inventory
+// before the tagged creation path can be staged. Keep ACM read-only.
 export function projectEdgeStatements(options) {
   const { account, domain } = options;
   if (domain === undefined) return [];
@@ -87,6 +85,23 @@ export function projectEdgeStatements(options) {
       Action: ['cloudfront:GetDistribution', 'cloudfront:GetDistributionConfig', 'cloudfront:ListTagsForResource',
         'cloudfront:CreateInvalidation', 'cloudfront:GetInvalidation', 'cloudfront:ListInvalidations'] },
   ];
+  if (options.projectDns?.protectedRecords !== undefined) {
+    const Resource = statements[0].Resource;
+    const request = Object.fromEntries(Object.entries(tags).map(([k,v])=>['aws:RequestTag/'+k,v]));
+    // CreateDistributionWithTags is the API. IAM checks CreateDistribution on
+    // '*' and TagResource against the distribution, not a fictitious action.
+    statements.push(
+      {Effect:'Allow',Action:'cloudfront:CreateDistribution',Resource:'*',Condition:{StringEquals:request}},
+      {Effect:'Allow',Action:'cloudfront:TagResource',Resource,Condition:{
+        StringEquals:request,StringEqualsIfExists:owned(tags).StringEquals,
+      }},
+      {Effect:'Allow',Action:['cloudfront:UpdateDistribution','cloudfront:DeleteDistribution'],Resource,Condition:owned(tags)},
+      {Effect:'Deny',Action:['cloudfront:AssociateAlias','cloudfront:UpdateDomainAssociation'],Resource:'*'},
+      {Effect:'Deny',Action:'cloudfront:UntagResource',Resource,Condition:{
+        'ForAnyValue:StringEqualsIgnoreCase':{'aws:TagKeys':Object.keys(tags)},
+      }},
+    );
+  }
   const certificateArn = options.projectDns?.certificateArn;
   if (certificateArn !== undefined) {
     assertCertificateArn(account, certificateArn);

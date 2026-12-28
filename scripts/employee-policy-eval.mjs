@@ -35,16 +35,33 @@ function condition(operator, actual, required) {
   });
 }
 
+// Reject malformed selectors before matching or comparing a snapshot. An
+// empty NotAction array would otherwise cover every possible operation.
+export function actionSelector(rule) {
+  const except = Object.hasOwn(rule, 'NotAction');
+  assert.ok(['Allow','Deny'].includes(rule.Effect) && except !== Object.hasOwn(rule, 'Action'),
+    'Expected Allow or Deny and exactly one of Action and NotAction');
+  const actions = list(except ? rule.NotAction : rule.Action);
+  assert.ok(actions.length, 'Empty IAM action selector');
+  for (const pattern of actions)
+    assert.ok(typeof pattern === 'string' && /^(?:\*|[a-z0-9-]+:[a-z0-9*?]+)$/i.test(pattern),
+      'Invalid IAM action selector');
+  return { except, actions };
+}
+
 export function decisionFor(policy, action, resource, context) {
+  assert.match(action, /^[a-z0-9-]+:[a-z0-9_-]+$/i, 'Expected a concrete IAM action');
+  const operation = action.toLowerCase();
   const values = new Map(Object.entries(context).map(([name, value]) => [name.toLowerCase(), value]));
   let found = false;
   for (const rule of policy) {
+    const { except, actions } = actionSelector(rule);
     const exclusion = Object.hasOwn(rule,'NotResource');
-    assert.ok(rule.Action && ['Allow','Deny'].includes(rule.Effect));
     if (exclusion) assert.ok(rule.Effect==='Deny' && !Object.hasOwn(rule,'Resource') &&
       typeof rule.NotResource==='string' && rule.NotResource.length);
     else assert.ok(rule.Resource);
-    if (!list(rule.Action).some(pattern => matches(pattern.toLowerCase(), action.toLowerCase()))) continue;
+    // Complement the entire list before testing resources and conditions.
+    if (actions.some(pattern => matches(pattern.toLowerCase(), operation)) === except) continue;
     if (exclusion ? matches(rule.NotResource,resource) : !list(rule.Resource).some(pattern=>matches(pattern,resource))) continue;
     if (!Object.entries(rule.Condition ?? {}).every(([op, checks]) => Object.entries(checks).every(([key, expected]) => {
       const resolve = value => typeof value === 'string' ? value.replace(/\$\{([^}]+)\}/g,

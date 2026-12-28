@@ -43,6 +43,7 @@ function provider(o,certificateOverrides={}) {
     }
     assert.equal(arg('--region'),o.region);
     if(service==='sts')return {Account:account,Arn:'arn:aws:sts::'+account+':assumed-role/operator/fixture'};
+    if(service==='cloudfront' && op==='list-distributions')return {DistributionList:{Quantity:0,IsTruncated:false}};
     if(service==='iam'){
       if(op==='create-policy'){
         const PolicyName=arg('--policy-name'), Path=arg('--path');

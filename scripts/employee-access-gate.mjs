@@ -12,7 +12,7 @@ function requireTrue(ok,message) { if(!ok) throw new Error(message); }
 
 // Verify the actual set staged for attachment, including cross-policy denies.
 // No installed zone is an offline portability case, never a live DNS pass.
-export function assertWorkerAccess({region,account,projectDns},statements) {
+export function assertWorkerAccess({region,account,projectDns,scope},statements) {
   const inspect = (id,resource='*',ok=true,requested=region)=>{
     const rule=obligations.find(r=>r.id===id);
     requireTrue(rule?.caller==='worker' && rule.sim[0][2]==='allow' &&
@@ -33,6 +33,22 @@ export function assertWorkerAccess({region,account,projectDns},statements) {
     inspect('worker.dns.list',zone+projectDns.zoneId);
   }
   inspect('worker.dns.list',zone+(projectDns?.zoneId==='ZFOREIGN'?'ZOTHER':'ZFOREIGN'),false);
+
+  // This action deliberately has no service-specific grant. A short list of
+  // well-known services must not silently replace the ownership default.
+  const serviceArn='arn:aws:athena:'+region+':'+account+':workgroup/ownership-probe';
+  const owned={'aws:RequestedRegion':region,'aws:ResourceAccount':account,
+    'aws:ResourceTag/factory:s':scope,'aws:ResourceTag/perottino:assessment':scope,
+    'aws:ResourceTag/perottino:purpose':'project-workload'};
+  const check=(op,arn,tags,expected)=>requireTrue(allows(statements,op,arn,tags)===expected,
+    'Employee authorization regression for '+op);
+  check('athena:UpdateWorkGroup',serviceArn,owned,true);
+  for (const key of Object.keys(owned)) check('athena:UpdateWorkGroup',serviceArn,{...owned,[key]:undefined},false);
+  check('athena:UpdateWorkGroup',serviceArn,{...owned,'aws:ResourceTag/perottino:protected':'true'},false);
+  check('iam:PassRole','arn:aws:iam::'+account+':role/owner',owned,false);
+  check('ssm:SendCommand','*',owned,false);
+  check('s3:PutBucketPolicy','arn:aws:s3:::unrelated-fixture',{...owned,'s3:ResourceAccount':account},false);
+  check('route53:ChangeResourceRecordSets',zone+'ZUNRELATED',owned,false);
 }
 
 const discovery=new Set(['worker.cfn.list','worker.ecs.inspect','worker.dns.list','worker.iam.ecs','worker.iam.elb']);

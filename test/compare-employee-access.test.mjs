@@ -58,6 +58,36 @@ test('worker grants compare independently of statement packing, casing, duplicat
   assert.deepEqual(report.roles.changed, [{ id: 'WorkerRole', fields: ['attachments'] }]);
 });
 
+test('NotAction stays a single complement per target and never exposes private scope', () => {
+  const snapshot = (effect, ...sets) => {
+    const s = fixture();
+    for (const NotAction of sets) worker(s).Policies[0].PolicyDocument.Statement.push({
+      Effect:effect, NotAction, Resource:'arn:aws:*:us-east-1:' + account + ':*',
+      Condition:{StringEquals:{'aws:ResourceTag/factory:s':'private-owner'}},
+    });
+    return s;
+  };
+  for (const [effect, group] of [['Allow','grants'],['Deny','denies']]) {
+    const combined = snapshot(effect, ['iam:*','ecs:Delete*']);
+    const reordered = snapshot(effect, ['ECS:delete*','IAM:*','iam:*']);
+    assert.equal(compareEmployeeAccess(combined, reordered).changed, false);
+    const report = compareEmployeeAccess(combined, snapshot(effect, 'ecs:Delete*', 'iam:*'));
+    assert.deepEqual(report[group].removed.map(row => row.action), ['NotAction(ecs:delete*,iam:*)']);
+    assert.deepEqual(report[group].added.map(row => row.action), ['NotAction(ecs:delete*)','NotAction(iam:*)']);
+    assert.equal(report[group].removed[0].scope, 'pattern');
+    assert.doesNotMatch(JSON.stringify(report), /private|arn:aws|factory:s|111111111111|us-east-1/i);
+  }
+});
+
+test('comparison fails closed on ambiguous, empty or malformed action selectors', () => {
+  for (const selector of [{}, {Action:'*', NotAction:'iam:*'}, {Action:[]}, {NotAction:[]},
+    {NotAction:['iam:*', '']}, {NotAction:'*:Update*'}, {NotAction:null}, {NotAction:'iam:*', Effect:'Invalid'}]) {
+    const bad = fixture();
+    worker(bad).Policies[0].PolicyDocument.Statement.push({Effect:'Allow', Resource:'*', ...selector});
+    assert.throws(() => compareEmployeeAccess(bad, bad));
+  }
+});
+
 test('diff shows widened scope, removed denies, lost operations, trust and expected outcomes separately', () => {
   const before = fixture(), after = fixture();
   after.policies = [managedPolicy(config, 'employee-changed', [

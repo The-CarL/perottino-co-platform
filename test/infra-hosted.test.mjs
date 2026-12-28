@@ -367,7 +367,8 @@ test('employees can inspect stack policies only for project stacks, with no stac
         statements.push(...managed.flatMap(p=>p.document.Statement));
       }
       for (const statement of statements) {
-        for (const action of [statement.Action].flat()) {
+        if (statement.NotAction) assert.ok(statement.NotAction.includes('cloudformation:*'));
+        for (const action of [statement.Action ?? []].flat()) {
           if (action.endsWith('StackPolicy')) policyAccess.push([id, statement.Effect, action, statement.Resource]);
         }
       }
