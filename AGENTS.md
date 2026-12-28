@@ -6,19 +6,40 @@ Verified origin: `https://github.com/The-CarL/perottino-co-platform.git`
 
 Instruction seed: [factory source `14ed9d222230ae85dd14b9baaf2a754e309b982f`](https://github.com/the-carl/engineering-factory/tree/14ed9d222230ae85dd14b9baaf2a754e309b982f)
 
-Read `ENGINEERING.md` before implementation. These shared rules apply to any selected AI engineering client, including Codex and Claude Code. Verify the client loads them and follow applicable nested instructions. The factory is a separate harness; these local rules and pinned references provide this app's shared guidance.
+Read the [engineering contract](ENGINEERING.md) before implementation. These shared rules apply to any selected AI engineering client, including Codex and [Claude Code](CLAUDE.md). Verify the client loads them and follow applicable nested instructions. The factory is a separate harness. These local rules and pinned references provide this app's shared guidance.
 
 ## Project development lifecycle
 
 For work in this repository, use [$perottino-platform-lifecycle](.agents/skills/perottino-platform-lifecycle/SKILL.md). Read its instructions from the checkout even when automatic skill discovery is unavailable. Start with [current state](docs/STATE.md), the requested phase and the [architecture charter](docs/PRINCIPLES.md). Check live facts before acting on a historical record. Apply the skill to the platform operator only. Keep it out of employee instructions and products.
 
-Follow the owner’s current scope. During a read-only watch or discussion, report new findings privately here and defer tracker and milestone writes until the next authorized recording step. Never infer permission to send messages, deploy, launch a test or suspend from a monitoring request. Keep approved milestones in version control, update the [existing numbered backlog](docs/FEATURES.md) for feature requests and apply the bug tracking rule below for defects. Use the existing cumulative platform branch and PR.
+Follow the owner’s current scope. During a read-only watch or discussion, report new findings privately here and defer tracker and milestone writes until the next authorized recording step. Never infer permission to send messages, deploy, launch a test or suspend from a monitoring request. Keep approved milestones in version control, update the [existing numbered backlog](docs/FEATURES.md) for feature requests and apply the bug tracking rule below for defects.
+
+## Project references
+
+Use [current state](docs/STATE.md) to find the active design and last verified release. Follow the links relevant to the change. Historical results describe earlier runs and grant no authority to repeat them.
+
+| When working on | Read |
+| --- | --- |
+| Design and review | [Principles](docs/PRINCIPLES.md), [accepted decisions](docs/decisions/README.md) and the [design and review guide](.agents/skills/perottino-platform-lifecycle/references/design.md) |
+| Standing decisions | [Development lifecycle](docs/decisions/001-platform-lifecycle.md), [employee ownership](docs/decisions/002-employee-ownership.md) and [one CLI for custom tools](docs/decisions/003-employee-cli.md) |
+| Planning and evidence | [Features](docs/FEATURES.md), [bugs](BUGS.md), [iteration records](docs/iterations/README.md), [owner feedback](docs/history/owner-feedback.md) and [lessons across runs](docs/history/README.md) |
+| Employee behavior and tools | [Runtime](infra/EMPLOYEE-RUNTIME.md), [workspace](infra/WORKSPACE.md), [company commands](infra/RESIDENT-TOOLS.md) and [project handoffs](infra/PROJECTS.md) |
+| Company integrations | [Email](infra/INBOUND-EMAIL.md), [payment methods](infra/PAYMENT-METHODS.md) and [cost reports](infra/COST-REPORTS.md) |
+| Employee infrastructure | [AWS access](infra/EMPLOYEE-AWS-ACCESS.md), [worker boundary](infra/WORKER-BOUNDARY.md), [project delivery](infra/DELIVERY.md) and [lifecycle checks](infra/PROJECT-LIFECYCLE.md) |
+| Build and release | [Local setup](README.md#run-locally), [optional AWS foundation](infra/README.md), [hosted platform](infra/HOSTED.md), [account portability](infra/PORTABILITY.md) and [delivery checks](.agents/skills/perottino-platform-lifecycle/references/delivery.md) |
+| Assessment and monitoring | [Assessment guide](.agents/skills/perottino-platform-lifecycle/references/assessment.md), [rubric](.agents/skills/perottino-platform-lifecycle/references/performance.md), [telemetry](infra/TELEMETRY.md), [hosted browser fixture](test/hosted/README.md) and [customer sign-in example](examples/customer-auth/README.md) |
+
+Keep every project document reachable from this file. Link new documents from the relevant index or guide and check the links when moving or renaming files. When a standing decision changes, update the charter, decision history and affected guidance together.
+
+## Platform pull requests
+
+Use `feature/reproducible-ceo` and [platform PR #1](https://github.com/The-CarL/perottino-co-platform/pull/1) into `main`. Keep employee product PRs in the projects repository. Follow the [technical review procedure](ENGINEERING.md#reproducing-a-change). In the review, link the applicable decision and iteration evidence, explain how the change respects the principles, and distinguish local results from hosted verification.
 
 ## Employee autonomy
 
-Check the [owner’s standing design](ENGINEERING.md#product-architecture-decisions) at the start of every update and again before committing, deploying or declaring readiness. Use these six decisions for design, implementation, instructions, testing and reporting.
+Check the [owner’s standing design](ENGINEERING.md#product-architecture-decisions), [architecture charter](docs/PRINCIPLES.md) and [applicable decisions](docs/decisions/README.md) at the start of every update and again before committing, reviewing a PR, deploying or declaring readiness. Use these six decisions for design, implementation, instructions, testing and reporting.
 
-1. Employees choose their tools, architecture and operating methods. Each active employee owns its work and runs in a dedicated Fargate task.
+1. Employees choose their tools, architecture and operating methods. Each active employee owns its work and runs in a dedicated Fargate task. Expose custom company tools through `employee` and keep established tools such as `aws`, `git` and `gh` native.
 2. Give employees broad native AWS CLI, SDK and IaC access by default, including public deployment. Start with service wildcards on employee workloads and broad discovery. When a dependency fails, review the whole service lifecycle.
 3. Protect existing resources, DNS, the platform, credentials and account controls with focused restrictions. Check all [four policy families](infra/EMPLOYEE-AWS-ACCESS.md#employee-policy-families), the installation’s protected inventory and the effective permissions boundary on each change.
 4. Project provisioning belongs to the employee task role. Use native AWS CLI, SDK or IaC calls for application roles, ECS and Lambda integrations. Keep these permissions off the employee API. Never add a fallback or a new infrastructure intermediary without Carlo’s explicit agreement.
