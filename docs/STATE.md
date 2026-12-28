@@ -4,9 +4,9 @@ Iteration: 034-employee-ownership
 
 Phase: prepare
 
-Updated: 2026-12-28T16:48Z
+Updated: 2026-12-28T19:00Z
 
-Next: Keep the company empty and suspended. When the owner resumes the calculator trial, recheck the release and stores, then commission one CEO, send the launch brief once and bind the $30 warning to the new run.
+Next: Keep the company empty and suspended. The automated notice update awaits rollout authorization. When the owner resumes the calculator trial, recheck the release and stores, then commission one CEO, send the launch brief once and bind the $30 warning to the new run.
 
 ## Active work
 
@@ -19,13 +19,14 @@ Next: Keep the company empty and suspended. When the owner resumes the calculato
 | Item | Last recorded evidence |
 | --- | --- |
 | Platform source | Cumulative [feature/reproducible-ceo](https://github.com/The-CarL/perottino-co-platform/pull/1). Use Git to verify the current head independently of the deployed revision. |
+| Branch update | [edfd635](https://github.com/The-CarL/perottino-co-platform/commit/edfd6353a5fbebb99932062364ddf8e495863e26) records the [custom CLI principle](decisions/003-employee-cli.md) and marks generated board and reorganization notices. Verified locally. |
 | Current platform | [386abe9](https://github.com/The-CarL/perottino-co-platform/commit/386abe9159bfc86693cf7f4b13eb4ed9ddfc32c1) in us-east-1. Verified platform and mail rollout on 27 December 2026. |
 | Last assessment release | `71a93c03568a093b02889f6a7a3b90a452bdc42f` in us-east-1 on 19 December 2026 |
 | Company | Empty and suspended on 28 December. No active or pending employee tasks. The dashboard authentication challenge, mail controls and retained settings were verified after reset. |
 | Previous product | The Iron Meridian service and its game infrastructure were taken down on 28 December. See the [cleanup record](iterations/034-employee-ownership/assessment.md#timeline) for the ECS deletion status. |
 | Last assessment | [033 · Iron Meridian](iterations/033-iron-meridian/assessment.md) · [Retrospective and scorecard](iterations/033-iron-meridian/retrospective.md) |
 
-Historical observations can become stale. Verify the actual target before an operation. The platform candidate for 034 is verified. No new CEO, thread, project or watch has been commissioned.
+Historical observations can become stale. Verify the actual target before an operation. Hosted checks for 034 cover the 27 December release. No new CEO, thread, project or watch has been commissioned.
 
 ## Earlier trials
 
