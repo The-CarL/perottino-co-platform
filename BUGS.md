@@ -234,3 +234,15 @@ Owner information used to authorize product administration should remain outside
 **Evidence and impact**
 
 [H20 · Iron Meridian · public trial and missed handoff](docs/iterations/031-meridian-release/assessment.md) — On 18 December the CEO reported that an early project branch had included a private owner contact detail. This created a potential disclosure even if later revisions omitted it. Review of the notice alone cannot establish exposure duration or readership. The value and historical location are intentionally excluded.
+
+## BUG-016 · Employee operating guidance is tied to worker releases
+
+**Open · Deferred by owner on 28 December 2026**
+
+**Expected behavior**
+
+The owner can change routine employee operating guidance through Settings and verify that employees have loaded the change without deploying a new worker image.
+
+**Evidence and impact**
+
+Source review of [feature 14](docs/FEATURES.md#feature-14) at [074e3bc](https://github.com/The-CarL/perottino-co-platform/commit/074e3bcea041b77e2e6199611cc28ea2a2d78bff) found the credential handoff instructions in the [base prompt](src/company-decisions.mjs#L213) and [workspace handbook](infra/WORKSPACE.md#when-the-owner-needs-to-supply-a-credential). The worker [loads the prompt](src/employee-turn.mjs#L15) and [ships the handbook](Dockerfile#L35) with its image. Settings can supply additional guidance, but cannot directly revise these copies. A routine policy change can therefore require a release or leave employees with conflicting instructions. No live conflict was observed.
