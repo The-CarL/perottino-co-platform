@@ -44,6 +44,47 @@ test('default covers owned regional resources across services without a service 
     assert.throws(()=>managedPolicy(target,'unsafe',[unsafe]),/Invalid managed/);
 });
 
+// Exercise the complete policy union. Matching stored tags, account and
+// region must never let the ownership fallback bypass a reserved name.
+for (const [service,path,provision,operate,retire] of [
+  ['ecr','repository/','CreateRepository','PutImage','DeleteRepository'],
+  ['dynamodb','table/','CreateTable','UpdateTable','DeleteTable'],
+  ['sqs','','CreateQueue','PurgeQueue','DeleteQueue'],
+  ['kinesis','stream/','CreateStream','SplitShard','DeleteStream'],
+  ['s3vectors','bucket/','CreateVectorBucket','GetVectorBucket','DeleteVectorBucket'],
+]) test('BUG-017: '+service+' requires the project namespace throughout the resource lifecycle',()=>{
+  const project=arn(service,path+access.prefix+'test');
+  const unrelated=arn(service,path+'unrelated-smoke');
+  ok(service+':'+provision,project,create);
+  no(service+':'+provision,unrelated,create);
+  for(const operation of [retire,operate]) {
+    const action=service+':'+operation;
+    ok(action,project,owned);
+    assert.equal(decision(action,unrelated,owned),'explicitDeny');
+    // Even if a future policy reintroduces a blanket Allow, the guard wins.
+    assert.equal(decisionFor([...statements,{Effect:'Allow',Action:'*',Resource:'*'}],
+      action,unrelated,owned),'explicitDeny');
+    no(action,project,ctx);
+    no(action,project,{...owned,'aws:ResourceTag/factory:s':'other'});
+    no(action,project,{...owned,'aws:ResourceTag/perottino:protected':'true'});
+  }
+});
+
+test('specialized services cannot inherit broader operations from either generic grant',()=>{
+  const fallback=statements.find(s=>s.NotAction);
+  const specialized=new Set(statements.filter(s=>s.Effect==='Allow' && s.Action && s.Action!=='*')
+    .flatMap(s=>s.Action).map(a=>a.split(':')[0]));
+  for(const service of specialized)assert.ok(fallback.NotAction.includes(service+':*'),service);
+  for(const rule of namedWorkloads({...target,...access}))
+    for(const resource of rule.Resource)assert.ok(!specialized.has(resource.split(':')[2]),resource);
+  no('appsync:DeleteGraphqlApi',arn('appsync','apis/other'),owned);
+  no('apigateway:DELETE','arn:aws:apigateway:'+region+'::/domainnames/example.org',owned);
+  no('rds-db:connect',arn('rds-db','dbuser:cluster-test/other'),owned);
+  ok('elasticfilesystem-endpoint:ClientMount',arn('elasticfilesystem','file-system/fs-123'),owned);
+  no('elasticfilesystem-endpoint:ClientMount',arn('elasticfilesystem','file-system/fs-123'),ctx);
+  ok('ecr:GetAuthorizationToken','*',ctx);
+});
+
 test('creation uses AWS name formats and rejects collisions, tag claims and other accounts',()=>{
   const rules=namedWorkloads({...target,...access});
   const names=rules.flatMap(s=>s.Resource);

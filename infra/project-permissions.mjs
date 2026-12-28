@@ -1,4 +1,4 @@
-import { employeeOwnership, namedWorkloads } from './employee-ownership.mjs';
+import { employeeOwnership, namedWorkloads, namespaceGuards } from './employee-ownership.mjs';
 import { existingGuards, platformGuards } from './employee-protection.mjs';
 import { projectBalancingStatements } from './project-balancing.mjs';
 import { projectServiceStatements, projectServiceRuntimeStatements } from './project-services.mjs';
@@ -253,7 +253,8 @@ export function managedPolicy(options, purpose, Statement) {
     (Object.hasOwn(s,'NotAction') && !isDeepStrictEqual(s,employeeOwnership({
       ...options,tags:projectDeploymentAccess(options).tags,
     }).find(rule=>rule.Sid==='EmployeeOwnedResources'))) ||
-    (Object.hasOwn(s,'NotResource') && (s.Effect!=='Deny' || Object.hasOwn(s,'Resource') ||
+    (Object.hasOwn(s,'NotResource') && !namespaceGuards({...options,...projectDeploymentAccess(options)})
+      .some(guard=>isDeepStrictEqual(guard,s)) && (s.Effect!=='Deny' || Object.hasOwn(s,'Resource') ||
       s.Action!=='route53:ChangeResourceRecordSets' || typeof s.NotResource!=='string' ||
       !/^arn:aws:route53:::hostedzone\/Z[A-Z0-9]{5,32}$/.test(s.NotResource))) ||
     ![s.NotAction?'NotAction':'Action',Object.hasOwn(s,'NotResource')?'NotResource':'Resource'].every(key=>[s[key]].flat().length && [s[key]].flat().every(value=>
@@ -382,7 +383,7 @@ export function projectManagedPolicies(options) {
   ] : [];
   const groups = {
     'broad-access': [...statements.filter(s=>s.Effect==='Allow').map(compactRequestTags(tags)),...namedWorkloads(context)],
-    'protect-existing': existingGuards(options),
+    'protect-existing': [...existingGuards(options),...namespaceGuards(context)],
     'protect-dns': [...zoneGuards,...dns.statements,...statements.filter(s=>s.Effect==='Deny' && dnsOnly(s))],
     'protect-platform': [...platformGuards(options,infrastructureNames(options.scope,options)),
       ...statements.filter(s=>s.Effect==='Deny' && !dnsOnly(s))],

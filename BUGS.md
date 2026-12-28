@@ -8,7 +8,7 @@ Record each new bug here when discovered. Give it a stable ID and capture the ob
 
 ## BUG-017 · Worker ownership fallback bypasses a reserved name
 
-**Open · Rolled back on 28 December 2026 · Awaiting owner direction**
+**Fix authorized 28 December 2026 · Redeployment pending verification**
 
 **Observed behavior**
 

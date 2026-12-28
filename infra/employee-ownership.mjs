@@ -1,5 +1,20 @@
 import resourceNames from './employee-resource-names.json' with { type:'json' };
 
+// An employee tag must never let a second Allow bypass these services' project
+// names. Their native service:* rules still cover the reserved resources.
+const reserved = {
+  ecr:'repository/',dynamodb:'table/',sqs:'',kinesis:'stream/',s3vectors:'bucket/',
+};
+
+export function namespaceGuards({account,region,prefix}) {
+  return Object.entries(reserved).map(([service,path])=>({
+    Effect:'Deny',Action:service+':*',
+    NotResource:'arn:aws:'+service+':'+region+':'+account+':'+path+prefix+'*',
+    // Discovery and GetAuthorizationToken authorize against * without a resource tag.
+    Condition:{Null:{'aws:ResourceTag/factory:s':'false'}},
+  }));
+}
+
 // General employee authority is based on stored ownership. Request tags alone
 // can also mean "tag this existing object", and never prove ownership.
 const specialized = [
@@ -13,16 +28,16 @@ const specialized = [
   'ec2','autoscaling','elasticloadbalancing','wafv2','cloudformation',
   // Placement, delegation, integration or data controls with stricter conditions.
   'ecs','cognito-idp','codebuild','lambda','events','logs','rds','elasticfilesystem','sns','states','cloudwatch',
+  ...Object.keys(reserved),'appsync','apigateway','rds-db','elasticfilesystem-endpoint',
 ];
 
 // AWS forbids a wildcard in the ARN service segment. Derive name scopes
 // from the pinned service reference rather than adding individual API calls.
 // Never infer a grant for an unknown ID, a parent resource, or a bare '*'.
 export function namedWorkloads({account,region,prefix,tags}) {
-  const custom = new Set([...specialized,'dynamodb','ecr','sqs','s3vectors','kinesis','appsync']);
   const paths = [];
   for (const [service,formats] of Object.entries(resourceNames)) {
-    if (custom.has(service)) continue;
+    if (specialized.includes(service)) continue;
     if (!/^[a-z0-9-]+$/.test(service)) throw new Error('Invalid service namespace');
     for (const format of formats) {
       if (['sagemaker:training-plan/','athena:capacity-reservation/'].includes(service+':'+format)) continue;

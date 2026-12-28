@@ -16,7 +16,8 @@ const arnFor = (service, name) => 'arn:aws:' + service + ':' + target.region + '
 const occurrences = (policy, action) => policy.filter(s => s.Effect==='Allow' && [s.Action].flat().includes(action));
 const match = (value,pattern) => new RegExp('^'+pattern.split('*').map(RegExp.escape).join('.*')+'$','i').test(value);
 const applicable = (op,resource,effect='Allow') => worker.filter(s => s.Effect===effect &&
-  (s.NotAction ? !s.NotAction.some(action=>match(op,action)) : [s.Action].flat().some(action=>match(op,action))) && [s.Resource].flat().some(arn=>match(resource,arn)));
+  (s.NotAction ? !s.NotAction.some(action=>match(op,action)) : [s.Action].flat().some(action=>match(op,action))) &&
+  (s.NotResource ? !match(resource,s.NotResource) : [s.Resource].flat().some(arn=>match(resource,arn))));
 
 test('native resource namespaces distinguish company workloads, accounts, regions and other installations', () => {
   assert.equal(access.prefix, 'factory-' + target.scope + '-r-work-');

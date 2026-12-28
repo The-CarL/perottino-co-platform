@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
-import { allows } from './employee-policy-eval.mjs';
+import { allows, decisionFor } from './employee-policy-eval.mjs';
+import { infrastructureNames } from '../infra/naming.mjs';
 import requirements from '../test/employee-access-requirements.json' with { type: 'json' };
 
 export const obligations = requirements;
@@ -12,7 +13,8 @@ function requireTrue(ok,message) { if(!ok) throw new Error(message); }
 
 // Verify the actual set staged for attachment, including cross-policy denies.
 // No installed zone is an offline portability case, never a live DNS pass.
-export function assertWorkerAccess({region,account,projectDns,scope},statements) {
+export function assertWorkerAccess(target,statements) {
+  const {region,account,projectDns,scope}=target;
   const inspect = (id,resource='*',ok=true,requested=region)=>{
     const rule=obligations.find(r=>r.id===id);
     requireTrue(rule?.caller==='worker' && rule.sim[0][2]==='allow' &&
@@ -45,6 +47,18 @@ export function assertWorkerAccess({region,account,projectDns,scope},statements)
   check('athena:UpdateWorkGroup',serviceArn,owned,true);
   for (const key of Object.keys(owned)) check('athena:UpdateWorkGroup',serviceArn,{...owned,[key]:undefined},false);
   check('athena:UpdateWorkGroup',serviceArn,{...owned,'aws:ResourceTag/perottino:protected':'true'},false);
+  // BUG-017 was invisible with partial tags. Verify the actual union with all
+  // ownership keys present, including the same ECR case as the AWS smoke check.
+  const prefix=infrastructureNames(scope,target).name(target.factoryScopedNames?'work':'app')+'-';
+  for (const [service,path,action] of [
+    ['ecr','repository/','DeleteRepository'],['dynamodb','table/','DeleteTable'],
+    ['sqs','','DeleteQueue'],['kinesis','stream/','DeleteStream'],['s3vectors','bucket/','DeleteVectorBucket'],
+  ]) {
+    const op=service+':'+action, arn='arn:aws:'+service+':'+region+':'+account+':'+path;
+    check(op,arn+prefix+'smoke',owned,true);
+    requireTrue(decisionFor(statements,op,arn+'unrelated-smoke',owned)==='explicitDeny',
+      'Employee authorization regression for '+op+' outside the project namespace');
+  }
   check('iam:PassRole','arn:aws:iam::'+account+':role/owner',owned,false);
   check('ssm:SendCommand','*',owned,false);
   check('s3:PutBucketPolicy','arn:aws:s3:::unrelated-fixture',{...owned,'s3:ResourceAccount':account},false);

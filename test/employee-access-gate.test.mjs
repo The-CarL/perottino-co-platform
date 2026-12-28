@@ -16,6 +16,8 @@ const statements=projectManagedPolicies(config).flatMap(p=>p.document.Statement)
 const required=['cloudformation:ListStacks','ecs:DescribeTaskDefinition','route53:ListResourceRecordSets'];
 test('both bootstrap and delegated installations enforce employee discovery, including negative cases',()=>{
   assertWorkerAccess(config,statements);
+  assert.throws(()=>assertWorkerAccess(config,statements.filter(s=>!(s.NotResource && s.Action==='ecr:*'))),
+    /regression for ecr:DeleteRepository/);
   assert.throws(()=>assertWorkerAccess(config,statements.filter(s=>!s.NotAction)),/regression for athena/);
   assert.throws(()=>assertWorkerAccess(config,[...statements,{Effect:'Allow',Action:'athena:*',Resource:'*'}]),/regression for athena/);
   assert.throws(()=>assertWorkerAccess({...config,projectDns:{}},statements),/zone/);
