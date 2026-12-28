@@ -17,7 +17,7 @@ node infra/synth-hosted.mjs --config "$CONFIG" --provenance "$PROVENANCE" \
 
 The command writes a separate `worker-boundary.review.json`. Its only resource is a retained, content-addressed managed policy outside the normal factory IAM path. No role is attached. The proposal binds the exact existing worker ARN and installation scope, keeps the shared non-DNS ceiling and account safeguards, and replaces inherited DNS grants with the configured delegated-zone grants. It permits `iam:GetRole` for the named ECS and ELB service-linked roles. A separate deny still protects those roles from all other employee operations.
 
-The generator checks the IAM quota of 6,144 characters. If the candidate would exceed it, the generator can strengthen conditional exclusions for Auto Scaling, Service Catalog and Systems Manager into unconditional service denies when the worker has no matching identity grants. The generator rejects any remaining overflow. Review those differences and verify that every other explicit denial, including the private protected inventory, remains effective. An offline digest check verifies file integrity only. Verify the current default version, source hash and worker identity again before applying.
+The generator checks the IAM quota of 6,144 characters. If the candidate would exceed it, the generator can strengthen conditional exclusions for Auto Scaling and Service Catalog into unconditional service denies when the worker has no matching identity grants. Direct DNS installations retain the project parameter exception described below. The generator rejects any remaining overflow. Review those differences and verify that every other explicit denial, including the private protected inventory, remains effective. An offline digest check verifies file integrity only. Verify the current default version, source hash and worker identity again before applying.
 
 ## Upgrade a dedicated discovery boundary to direct DNS
 
@@ -32,6 +32,10 @@ Use the same command above with an expanded private source file. Keep `workerPer
 Hash and review the combined file. The generator compares permanent role IDs and ARNs, checks the shared policy identity, version and document, and reconstructs the installed discovery boundary from the original capture. The reconstructed ARN and document must match the dedicated binding and its live default version. A discrepancy requires a new review. Keep both role captures as returned by AWS.
 
 This first assembly keeps the old binding and is for review only. After approval and separate provisioning, run the ordinary hosted synthesis again with the new worker boundary ARN, omitting the two boundary review flags. Check the role and both policy versions again immediately before deploying. The generator makes no IAM or DNS calls.
+
+## Project parameters
+
+An installation with a dedicated direct-DNS boundary that denies all Systems Manager actions can use the same review command with a private source object containing `Upgrade` set to `project-parameters`, the current `Role`, `Policy` and `PolicyVersion`. Include `PreviousDocument` from the reviewed template if AWS returned the keys in a different order. It must match the live document exactly and reproduce the policy name digest. Verify the current default version and sole boundary user. The [builder](worker-boundary.mjs) emits a detached replacement. It changes the blanket Systems Manager deny to deny all Systems Manager resources except `parameter/factory/<scope>/projects/*` in this region and account. The employee identity grants only parameter operations in that path. Recursive path reads remain unavailable. Other IAM roles and shared policies stay unchanged. Verify the parameter namespace before binding and preserve the previous version for rollback.
 
 ## Bind and verify
 

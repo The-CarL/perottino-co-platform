@@ -4,9 +4,9 @@ Iteration: 034-employee-ownership
 
 Phase: prepare
 
-Updated: 2026-12-28T19:21Z
+Updated: 2026-12-28T22:17Z
 
-Next: Keep the company empty and suspended. The automated notice update awaits rollout authorization. When the owner resumes the calculator trial, recheck the release and stores, then commission one CEO, send the launch brief once and bind the $30 warning to the new run.
+Next: Keep the company empty and suspended. The [worker access change](iterations/034-employee-ownership/design.md#worker-access-review) awaits live boundary verification and a scoped IAM rollout. The automated notice update also awaits rollout. When the owner resumes the calculator trial, recheck the release and stores, then commission one CEO, send the launch brief once and bind the $30 warning to the new run.
 
 ## Active work
 
@@ -19,6 +19,7 @@ Next: Keep the company empty and suspended. The automated notice update awaits r
 | Item | Last recorded evidence |
 | --- | --- |
 | Platform source | Cumulative [feature/reproducible-ceo](https://github.com/The-CarL/perottino-co-platform/pull/1). Use Git to verify the current head independently of the deployed revision. |
+| Employee access | [d0a6753](https://github.com/The-CarL/perottino-co-platform/commit/d0a6753dcc5b9714651c03a2e796c696cc463cfd) adds ownership-based permissions across services. Local checks passed. The installed worker still has the previous managed policies and boundary. |
 | Branch update | [edfd635](https://github.com/The-CarL/perottino-co-platform/commit/edfd6353a5fbebb99932062364ddf8e495863e26) records the [custom CLI principle](decisions/003-employee-cli.md) and marks generated board and reorganization notices. Verified locally. |
 | Current platform | [386abe9](https://github.com/The-CarL/perottino-co-platform/commit/386abe9159bfc86693cf7f4b13eb4ed9ddfc32c1) in us-east-1. Verified platform and mail rollout on 27 December 2026. |
 | Last assessment release | `71a93c03568a093b02889f6a7a3b90a452bdc42f` in us-east-1 on 19 December 2026 |

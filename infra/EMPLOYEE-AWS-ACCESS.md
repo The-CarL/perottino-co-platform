@@ -12,6 +12,24 @@ The employee task role is the principal for project provisioning. The employee A
 
 An operator can test permissions separately on a disposable Fargate task with the same employee role. Ordinary employee requests go directly to AWS.
 
+## Ownership default
+
+Use the worker task role directly. The [ownership rules](employee-ownership.mjs) address two different IAM decisions.
+
+- **Operating a resource.** The cross-service Allow uses `NotAction` with resource `*`. It requires the target account, requested region and three stored ownership tags. Unknown services inherit this rule where AWS supplies all the keys. Identity, DNS, credentials, delegation, networking and other services with special requirements keep their separate controls. Missing context never satisfies the general rule.
+- **Creating a resource.** Stored tags do not exist yet. IAM forbids a wildcard in the service segment of an ARN. The [pinned AWS name formats](employee-resource-names.json) let the worker use `Action: "*"` on reserved regional names with all three request tags. Conflicting stored ownership fails. The namespace must be reserved exclusively for the installation. The grant covers tagged requests for that namespace, including dependent tagging. Never treat an untagged resource outside that namespace as available. Generated IDs, parent references, name length limits, untaggable calls and resource-free discovery still need service-specific checks.
+- **Preserving protections.** Explicit denials and the dedicated boundary remain in force across both paths. A global allowance on arbitrary untagged targets would remove implicit protections. Keep the account, platform, DNS, credential and protected-resource rules even when the worker needs a new AWS capability. The broad grants apply only to employees. Application roles have their own permissions.
+
+The name formats are data derived from the [AWS Service Authorization Reference](https://servicereference.us-east-1.amazonaws.com/v1/service-list.json). For a refresh, place the index as `service-list.json` and each listed service as `<service>.json` in one local directory. Run `node scripts/employee-resource-names.mjs DIRECTORY`, compare the result with the pinned file and review the new scopes alongside the protected inventory. The build itself needs no network. Check [positive and negative cases](../test/employee-ownership.test.mjs) and run the existing release check. The AWS catalog describes IAM support. It gives no assurance that a service accepts the project name length, has all dependencies or has been exercised.
+
+### Shared account checks
+
+1. Inventory the reserved namespaces and workloads carrying all three tags before release. Protect conflicting or unrelated resources by exact ARN. Retain the inventory on each change. Treat tags as shared employee ownership across the installation, not isolation between individual employees.
+2. For direct distribution creation, include every existing CloudFront distribution ARN in the initial protected inventory and verify it at staging. AWS checks `cloudfront:CreateDistribution` on `*` and `cloudfront:TagResource` against a generated ID. Use the three ownership tags plus `perottino:edge-domain`. Keep existing distributions protected, refuse alias moves and verify the origin, certificate and DNS separately. An unrelated untagged distribution created later needs inventory protection before employees can act on it. AWS does not expose a reliable create-only condition for this dependent tagging operation.
+3. Bucket policies belong only on the installation's project buckets. Preserve Block Public Access, ACL, retention and ownership controls. IAM cannot restrict the principals in a supplied bucket policy to CloudFront. Check for unintended sharing with specific external accounts.
+4. Parameter Store requires the [worker-only boundary update](WORKER-BOUNDARY.md#project-parameters). Confirm the project path is unused or inventory its contents. A tag permission for creation can also tag an existing untagged name inside that reserved path. Keep the path exclusive. Never put secrets in plaintext parameters.
+5. Exercise the worker role and boundary together. Require separate evidence for permitted calls, protected targets and any untested dependency. Do not claim account-wide administrator access or blanket service support.
+
 ## Employee policy families
 
 The employee task role uses four logical policy families. [The generator](project-permissions.mjs) packs each family into one or more managed policies. IAM evaluates all inline and attached statements together with the effective permissions boundary. Attachment order has no effect.

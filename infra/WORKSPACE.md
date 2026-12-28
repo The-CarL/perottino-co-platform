@@ -46,6 +46,10 @@ Use the AWS CLI, SDK or infrastructure as code directly from the worker. You can
 
 For a denied operation, record the exact AWS action, caller, region, target, tags and observed error. Distinguish a direct employee call from a call using another role. If an alternative succeeds, retain the original denial in the handoff. Failure to inspect a shared resource doesn't establish whether you can create your own. Check for partial changes before a retry. Pursue a permitted alternative that satisfies the brief and continue independent work. Involve your lead when a real decision or missing authority remains. Explain which outcome is blocked, what you tried and the smallest decision needed. Keep sensitive details private.
 
+Use the installation's project prefix for named resources. Include the base project tags at creation and keep them intact. Check ownership before changing an existing resource. New services can work directly when AWS supports these controls. Never adopt a resource by tagging it.
+
+For project settings in Parameter Store use `/factory/$PEROTTINO_PROJECT_AWS_SCOPE/projects/<project>/<name>` and individual reads. Use Secrets Manager for credentials. For your own distribution use CloudFront's CreateDistributionWithTags with the base tags plus `perottino:edge-domain` set to `PEROTTINO_PROJECT_DOMAIN`. Verify that the origin, viewer certificate and proposed alias belong to the application. For a private S3 origin restrict the bucket policy to the intended distribution. Leave existing distributions, shared DNS and public access controls alone.
+
 ## Application roles
 
 Pass a supplied role ARN directly to the matching AWS service when it meets the workload's needs. The roles are installation resources. Do not assume, change or delete them.

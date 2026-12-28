@@ -15,7 +15,7 @@ Decisions 001–003 retain their original acceptance dates. We reconstructed 004
 | 005 | [Staffing and authority](005-staffing.md) | Any active employee can hire within headcount. Management follows reporting lines. Only the owner edits SOUL. |
 | 006 | [Mail and chat](006-communications.md) | Use personal addresses, unambiguous aliases and authenticated owner direction. Separate inbox delivery from company-wide reading. |
 | 007 | [Work and memory](007-work-and-memory.md) | Keep notes personal, share artifacts by reference and use epics and tasks when helpful. A notice carries its source. |
-| 008 | [Employee AWS access](008-employee-infrastructure.md) | Give the task role broad native service access and protect existing resources explicitly. Test the actual employee identity. |
+| 008 | [Employee AWS access](008-employee-infrastructure.md) | Grant cross-service access by ownership, protect existing resources explicitly and verify new workload creation. Test the actual employee identity. |
 | 009 | [Product delivery](009-product-delivery.md) | Employees choose their stack, including customer identity and HTTPS. Verify the real customer journey on the intended host. |
 | 010 | [Workspaces and review](010-workspaces-and-review.md) | Develop and test in the employee container. Separate the shared writer identity from an independent review of the exact revision. |
 | 011 | [Model routing](011-model-routing.md) | Configure Bedrock models and effort by scope. Check what each resident actually loaded. |
