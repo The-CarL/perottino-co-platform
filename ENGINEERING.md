@@ -25,7 +25,7 @@ When reviewing a brief, prompt, template or acceptance test, ask whether a diffe
 
 The [numbered platform feature list](docs/FEATURES.md) is the sole backlog. Record observed defects in the [bug tracker](BUGS.md).
 
-[Iteration 034](docs/iterations/034-employee-ownership/design.md) records the accepted ownership changes and a planned live assessment. Check [current state](docs/STATE.md) for the deployed scope and later branch changes.
+[Iteration 034](docs/iterations/034-employee-ownership/design.md) records the accepted ownership changes and a planned live assessment. See the [28 December worker IAM rollback](docs/iterations/034-employee-ownership/design.md#worker-iam-rollout) before using the current branch for a release. Check [current state](docs/STATE.md) for the deployed scope and later branch changes.
 
 ## Current delivery decisions
 

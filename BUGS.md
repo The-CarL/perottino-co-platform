@@ -8,7 +8,7 @@ Record each new bug here when discovered. Give it a stable ID and capture the ob
 
 ## BUG-017 · Worker ownership fallback bypasses a reserved name
 
-**Release check failed · 28 December 2026**
+**Open · Rolled back on 28 December 2026 · Awaiting owner direction**
 
 **Observed behavior**
 
@@ -20,7 +20,7 @@ The owner requested broad authority over employee resources while protecting exi
 
 **Evidence and impact**
 
-The [independent deployment check](scripts/smoke-release-iam.mjs) recorded one mismatch on the first candidate. An unrelated repository with matching tags could have become writable. The company stayed empty and suspended. The simulation did not delete a repository.
+The [independent deployment check](scripts/smoke-release-iam.mjs) recorded one mismatch on the first candidate. An unrelated repository with matching tags could have become writable. The company stayed empty and suspended. The simulation did not delete a repository. After rollback the same simulated deletion returned an implicit denial with missing context. A simulated image push to its own project remained allowed. See the [release record](docs/iterations/034-employee-ownership/design.md#worker-iam-rollout).
 
 ## BUG-001 · CEO redirects the founder to the CEO
 
