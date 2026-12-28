@@ -8,7 +8,7 @@ Record each new bug here when discovered. Give it a stable ID and capture the ob
 
 ## BUG-017 · Worker ownership fallback bypasses a reserved name
 
-**Fix authorized 28 December 2026 · Redeployment pending verification**
+**Fixed and deployed 28 December 2026 · Verified by IAM simulation**
 
 **Observed behavior**
 
@@ -21,6 +21,10 @@ The owner requested broad authority over employee resources while protecting exi
 **Evidence and impact**
 
 The [independent deployment check](scripts/smoke-release-iam.mjs) recorded one mismatch on the first candidate. An unrelated repository with matching tags could have become writable. The company stayed empty and suspended. The simulation did not delete a repository. After rollback the same simulated deletion returned an implicit denial with missing context. A simulated image push to its own project remained allowed. See the [release record](docs/iterations/034-employee-ownership/design.md#worker-iam-rollout).
+
+**Resolution**
+
+The owner authorized the correction and scoped redeployment. [629c05f](https://github.com/The-CarL/perottino-co-platform/commit/629c05fc08d4617843d132c1c6a93a900a3d8bd3) excludes services with their own grants from the general ownership paths. The [release check](scripts/employee-access-gate.mjs) tests matching ownership tags inside and outside five project namespaces. AWS simulation of the installed role explicitly denied all five unrelated deletions and allowed their project equivalents. The independent ECR check also passed. See [verification and limits](docs/iterations/034-employee-ownership/design.md#bug-017-correction).
 
 ## BUG-001 · CEO redirects the founder to the CEO
 
