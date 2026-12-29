@@ -1,14 +1,16 @@
 # Platform development state
 
-Iteration: 034-employee-ownership
+Iteration: 035-employee-spending
 
-Phase: prepare
+Phase: build
 
-Updated: 2026-12-29T01:59Z
+Updated: 2026-12-29T03:11Z
 
-Next: Keep the company empty and suspended. The [single worker grant](iterations/034-employee-ownership/design.md#single-worker-grant) is deployed. Keep [end-to-end AWS verification](FEATURES.md#feature-12) open. The automated notice update awaits a separate runtime rollout. When the owner resumes the calculator trial, recheck the release and stores, then commission one CEO, send the launch brief once and bind the $30 warning to the new run.
+Next: Verify the spending guidance locally. Keep the company suspended. The calculator assessment and the $30 warning belong to 034 and remain on hold.
 
 ## Active work
+
+[035 · Employee spending](iterations/035-employee-spending/design.md) uses normal hiring and company correspondence for [feature 5](FEATURES.md#feature-5).
 
 [034 · Employee ownership and delegation](iterations/034-employee-ownership/design.md) combines helper guidance, trusted sender enrollment, more responsive inboxes, linked Activity evidence and the optional shared board. The [assessment](iterations/034-employee-ownership/assessment.md) remains planned. Reset, commissioning and sending are separate actions.
 
@@ -33,7 +35,7 @@ Historical observations can become stale. Verify the actual target before an ope
 
 [Iteration history](iterations/README.md) · [Assessment archive](history/README.md) · [Owner feedback](history/owner-feedback.md) · [Performance comparisons](history/performance.md)
 
-The history covers 17 identifiable delivery attempts, four supporting cases and 12 platform iterations. Iterations 001–033 follow their historical start dates. The last assessed baseline is 033. Continue preparation in 034. The next new iteration or repeat trial will be 035.
+The history covers 17 identifiable delivery attempts, four supporting cases and 12 platform iterations. Iterations 001–033 follow their historical start dates. The last assessed baseline is 033. 034 retains its planned calculator trial. 035 covers spending guidance. The next new iteration or repeat trial will be 036.
 
 ## Continue
 

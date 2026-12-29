@@ -194,6 +194,14 @@ test('project secret decryption through the service cannot become direct key acc
   no('kms:PutKeyPolicy',key,request);
 });
 
+test('employee identity permits a shared project method and denies owner enrollment even with matching tags',()=>{
+  const secret=path=>arn('secretsmanager','secret:/factory/'+scope+'/'+path+'-ABC123');
+  for (const action of ['secretsmanager:GetSecretValue','secretsmanager:PutSecretValue']) {
+    ok(action,secret('projects/finance/checkout'),owned);
+    no(action,secret('payment-methods/company/pm-test'),owned);
+  }
+});
+
 test('a creation request cannot claim another workgroup or its network dependencies',()=>{
   for(const [action,resource] of [
     ['athena:TagResource',arn('athena','workgroup/existing')],

@@ -3,13 +3,13 @@ Reconstructed 2026-12-28 · [Decision history](README.md)
 
 ## Current decision
 
-**Report costs and leave spending decisions with the owner.** Inference runs without an employee wallet debit or balance check. A planning allowance or warning gives the owner information. It creates no AWS budget, buying power or automatic pause. Only the owner decides when to suspend.
+**Report costs and let the owner set spending authority.** Inference runs without an employee wallet debit or balance check. A planning allowance or warning gives the owner information. It creates no AWS budget, buying power or automatic pause. Only the owner decides when to suspend.
 
 Keep three questions separate.
 
 1. **What did the models use?** Count employee and helper usage once. Apply the exact model’s rates in effect on the usage date, including cache categories. Show missing calls, partial counts and unknown prices alongside provisional totals.
 2. **What has AWS reported?** [Cost Explorer](../../infra/COST-REPORTS.md) reports delayed charges in the tagged scope. Check gaps and overlapping Bedrock coverage before combining figures. Only explicitly authorized employees can query these reports.
-3. **Who may spend or obtain a secret?** The owner can review a [payment method request](../../infra/PAYMENT-METHODS.md) and enroll a secret separately. The current workflow cannot charge a card. A title or access to costs confers no purchasing authority.
+3. **Who may spend or obtain a secret?** Under owner terms, the appointed CFO reviews purchases in direct correspondence. The owner can handle [enrollment](../../infra/PAYMENT-METHODS.md#owner-enrollment) separately. The platform has no charge operation. A title or access to cost reports confers no purchasing authority.
 
 ## How it changed
 
@@ -21,6 +21,12 @@ Keep three questions separate.
 
 The owner clarified [feature 14](../FEATURES.md#feature-14). The employee prepares the empty project secret before asking for help. The owner creates any provider-side credential, saves the values and replies. The employee remains responsible for resuming and verifying the work. The [handoff](../../infra/WORKSPACE.md#when-the-owner-needs-to-supply-a-credential) uses the existing employee task role, native AWS tools and [trusted mail](006-communications.md). Keep this as operating guidance. The earlier idea of having the owner also create the AWS secret adds avoidable manual work.
 
+## 29 December 2026 · Employee spending
+
+[035](../iterations/035-employee-spending/design.md) applies the [staffing decision](005-staffing.md) to finance. The first genuine need prompts the CEO to check for a finance owner and hire one if absent. The requester and CFO use a DM or internal mail for a specific decision and a sanitized receipt. The owner supplies the terms through operating instructions. This needs no predefined position, scheduled check, payment service or hiring trigger outside the employee session.
+
+This replaces the proposed requester-only secret release for the MVP. Every employee can read or change a [shared project method](../../infra/PAYMENT-METHODS.md#owner-setup) before any decision. A CFO reply guides behavior. Provider controls constrain actual use. Keep owner enrollment private. Where sharing is unsuitable the owner retains checkout. If exclusive retrieval becomes necessary, revisit the identity and credential design before claiming that guarantee.
+
 ## Verification and open questions
 
-Check [metering coverage](../../infra/TELEMETRY.md#employee-model-usage) alongside the actual [model selection](011-model-routing.md). [Features 5, 11 and 14](../FEATURES.md) distinguish a proposed CFO decision by chat or email, fuller attribution and an employee requesting a shared integration credential. Keep secret values in Secrets Manager and out of correspondence and public records.
+Check [metering coverage](../../infra/TELEMETRY.md#employee-model-usage) alongside the actual [model selection](011-model-routing.md). [Features 5, 11 and 14](../FEATURES.md) distinguish a CFO decision by chat or email, fuller attribution and an employee requesting a shared integration credential. Keep secret values in Secrets Manager and out of correspondence and public records.

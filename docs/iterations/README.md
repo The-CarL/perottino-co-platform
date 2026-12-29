@@ -2,7 +2,7 @@
 
 **17 identifiable company delivery attempts, 4 supporting cases and 12 platform iterations** from 26 November through 19 December 2026. We reconstructed these records on 21 December from the surviving evidence.
 
-**Current iteration** · [034 · Employee ownership and delegation](#open-design) is in preparation. No trial has started.
+**Current iteration** · [035 · Employee spending](#open-design) covers the purchase guidance. The 034 delivery trial remains planned.
 
 Iteration IDs follow the start of each work period in UTC. Overlapping entries keep their original start dates. Same-day entries follow the documented sequence. H01–H20 preserve earlier references in the bug tracker. The **Attempt** column counts company delivery attempts only.
 
@@ -75,6 +75,7 @@ The last column links each period to its [design decisions](../decisions/README.
 | UTC dates | Attempt | Record | Decision | Decision IDs |
 | --- | ---: | --- | --- | --- |
 | 2026-12-21 → 2026-12-29 | — | [034 · Employee ownership and delegation](034-employee-ownership/design.md)<br>[Single worker grant](034-employee-ownership/design.md#single-worker-grant) | [Planned assessment](034-employee-ownership/assessment.md) of delivery, responsiveness, helper use and ownership after launch. No trusted receipt yet. | [002](../decisions/002-employee-ownership.md) · [003](../decisions/003-employee-cli.md) · [004](../decisions/004-resident-compute.md) · [005](../decisions/005-staffing.md) · [006](../decisions/006-communications.md) · [007](../decisions/007-work-and-memory.md) · [008](../decisions/008-employee-infrastructure.md) · [009](../decisions/009-product-delivery.md) · [012](../decisions/012-costs-and-credentials.md) · [013](../decisions/013-owner-visibility.md) · [014](../decisions/014-platform-delivery.md) · [015](../decisions/015-assessment-protocol.md) |
+| 2026-12-29 | — | [035 · Platform · Employee spending](035-employee-spending/design.md) | Can a CEO appoint a finance lead on demand and let employees handle purchase decisions in ordinary correspondence? | [005](../decisions/005-staffing.md) · [006](../decisions/006-communications.md) · [012](../decisions/012-costs-and-credentials.md) |
 
 ## What the team recorded after the trials
 
@@ -84,4 +85,4 @@ The last column links each period to its [design decisions](../decisions/README.
 | 19–21 Dec | [Configuration profiles](https://github.com/The-CarL/perottino-co-platform/commit/6c0ce97a258f09d0a88c64818ad96423f00611a3) · [Shared credential requests](https://github.com/The-CarL/perottino-co-platform/commit/50867fd6e9cd0fb3607386c83b873976262ece02) | Both requests entered the feature backlog. Neither entry establishes implementation. |
 | 21 Dec | [Project lifecycle](https://github.com/The-CarL/perottino-co-platform/commit/bc0f2a5415c893fa5c9bc95042d0120862152027) · [First historical reconstruction](https://github.com/The-CarL/perottino-co-platform/commit/2717ee9ff942af6756918fc77ef55ce2f6bc67a6) | The numbered process started with the last assessment as its baseline. Earlier exercises retained their own archival references. |
 
-The [current design](#open-design) asks when an employee should own a recurring function and when a temporary helper should do the work. The historical evidence includes successful one-person delivery, coordination across specialties and several examples of work stopping too early or continuing too long. No controlled comparison isolates the effect of the organization alone.
+The [ownership design](034-employee-ownership/design.md) asks when an employee should own a recurring function and when a temporary helper should do the work. The [spending design](035-employee-spending/design.md) applies that distinction to finance. The historical evidence includes successful one-person delivery, coordination across specialties and several examples of work stopping too early or continuing too long. No controlled comparison isolates the effect of the organization alone.

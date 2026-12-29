@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { boardInstructions, checkCompanyDecision, employeeToolHelp, noticeInstructions, projectDeploymentInstructions, reorgInstructions } from './company-decisions.mjs';
+import { boardInstructions, checkCompanyDecision, chiefPurchaseInstructions, employeeToolHelp, noticeInstructions, projectDeploymentInstructions, purchaseInstructions, reorgInstructions } from './company-decisions.mjs';
 import { readWorkspaceNote } from './workspace-checkpoint.mjs';
 import { replyAction } from './employee-reply.mjs';
 import { defaultCompanyPrinciples } from './company-principles.mjs';
@@ -30,6 +30,8 @@ function operatingInstructions(ctx) {
   const {companyPrinciples=defaultCompanyPrinciples,mandate}=ctx.runtime.settings;
   return [
     companyPrinciples, mandate,
+    purchaseInstructions,
+    ctx.agent.isCeo && chiefPurchaseInstructions,
     ctx.agent.isCeo && 'As the chief executive, own customer outcomes. For complex work delegate authority to capable leads. Give them success criteria and real constraints. Let them choose implementation and verify delivery. Choose staffing and structure to suit the work. Escalate only consequential decisions beyond your authority.',
     ...ctx.runtime.instructions?.map(({scope,text})=>scope+' guidance\n'+text) ?? [],
     ctx.soul && 'Your SOUL\n'+ctx.soul.text,

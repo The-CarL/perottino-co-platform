@@ -1,0 +1,29 @@
+# 035 · Employee spending · Design
+
+Status: accepted
+
+## Objective
+
+On 29 December 2026 Carlo prioritized [employee spending](../../FEATURES.md#feature-5) and left customer payments unchanged. Continue the ownership model from [034](../034-employee-ownership/design.md). The current owner enrollment process can record a payment method but cannot arrange a finance decision or charge a card. Can employees handle a genuine purchase request through normal correspondence, without making the owner coordinate each step?
+
+## Success criteria
+
+- An employee with a concrete expense and no known finance contact asks the current CEO. The CEO checks existing appointments and pending hires, appoints one persistent CFO when needed and tells the requester who to contact. A job title alone never establishes authority.
+- The requester contacts that employee by DM or internal mail. A direct decision covers the stated merchant, purpose, currency and total. Capture the outcome on that thread. Reuse the appointment for the next request. A refusal, uncertain identity or missing owner authority cannot justify spending.
+- A simulated receipt and a declined follow-up exercise the handoff. A separate, controlled checkout with a synthetic method should verify one purchase, recovery after an uncertain result and no credential leakage. Scripted decisions demonstrate tool behavior only. Test autonomous judgment separately.
+
+## Scope and decisions
+
+Use [operating guidance](../../decisions/012-costs-and-credentials.md) with existing owner settings, native hiring, direct messages, internal mail, shared files and native AWS tools. Preserve [organic staffing](../../decisions/005-staffing.md). A model follows the CEO instruction on a real request. No listener, forced hire, per-charge approval service, wallet, IAM change or new infrastructure. Owner setup and issuer eligibility remain prerequisites for live use. Trial costs are limited to local testing in this change. A future finance hire incurs normal worker and inference charges.
+
+The existing employee identity is shared. A CFO reply guides behavior and cannot constrain a credential technically. Use only an owner-designated method suitable for shared use. Never make owner enrollment secrets readable by employees. Keep secrets out of prompts and evidence. Stop if authorization, charge status or credential handling is uncertain. A rollback removes the guidance, while revoking a payment method requires action at its provider.
+
+## Delivery evidence
+
+The [handoff tests](../../../test/employee-spending.test.mjs) use a temporary local company and scripted employee turns. In both DM and internal email, one new finance lead approved a specific request, received a simulated receipt and declined a second request. The [prompt tests](../../../test/company-autonomy.test.mjs) cover CEO and employee guidance with owner overrides and a restricted external sender. [Identity-policy tests](../../../test/employee-ownership.test.mjs) cover reads and writes for both secret namespaces. These are local checks of the generated policy, without live IAM evaluation.
+
+In a separate local rehearsal, a temporary version of each scripted handoff ran a mock checkout after approval. To repeat it, use Moto 5.2.7 in memory, create a random dummy token, retrieve it through the Secrets Manager SDK in the checkout process and submit one order to a test stub. Have the stub save the order then raise a timeout. Resolve it by looking up the existing order and return the sanitized receipt to the thread. Each channel produced one simulated order. Checks found no cleartext token in the captured checkout output or temporary company files. The stub supplied the recovery logic. This exercise does not demonstrate autonomous recovery, production telemetry safety or merchant compatibility.
+
+Local verification of the complete source is pending.
+
+[034's calculator assessment](../034-employee-ownership/assessment.md) remains planned. No live charge, hire, email or deployment is part of this work.

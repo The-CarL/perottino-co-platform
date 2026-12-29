@@ -122,6 +122,17 @@ function checkProductGuidance(guidance) {
   assert.doesNotMatch(guidance,/For Cognito use|managed login|Lambda Function URLs with DynamoDB|distinct accountable leaders|hire to fill gaps before/);
 }
 
+function checkPurchaseGuidance(text,chief) {
+  assert.match(text,/appointed CFO by DM or internal email.*total including fees, currency/);
+  assert.match(text,/direct approval.*before accessing.*No self-approval.*payment\.request only asks the owner for enrollment/);
+  assert.match(text,/Stop if unsafe or declined.*fresh approval.*reconcile uncertain charges/);
+  assert.match(text,/If appointed CFO.*approve or decline.*track receipts.*owner’s direct approval instead/);
+  assert.doesNotMatch(text,/A chat reply never grants approval/);
+  const appoint=/first genuine purchase request.*pending hires.*hire one persistent CFO.*employee\.hire.*finance guidance.*Reuse that appointment/;
+  if (chief) assert.match(text,appoint);
+  else assert.doesNotMatch(text,/hire one persistent CFO/);
+}
+
 test('native employees choose the implementation even with a configured client and custom owner guidance', async t=>{
   const {chief,report,execute,pulse}=company(t);
   const ownerChoice='Keep all customer data within the approved region.';
@@ -142,6 +153,7 @@ test('native employees choose the implementation even with a configured client a
         await tool('pass');
       }}}),'worked');
     checkProductGuidance(turn.instructions);
+    checkPurchaseGuidance(turn.operatingInstructions,actor.id===chief.id);
     assert.ok(turn.operatingInstructions.includes(ownerChoice));
     assert.match(turn.operatingInstructions,/Verify delivery against the brief/);
     assert.equal(turn.operatingInstructions.includes('As the chief executive'),actor===chief);
@@ -159,6 +171,7 @@ test('SDK guidance follows the current office, retains owner instructions and le
     assert.equal(await pulse(actor,{mode:'bedrock',decide}),'worked');
     const {guidance,operations,owner} = calls.get(actor.id);
     assert.match(owner,/Use our release checklist/);
+    checkPurchaseGuidance(guidance,actor.id===chief.id);
     assert.ok(owner.includes(defaultCompanyPrinciples));
     assert.equal(calls.get(actor.id).multiAgent,false);
     assert.doesNotMatch(owner,/spawn_agent/);
@@ -225,7 +238,7 @@ test('a founder brief gives the executive delegation guidance and a workspace, e
       assert.equal(context.nativeWorkspace,undefined);
       assert.equal(context.hiringCapacity,undefined);
       assert.match(guidance,/did not authorize or start work.*Never redirect the sender back/);
-      assert.doesNotMatch(guidance,/You lead the company|promotion\.approve|employee\.hire|workspace tools|standing authority|Function URLs|WORKSPACE.md/);
+      assert.doesNotMatch(guidance,/You lead the company|promotion\.approve|employee\.hire|workspace tools|standing authority|Function URLs|WORKSPACE.md|CFO|payment\.request/);
       assert.ok(operations.every(op=>['reply','pass'].includes(op)));
       continue;
     }
