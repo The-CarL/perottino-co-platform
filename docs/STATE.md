@@ -4,9 +4,9 @@ Iteration: 034-employee-ownership
 
 Phase: prepare
 
-Updated: 2026-12-28T23:28Z
+Updated: 2026-12-29T01:59Z
 
-Next: Keep the company empty and suspended. The [corrected worker role](iterations/034-employee-ownership/design.md#bug-017-correction) is deployed. Keep [end-to-end AWS verification](FEATURES.md#feature-12) open. The automated notice update awaits a separate runtime rollout. When the owner resumes the calculator trial, recheck the release and stores, then commission one CEO, send the launch brief once and bind the $30 warning to the new run.
+Next: Keep the company empty and suspended. The [single worker grant](iterations/034-employee-ownership/design.md#single-worker-grant) is deployed. Keep [end-to-end AWS verification](FEATURES.md#feature-12) open. The automated notice update awaits a separate runtime rollout. When the owner resumes the calculator trial, recheck the release and stores, then commission one CEO, send the launch brief once and bind the $30 warning to the new run.
 
 ## Active work
 
@@ -19,7 +19,7 @@ Next: Keep the company empty and suspended. The [corrected worker role](iteratio
 | Item | Last recorded evidence |
 | --- | --- |
 | Platform source | Cumulative [feature/reproducible-ceo](https://github.com/The-CarL/perottino-co-platform/pull/1). Use Git to verify the current head independently of the deployed revision. |
-| Employee access | [629c05f](https://github.com/The-CarL/perottino-co-platform/commit/629c05fc08d4617843d132c1c6a93a900a3d8bd3) deployed in us-east-1. The [worker-only correction](iterations/034-employee-ownership/design.md#bug-017-correction) passed all five paired namespace checks on the installed role. The independent simulation had 133 passes, 26 incomplete checks and zero mismatches. |
+| Employee access | [852f11f](https://github.com/The-CarL/perottino-co-platform/commit/852f11ff4a8b772ed74cbd3c57470aae9ce2f181) deployed in us-east-1. [One wildcard Allow](iterations/034-employee-ownership/design.md#single-worker-grant) with the dedicated boundary, ten managed deny-only policies and one deny-only inline policy. See [BUG-018](../BUGS.md#bug-018--first-tag-on-a-lambda-event-source-mapping-is-denied). AWS regression simulations returned 146 passes, 12 incomplete results and 1 mismatch. |
 | Branch update | [edfd635](https://github.com/The-CarL/perottino-co-platform/commit/edfd6353a5fbebb99932062364ddf8e495863e26) records the [custom CLI principle](decisions/003-employee-cli.md) and marks generated board and reorganization notices. Verified locally. |
 | Current platform | [386abe9](https://github.com/The-CarL/perottino-co-platform/commit/386abe9159bfc86693cf7f4b13eb4ed9ddfc32c1) in us-east-1. Verified platform and mail rollout on 27 December 2026. |
 | Last assessment release | `71a93c03568a093b02889f6a7a3b90a452bdc42f` in us-east-1 on 19 December 2026 |
@@ -27,7 +27,7 @@ Next: Keep the company empty and suspended. The [corrected worker role](iteratio
 | Previous product | The Iron Meridian service and its game infrastructure were taken down on 28 December. See the [cleanup record](iterations/034-employee-ownership/assessment.md#timeline) for the ECS deletion status. |
 | Last assessment | [033 · Iron Meridian](iterations/033-iron-meridian/assessment.md) · [Retrospective and scorecard](iterations/033-iron-meridian/retrospective.md) |
 
-Historical observations can become stale. Verify the actual target before an operation. Hosted checks for 034 include the 27 December runtime and the 28 December worker IAM rollback and corrected rollout. No new CEO, thread, project or watch has been commissioned.
+Historical observations can become stale. Verify the actual target before an operation. Hosted checks for 034 include the 27 December runtime, the 28 December worker IAM rollback and correction, and the 29 December single-grant rollout. No new CEO, thread, project or watch has been commissioned.
 
 ## Earlier trials
 

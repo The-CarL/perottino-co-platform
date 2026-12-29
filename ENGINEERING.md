@@ -25,7 +25,7 @@ When reviewing a brief, prompt, template or acceptance test, ask whether a diffe
 
 The [numbered platform feature list](docs/FEATURES.md) is the sole backlog. Record observed defects in the [bug tracker](BUGS.md).
 
-[Iteration 034](docs/iterations/034-employee-ownership/design.md) records the accepted ownership changes and a planned live assessment. The [single worker grant](docs/iterations/034-employee-ownership/design.md#single-worker-grant) supersedes the policy structure of the [28 December deployment](docs/iterations/034-employee-ownership/design.md#bug-017-correction). Preserve its paired namespace checks with full ownership tags. Check [current state](docs/STATE.md) for the deployed scope and later branch changes.
+[Iteration 034](docs/iterations/034-employee-ownership/design.md) records the accepted ownership changes and a planned live assessment. The [single worker grant](docs/iterations/034-employee-ownership/design.md#single-worker-grant) supersedes the policy structure of the [28 December deployment](docs/iterations/034-employee-ownership/design.md#bug-017-correction). Deployed the single grant on 29 December 2026 at [852f11f](https://github.com/The-CarL/perottino-co-platform/commit/852f11ff4a8b772ed74cbd3c57470aae9ce2f181). Keep the paired namespace checks with full ownership tags and the open [Lambda tagging check](BUGS.md#bug-018--first-tag-on-a-lambda-event-source-mapping-is-denied). Check [current state](docs/STATE.md) for the deployed scope and later branch changes.
 
 ## Current delivery decisions
 

@@ -6,6 +6,22 @@ Record each new bug here when discovered. Give it a stable ID and capture the ob
 
 **Stop after recording.** Wait for the owner's explicit direction on that bug before designing or implementing a fix. Record any authorization and subsequent verification under the same ID.
 
+## BUG-018 · First tag on a Lambda event source mapping is denied
+
+**Open · 29 December 2026 · IAM simulation**
+
+**Observed behavior**
+
+The [installed role check](docs/iterations/034-employee-ownership/design.md#single-worker-grant) expected the worker to tag a new event source mapping. IAM returned an explicit denial for `lambda:TagResource` on a generated mapping UUID with the right request tags and no existing ownership tags. The boundary allowed the action. The worker identity denied it. Before the rollout this case lacked enough context for a conclusion.
+
+**Expected behavior**
+
+An employee can connect an owned queue and function without being able to claim someone else's untagged mapping. The [two checks](scripts/smoke-release-iam.mjs) use the same tag context. Neither generated ID establishes whether the mapping is new.
+
+**Evidence and impact**
+
+AWS simulation allowed creation, tagging an already owned mapping and managing it. It denied tagging both unowned UUIDs. If Lambda performs this dependent check before the tags exist, connecting a new queue can fail. The check did not create a mapping. It does not test ordinary Lambda deployment or public function URLs. [Feature 12](docs/FEATURES.md#feature-12) tracks live verification.
+
 ## BUG-017 · Worker ownership fallback bypasses a reserved name
 
 **Fixed and deployed 28 December 2026 · Verified by IAM simulation**
