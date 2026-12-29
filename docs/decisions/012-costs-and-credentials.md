@@ -25,9 +25,15 @@ The owner clarified [feature 14](../FEATURES.md#feature-14). The employee prepar
 
 [035](../iterations/035-employee-spending/design.md) applies the [staffing decision](005-staffing.md) to finance. The first genuine need prompts the CEO to check for a finance owner and hire one if absent. The requester and CFO use a DM or internal mail for a specific decision and a sanitized receipt. The owner supplies the terms through operating instructions. This needs no predefined position, scheduled check, payment service or hiring trigger outside the employee session.
 
-The owner wants [shared checkout](../../infra/PAYMENT-METHODS.md#owner-setup) available on installation. The hosted stack provisions one empty, retained secret. The owner sets or rotates it in Secrets Manager and checks version status in the portal. Employees never prepare a replacement. Private enrollment remains separate.
+The owner wants [shared checkout](../../infra/PAYMENT-METHODS.md#owner-setup) available on installation. The initial hosted stack provisioned one empty, retained secret. The owner sets or rotates it in Secrets Manager and checks version status in the portal. Employees never prepare a replacement. Private enrollment remains separate.
 
 Every employee can read this method before any decision. An explicit deny blocks worker changes to this one secret. A CFO reply guides behavior. Provider controls constrain actual use. Where sharing is unsuitable the owner retains checkout. If exclusive retrieval becomes necessary, revisit the identity and credential design before claiming that guarantee.
+
+## 29 December 2026 · Credentials when rebuilding
+
+An installation must be reproducible from the platform branch and its private deployment inputs. The [release procedure](../../infra/PORTABILITY.md#prepare-credentials-and-the-hosted-assembly) creates retained resources with CloudFormation and gives versionless checkout and GitHub writer secrets editable templates. Resolve the same resources on rebuilds. Never store owner data in infrastructure code or overwrite it on update. A stable version ID distinguishes each initial template. Withhold the Git binding until the owner replaces the writer template. Preserve independent GitHub App enrollment.
+
+[Iteration 035](../iterations/035-employee-spending/design.md#editable-credentials-on-install-and-rebuild) records the change from examples in a description to editable values. Retention permits a platform rebuild without deleting live credentials. After intentional deletion or a move to another account the owner must supply actual credentials again.
 
 ## Verification and open questions
 

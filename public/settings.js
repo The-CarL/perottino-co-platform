@@ -630,7 +630,7 @@ async function effectiveSettingsDialog(employeeId) {
     el('h3',{},'Employee preferences'),preferenceList(own.preferences,'No employee preferences saved.'));
 }
 const sharedMethodStates = {
-  awaiting_value: ['Empty', 'waiting', 'Add a restricted provider token in AWS Secrets Manager. Never store a card security code.'],
+  awaiting_value: ['Setup required', 'waiting', 'In Secrets Manager, edit the blank card template under Secret value or replace it with a restricted provider token. Save the completed method, then refresh status. Never store a card security code or PIN.'],
   configured: ['Value stored', 'running', 'This status confirms storage only. It does not verify the payment method or authorize a purchase.'],
   unprovisioned: ['Not deployed', 'waiting', 'The shared secret is missing from this installation. Check the platform deployment.'],
   unavailable: ['Status unavailable', 'blocked', 'Could not verify the shared secret. Refresh to check again.'],

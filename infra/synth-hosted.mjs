@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 import { synthHosted } from './hosted.mjs';
 import { workerBoundaryCandidate } from './worker-boundary.mjs';
 
-const { values } = parseArgs({ options: { config: { type: 'string' }, provenance: { type: 'string' },
+const { values } = parseArgs({ options: { 'prepare-credentials': { type:'boolean' }, config: { type: 'string' }, provenance: { type: 'string' },
   'boundary-source': { type: 'string' }, 'boundary-sha256': { type: 'string' },
   outdir: { type: 'string', default: 'cdk.hosted.out' } } });
 if (Boolean(values.config) !== Boolean(values.provenance)) throw new Error('Supply both private config and provenance');
@@ -12,8 +12,16 @@ const source = values['boundary-source'], sha256 = values['boundary-sha256'];
 if ((source !== undefined || sha256 !== undefined) && !(source && sha256 && values.config))
   throw new Error('Worker boundary review needs private config, provenance, boundary-source and boundary-sha256.');
 const read = (file, sample) => JSON.parse(readFileSync(file ?? new URL(sample, import.meta.url), 'utf8'));
-const config = read(values.config, './example-hosted.json');
-const stack = synthHosted(config, read(values.provenance, './example-provenance.json'), resolve(values.outdir));
+let config = read(values.config, './example-hosted.json');
+const provenance = read(values.provenance, './example-provenance.json');
+if (values['prepare-credentials']) {
+  if (!values.config || source) throw new Error('Credential deployment requires private inputs and a separate boundary review.');
+  process.umask(0o077);
+  const { prepareCredentials } = await import('./credential-bootstrap.mjs');
+  config = await prepareCredentials(config, provenance);
+  console.log('Projects writer ' + (config.projectsGitSecretArn ? 'referenced' : 'awaiting owner input'));
+}
+const stack = synthHosted(config, provenance, resolve(values.outdir));
 if (source) {
   const proposal = workerBoundaryCandidate(config, stack.template, readFileSync(source), sha256);
   // Keep this private, detached proposal out of CDK's deployable assembly.

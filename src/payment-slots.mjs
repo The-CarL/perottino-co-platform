@@ -2,6 +2,7 @@ import { CreateSecretCommand, DescribeSecretCommand, SecretsManagerClient } from
 import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { insist, projectFormat } from './project-source.mjs';
+import { checkoutTemplateId, templateStage } from './credential-templates.mjs';
 
 const purpose = 'employee-payment-method';
 
@@ -16,7 +17,7 @@ export function hostedPaymentSlots({scope,region,label,account,sharedArn,client=
   insist(/^[a-z0-9][a-z0-9-]{0,64}$/.test(scope) && /^[a-z]{2}-[a-z]+-\d+$/.test(region),500,'Invalid payment enrollment scope.');
   const prefix='/factory/'+scope+'/payment-methods/';
   const consoleUrl=name=>'https://'+region+'.console.aws.amazon.com/secretsmanager/secret?name='+encodeURIComponent(name)+'&region='+region;
-  const current=result=>Object.values(result.VersionIdsToStages ?? {}).some(stages=>Array.isArray(stages) && stages.includes('AWSCURRENT'));
+  const isCurrent=stages=>Array.isArray(stages) && stages.includes('AWSCURRENT');
 
   // The stack owns this slot. Never follow a name to a replacement secret or
   // accept a caller-provided reference, including one from a payment request.
@@ -34,7 +35,11 @@ export function hostedPaymentSlots({scope,region,label,account,sharedArn,client=
         tags['factory:s']!==scope || tags['perottino:assessment']!==scope ||
         tags['perottino:purpose']!=='project-workload' || tags['perottino:checkout']!=='shared' ||
         Object.keys(tags).some(key=>key.toLowerCase()==='perottino:application')) return {state:'unavailable'};
-    return {state:current(result) ? 'configured' : 'awaiting_value',name,consoleUrl:consoleUrl(name)};
+    // The initial editable template can be AWSCURRENT. Only an owner version
+    // replacing it counts as stored, even if the earlier version keeps its tag.
+    const active=Object.entries(result.VersionIdsToStages ?? {}).filter(([,stages])=>isCurrent(stages));
+    const stored=active.length===1 && active[0][0]!==checkoutTemplateId && !active[0][1].includes(templateStage);
+    return {state:stored ? 'configured' : 'awaiting_value',name,consoleUrl:consoleUrl(name)};
   }
   async function describe(request) {
     const name=prefix+slotKey(request);
@@ -47,7 +52,8 @@ export function hostedPaymentSlots({scope,region,label,account,sharedArn,client=
     const tags=Object.fromEntries((result.Tags ?? []).map(tag=>[tag.Key,tag.Value]));
     insist(result.Name===name && !result.DeletedDate && tags['factory:s']===scope && tags['perottino:assessment']===scope && tags['perottino:purpose']===purpose,
       409,'That payment slot is unavailable or has different ownership.');
-    return {state:current(result) ? 'enrolled' : 'awaiting_value',name,provider:'aws',consoleUrl:consoleUrl(name)};
+    const stored=Object.values(result.VersionIdsToStages ?? {}).some(isCurrent);
+    return {state:stored ? 'enrolled' : 'awaiting_value',name,provider:'aws',consoleUrl:consoleUrl(name)};
   }
   async function prepare(request) {
     const name=prefix+slotKey(request);

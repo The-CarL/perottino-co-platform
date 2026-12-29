@@ -30,7 +30,7 @@ The hosted template provisions application traces, low-cardinality metrics, an o
 
 ## Account and region inputs
 
-From a checkout at the reviewed revision:
+For offline validation at the reviewed revision, use the commands below. For installation and rebuilds use [credential preparation and hosted assembly](PORTABILITY.md#prepare-credentials-and-the-hosted-assembly) so the deployed bindings reflect actual setup status.
 
 ```bash
 npm ci

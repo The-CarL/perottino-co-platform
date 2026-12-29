@@ -97,14 +97,6 @@ Run `node --test test/company-acceptance.test.mjs` for the founder-email accepta
 
 ### Projects Git credential slot
 
-The separate CloudFormation template declares a retained Secrets Manager slot at `/perottino-co/github/pat`. For a new installation, use the destination account's reviewed provenance tags and scoped deployment identity. For an existing slot, use its owning stack from the private inventory. The owner supplies a fine-grained token scoped to `The-CarL/perottino-co-projects` with **Contents** and **Pull requests** set to **Read and write**. [Secret template](infra/github-pat.yaml)
+The [credential deployment step](infra/PORTABILITY.md#prepare-credentials-and-the-hosted-assembly) provisions retained Secrets Manager entries for the projects writer, independent reviewer and shared checkout. Repeat it with the same installation settings when rebuilding. It fills only versionless writer and checkout entries with public templates.
 
-```sh
-aws cloudformation create-stack --region us-east-1 --stack-name "$PAT_STACK" \
-  --template-body file://infra/github-pat.yaml --tags file://"$PRIVATE_TAG_FILE"
-aws cloudformation wait stack-create-complete --region us-east-1 --stack-name "$PAT_STACK"
-aws secretsmanager list-secret-version-ids --region us-east-1 \
-  --secret-id /perottino-co/github/pat --include-deprecated --query 'length(Versions)'
-```
-
-`PAT_STACK` names the stack and `PRIVATE_TAG_FILE` contains the private array of CloudFormation tag keys and values. An empty slot has zero versions. Keep the token value in Secrets Manager.
+Create a fine-grained GitHub token scoped to the projects repository with **Contents** and **Pull requests** set to **Read and write**. Replace the entire plaintext placeholder in Secrets Manager. Regenerate and deploy the hosted assembly to enable Git. Current values survive a rebuild. GitHub issues and revokes tokens. See [Git credentials](infra/PROJECTS.md#git-credentials) and [payment setup](infra/PAYMENT-METHODS.md#owner-setup).

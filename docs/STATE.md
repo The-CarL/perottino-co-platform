@@ -4,13 +4,13 @@ Iteration: 035-employee-spending
 
 Phase: deploy
 
-Updated: 2026-12-29T14:47Z
+Updated: 2026-12-29T15:33Z
 
 Next: Keep the company suspended. Confirm an eligible test method and agree on a synthetic purchase assessment before commissioning employees. The calculator assessment and the $30 warning belong to 034 and remain on hold.
 
 ## Active work
 
-[035 · Employee spending](iterations/035-employee-spending/design.md) uses normal hiring and company correspondence for [feature 5](FEATURES.md#feature-5). [b32cce2](https://github.com/The-CarL/perottino-co-platform/commit/b32cce25dca327f05f45b9725b0177290505f240) provisions the retained shared checkout method. The owner can [supply a method in AWS](../infra/PAYMENT-METHODS.md#owner-setup) and refresh its status. No autonomous purchase or live charge has been tested.
+[035 · Employee spending](iterations/035-employee-spending/design.md) uses normal hiring and company correspondence for [feature 5](FEATURES.md#feature-5). [b32cce2](https://github.com/The-CarL/perottino-co-platform/commit/b32cce25dca327f05f45b9725b0177290505f240) provisions the retained shared checkout method. The [rebuild procedure](../infra/PORTABILITY.md#prepare-credentials-and-the-hosted-assembly) provisions editable templates for the writer and shared checkout and preserves owner versions. The owner can [supply a method in AWS](../infra/PAYMENT-METHODS.md#owner-setup) and refresh its status. No autonomous purchase or live charge has been tested.
 
 [034 · Employee ownership and delegation](iterations/034-employee-ownership/design.md) combines helper guidance, trusted sender enrollment, more responsive inboxes, linked Activity evidence and the optional shared board. The [assessment](iterations/034-employee-ownership/assessment.md) remains planned. Reset, commissioning and sending are separate actions.
 

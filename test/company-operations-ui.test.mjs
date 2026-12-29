@@ -57,7 +57,10 @@ test('Payment methods separates shared checkout metadata from private requests, 
   await page.goto(origin+'/chat#settings?tab=payments');
   const shared=page.locator('section.panel').filter({hasText:'Shared checkout'});
   const link=shared.getByRole('link',{name:'Open in Secrets Manager'});
-  await shared.getByText('Empty',{exact:true}).waitFor();
+  await shared.getByText('Setup required',{exact:true}).waitFor();
+  assert.match(await shared.innerText(),/edit the blank card template under Secret value/);
+  assert.match(await shared.innerText(),/Never store a card security code or PIN/);
+  assert.equal(await shared.getByText('Value stored',{exact:true}).count(),0);
   await shared.getByText(name,{exact:true}).waitFor();
   assert.equal(await link.getAttribute('href'),consoleUrl);
   assert.equal(await link.getAttribute('rel'),'noopener noreferrer');

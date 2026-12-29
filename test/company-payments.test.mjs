@@ -9,6 +9,7 @@ import {makeSqliteRecords} from '../src/foundation-records.mjs';
 import {createCompanyService} from '../src/company-service.mjs';
 import {createPayments} from '../src/company-payments.mjs';
 import {hostedPaymentSlots,localPaymentSlots} from '../src/payment-slots.mjs';
+import {checkoutTemplateId,templateStage} from '../src/credential-templates.mjs';
 import {capabilitiesFor} from '../src/company-capabilities.mjs';
 import {checkCompanyDecision} from '../src/company-decisions.mjs';
 
@@ -152,11 +153,23 @@ test('owner checks the deployed shared method before any request, without handli
     await assert.rejects(execute('owner','payment.shared',input),{status:400});
   assert.equal(calls.length,0);
   const consoleUrl='https://us-east-1.console.aws.amazon.com/secretsmanager/secret?name='+encodeURIComponent(name)+'&region=us-east-1';
-  for (const [state,stages] of [['awaiting_value',undefined],['awaiting_value',['AWSPENDING']],['configured',['AWSCURRENT']],['awaiting_value',['AWSPREVIOUS']]]) {
-    result.VersionIdsToStages=stages && {example:stages};
+  const versions=[
+    ['awaiting_value',undefined],
+    ['awaiting_value',{example:['AWSPENDING']}],
+    ['configured',{example:['AWSCURRENT']}],
+    ['awaiting_value',{example:['AWSPREVIOUS']}],
+    ['awaiting_value',{[checkoutTemplateId]:[templateStage,'AWSCURRENT']}],
+    ['awaiting_value',{[checkoutTemplateId]:['AWSCURRENT']}],
+    ['awaiting_value',{differentId:['AWSCURRENT',templateStage]}],
+    ['configured',{[checkoutTemplateId]:[templateStage,'AWSPREVIOUS'],owner:['AWSCURRENT']}],
+    ['awaiting_value',{owner:['AWSPREVIOUS'],[checkoutTemplateId]:['AWSCURRENT']}],
+    ['awaiting_value',{owner:['AWSCURRENT'],[checkoutTemplateId]:['AWSCURRENT']}],
+  ];
+  for (const [state,stages] of versions) {
+    result.VersionIdsToStages=stages;
     assert.deepEqual(await execute('owner','payment.shared'),{method:{state,name,consoleUrl}});
   }
-  assert.deepEqual(calls,Array(4).fill(['DescribeSecretCommand',{SecretId:sharedArn}]));
+  assert.deepEqual(calls,Array(versions.length).fill(['DescribeSecretCommand',{SecretId:sharedArn}]));
   assert.deepEqual((await execute('owner','payment.list')).requests,[]);
   assert.deepEqual((await records.list('company-events')).items,[]);
 });

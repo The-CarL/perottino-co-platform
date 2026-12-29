@@ -29,7 +29,7 @@ Pass the complete project provenance through the stack’s `--tags` option at cr
 | Template | What it provisions |
 | --- | --- |
 | [Runtime bootstrap](runtime-bootstrap.yaml) | An immutable ECR repository, a private versioned release-template bucket and an empty Secrets Manager slot for the owner verifier. |
-| [Git credentials](github-pat.yaml) | Retained writer and reviewer secret slots. Set an installation-specific `ResourceNamePrefix` for a new pair. The default `perottino-co` preserves the original shared paths. Reuse their owning stack and outputs to share them intentionally. The owner supplies the values separately. |
+| [Deployment credentials](#prepare-credentials-and-the-hosted-assembly) | The release command prepares retained Secrets Manager entries for [shared checkout](PAYMENT-METHODS.md#hosted-lifecycle), [GitHub writes and independent reviews](PROJECTS.md#git-credentials). The owner supplies credentials separately. |
 
 ### Choose names before provisioning
 
@@ -60,7 +60,7 @@ aws cloudformation wait stack-create-complete --region "$AWS_REGION" --stack-nam
 aws cloudformation describe-stacks --region "$AWS_REGION" --stack-name "$BOOTSTRAP_STACK" --query 'Stacks[0].Outputs'
 ```
 
-Before initializing owner access, check the owner slot's version metadata. For a new installation, use the owner setup command with a temporary protected `DATA_DIR` and a password supplied on stdin. Save the resulting `owner.json` as the bootstrap `OwnerSecretArn`'s value from a protected file. This JSON contains only `username` and the salted Argon2id `passwordHash`. Preserve existing secrets across ordinary releases. Set the deployment's `projectsGitSecretArn` and `projectsRepository` when enabling GitHub delivery. Pass a raw fine-grained PAT scoped to the selected repository. A public projects repository publishes the committed code and PR publicly. [Projects and handoffs](PROJECTS.md)
+Before initializing owner access, check the owner slot's version metadata. For a new installation, use the owner setup command with a temporary protected `DATA_DIR` and a password supplied on stdin. Save the resulting `owner.json` as the bootstrap `OwnerSecretArn`'s value from a protected file. This JSON contains only `username` and the salted Argon2id `passwordHash`. Preserve existing secrets across ordinary releases. Set `projectsRepository` to the GitHub `owner/name` for employee work. A public projects repository publishes the committed code and PRs publicly. [Projects and handoffs](PROJECTS.md)
 
 ## Publish and synthesize
 
@@ -69,10 +69,33 @@ Run the [publisher](../scripts/publish-images.sh) with Git, AWS CLI v2 and Docke
 ```sh
 TARGET_ACCOUNT="$DESTINATION_ACCOUNT" AWS_REGION="$DESTINATION_REGION" \
   BOOTSTRAP_STACK="$BOOTSTRAP_STACK" bash scripts/publish-images.sh > "$PRIVATE_IMAGES_JSON"
-npm run synth:hosted -- --config "$HOSTED_CONFIG" --provenance "$PRIVATE_PROVENANCE" --outdir "$PRIVATE_ASSEMBLY"
 ```
 
 Fill the private hosted configuration with `workerImage` and `lambdaImage` from the publisher, the owner secret ARN, matching subnet and role configuration, and the permitted model and browser resources. See [the synthetic example](example-hosted.json). The release runner needs permission to push to the specific ECR repository. The deployer needs scoped creation rights for the resources in the synthesized template, including `iam:PassRole` for the declared roles. Prepare the ECS service-linked role in accounts that restrict AWS service-linked role creation.
+
+### Prepare credentials and the hosted assembly
+
+For a fresh target, omit `projectsGitSecretArn` and `projectsGitReviewerSecretArn` from the private config, including when adapting the synthetic example. For an existing installation preserve both full ARNs from its credential stack, including the original shared paths if used. Keep the same project scope and naming settings on rebuilds.
+
+Run this on the release runner with the target AWS identity. It needs identity and stack inspection, stack creation for missing resources, and Secrets Manager metadata and version listing. Allow creation and tagging for new slots and initial version writes and stage promotion for empty writer and checkout entries. No credential value reads are necessary. The paths below are examples of private locations outside the checkout.
+
+```sh
+umask 077
+PRIVATE_ASSEMBLY=/private/hosted
+npm run deploy:credentials -- --config /private/config.json --provenance /private/provenance.json --outdir /private/hosted
+```
+
+This command checks the account and region, provisions missing retained secrets through CloudFormation and inspects version metadata without reading credential values. It initializes only versionless checkout and writer secrets. It preserves owner versions on retries and rebuilds. Keep real values out of source, configuration, templates, command arguments and release receipts.
+
+| Entry | Default path | First deployment |
+| --- | --- | --- |
+| Shared checkout | `/factory/<scope>/projects/finance/checkout` | Editable blank card JSON. The owner can replace it with a restricted provider token. |
+| GitHub writer | `/<prefix>/github/pat` | Plaintext `REPLACE_WITH_GITHUB_PAT`. The hosted template omits writer access while this placeholder is current. |
+| GitHub reviewer | `/<prefix>/github/reviewer` | No initial value. The owner enrolls the GitHub App separately. |
+
+Here `<prefix>` is `resourceNamePrefix` or `perottino-co-<environment>`. The command emits `/private/hosted/Hosted.template.json`. Continue with the [reviewed hosted change set](#review-and-execute-the-change-set) below. To enable Git, the owner creates a [repository-scoped PAT](PROJECTS.md#git-credentials) on GitHub and replaces the entire writer placeholder in Secrets Manager. Rerun the same command and deploy the regenerated hosted assembly. A current version alone cannot establish that GitHub accepts the token or that a payment method works.
+
+Use `npm run synth:hosted` for offline inspection and tests only. It synthesizes the literal config and skips live credential provisioning and placeholder checks.
 
 ## Review and execute the change set
 
@@ -183,7 +206,7 @@ Capture the deployed stack IDs, physical resource IDs, project tags, protection 
 
 1. Suspend the company through the owner factory and verify that the cluster drains. Keep the factory and its permissions available for the hosted stack's deletion callback.
 2. Delete the hosted stack and check its terminal events. Reconcile the retained employee table, log group and every revision of the worker task-definition family against the inventory. Check for running tasks and remaining task network interfaces before removing a dedicated network stack.
-3. After the functions and workers are gone, remove the release-bootstrap and Git-secret stacks. Their retention policies leave the image repository, release-template bucket and credential slots for explicit cleanup. Inventory every version and delete marker in the release bucket before deleting it. Its lifecycle expires current template objects after 365 days and noncurrent versions after 30 further days. Keep any longer-lived archive under the owner’s retention policy. The hosted corporate-files bucket has separate owners, version history and data-retention decisions. Verify each physical resource and its scope before deleting it. Record the chosen Secrets Manager recovery deadline.
+3. After the functions and workers are gone, inventory the release-bootstrap and credential stacks. Leave any shared stacks in place. Removing dedicated stacks retains the image repository, release-template bucket and credential slots for reuse or explicit cleanup. Inventory every version and delete marker in the release bucket before deleting it. Its lifecycle expires current template objects after 365 days and noncurrent versions after 30 further days. Keep any longer-lived archive under the owner’s retention policy. The hosted corporate-files bucket has separate owners, version history and data-retention decisions. Verify each physical resource and its scope before deleting it. Record the chosen Secrets Manager recovery deadline.
 4. Apply the owner's data decision to the retained table and any backups. Check DynamoDB backup inventory again after deletion. Verify the former API, compute, images, IAM roles, monitoring and project-owned network resources individually. Record provider-managed history and any pending deletion separately.
 
 ## Cost at pilot scale
@@ -199,6 +222,6 @@ Monthly estimates below use 730 hours at US East (N. Virginia) Linux x86 on-dema
 
 Each task uses 0.25 vCPU and 1 GB. Compute is `3600 × (0.25 × $0.000011244 + $0.000001235)` per hour. Public IPv4 is $0.005 per address-hour. Subtotals use unrounded rates. [Fargate pricing](https://aws.amazon.com/fargate/pricing/) · [VPC pricing](https://aws.amazon.com/vpc/pricing/)
 
-Add Bedrock tokens, AgentCore Browser sessions, on-demand DynamoDB reads on pulses, writes/checkpoints, backups, HTTP API, Lambda, EventBridge where applicable, logs, CloudWatch metrics and alarms, traces, data transfer, image storage and any enabled mail infrastructure. The model and browser incur charges as used. The retained owner and Git credential slots together cost about $0.80 per month plus reads. Measure dwell time, model calls per completed assignment, and end-to-end response latency in a live pilot. [DynamoDB](https://aws.amazon.com/dynamodb/pricing/) · [Bedrock](https://aws.amazon.com/bedrock/pricing/) · [AgentCore](https://aws.amazon.com/bedrock/agentcore/pricing/) · [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/)
+Add Bedrock tokens, AgentCore Browser sessions, on-demand DynamoDB reads on pulses, writes/checkpoints, backups, HTTP API, Lambda, EventBridge where applicable, logs, CloudWatch metrics and alarms, traces, data transfer, image storage and any enabled mail infrastructure. The model and browser incur charges as used. At $0.40 per secret per month, the owner verifier, shared checkout, writer and reviewer cost about $1.60 per month together plus API calls, including while retained. Measure dwell time, model calls per completed assignment, and end-to-end response latency in a live pilot. [DynamoDB](https://aws.amazon.com/dynamodb/pricing/) · [Bedrock](https://aws.amazon.com/bedrock/pricing/) · [AgentCore](https://aws.amazon.com/bedrock/agentcore/pricing/) · [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/)
 
 The optional SES stack takes the hosted table name, mail domain, release image digest and source-account bindings. The hosted brokers need the same `mailDomain`. Enable `mailOutbound` after verifying the SES identity, receiving rules and configuration set. Select a verified recipient or the SES simulator while the account remains in the sandbox. The projects PAT, owner mail capability and console sign-in verifier use separate secret slots. [Mail setup](INBOUND-EMAIL.md)
