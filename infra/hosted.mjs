@@ -21,6 +21,7 @@ const functions = {
 };
 const components = {
   Hosted: 'company-runtime', State: 'company-state', CorporateFiles: 'company-files', Logs: 'company-activity',
+  EmployeeCheckout: 'employee-checkout',
   WorkerSecurityGroup: 'employee-network', Cluster: 'employees', WorkerTask: 'employee-worker',
   ExecutionRole: 'employee-task-launch', WorkerRole: 'employee-runtime', WebRole: 'owner-console',
   FactoryRole: 'company-operations', OwnerRole: 'owner-api', ManagerRole: 'employee-api',
@@ -237,6 +238,12 @@ export function synthHosted(config, provenance, outdir) {
       .map(key => ['factory:' + key, tags.Hosted['factory:' + key]])),
     'factory:source-repo': projectsRepo, 'factory:repo-name': projectsRepo.split('/')[1], ...projects.tags,
   };
+  // Only a reference enters the worker and owner API. CloudFormation never
+  // supplies a value and ordinary releases preserve any owner-managed version.
+  Object.assign(tags.EmployeeCheckout, projects.tags, {'perottino:checkout':'shared'});
+  const checkout = retain(resource('EmployeeCheckout','SecretsManager::Secret',{
+    Name:projects.checkoutSecretName, Description:'Owner-supplied payment method shared by company employees',
+  }));
   const guarded = grants => [...grants,...existingGuards(projectOptions,grants)];
   const projectRuntime = role('ProjectRuntimeRole', lambda, guarded(projects.runtimeStatements));
   const applications = applicationRoleAccess({...projectOptions, ...projects}).map(spec => {
@@ -281,6 +288,7 @@ export function synthHosted(config, provenance, outdir) {
         PEROTTINO_PROJECT_BALANCER_PREFIX: projectBalancerPrefix({...projectOptions, ...projects}),
         PEROTTINO_PROJECT_RDS_PREFIX: projectDatabasePrefix(scope),
         PEROTTINO_PROJECT_SECRET_PREFIX: '/factory/'+scope+'/projects/',
+        PEROTTINO_PAYMENT_SECRET_ARN: checkout.ref,
         PEROTTINO_PROJECT_RUNTIME_ROLE_ARN: arn(projectRuntime), PEROTTINO_PROJECT_AWS_TAGS: JSON.stringify(workloadTags),
         ...roleEnv(applications),
         ...modelSettings, PEROTTINO_BROWSER_VIA_BROKER:'1' }).map(([Name, Value]) => ({ Name, Value })),
@@ -348,6 +356,7 @@ export function synthHosted(config, provenance, outdir) {
   ];
   const ownerRole = role('OwnerRole',lambda,[
     ...apiAccess,gate(true),
+    allow('secretsmanager:DescribeSecret',checkout.ref),
     {...allow(['secretsmanager:CreateSecret','secretsmanager:TagResource'],paymentSecrets),Condition:paymentSetupTags},
     ...(config.bedrockCatalog ? [{...allow(['bedrock:ListFoundationModels','bedrock:ListInferenceProfiles'],'*'),
       Condition:{StringEquals:{'aws:RequestedRegion':region}}}] : []),
@@ -372,6 +381,7 @@ export function synthHosted(config, provenance, outdir) {
   const factory = fn('FactoryFn', 'src/factory.handler', factoryRole, factoryConfig, 240);
   const owner = fn('OwnerFn', 'src/factory.owner', ownerRole, {
     ...factoryConfig,
+    PEROTTINO_PAYMENT_SECRET_ARN: checkout.ref,
     PEROTTINO_OWNER_RUNTIME:config.employeeRuntime ?? 'legacy',
     PEROTTINO_INTEGRATIONS:JSON.stringify({
       writer:Boolean(gitSecret),reviewer:reviewerSecret?'slot':false,
@@ -457,6 +467,7 @@ export function synthHosted(config, provenance, outdir) {
   new CfnOutput(stack, 'ProjectBucketPrefix', { value: projects.bucketPrefix });
   new CfnOutput(stack, 'ProjectRuntimeRoleArn', { value: arn(projectRuntime) });
   new CfnOutput(stack, 'CompanyLogGroup', { value: logs.ref });
+  new CfnOutput(stack, 'EmployeeCheckoutSecretArn', {value:checkout.ref});
   new CfnOutput(stack, 'OperationsDashboard', { value: dashboard.ref });
   new CfnOutput(stack, 'ResidentFailureAlarmName', { value: alarm.ref });
   for (const [id, value] of Object.entries({ Url: publicOrigin + '/chat', HostedBrokerRoleArn:arn(managerRole),

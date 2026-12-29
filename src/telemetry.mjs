@@ -55,7 +55,7 @@ const commandNames = new Set([
   'reorg.list','reorg.get','reorg.propose','reorg.decide','reorg.apply',
   'project.create','project.list','project.get','project.history',
   'project.attach','project.handoff','project.merge.confirm','project.commit','project.snapshot','project.review','project.merge','project.review.status',
-  'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup',
+  'payment.request','payment.get','payment.list','payment.approve','payment.decline','payment.revoke','payment.setup','payment.shared',
   'mail.list','mail.get','mail.claim','mail.finish','mail.release','mail.send','mail.reply','memory.save',
   'mail.trust.get','mail.trust.add','mail.trust.revoke',
   'deliveries.claim','deliveries.ack','deliveries.stage','deliveries.release','activity.list','admin.activity',

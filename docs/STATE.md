@@ -4,9 +4,9 @@ Iteration: 035-employee-spending
 
 Phase: build
 
-Updated: 2026-12-29T03:23Z
+Updated: 2026-12-29T13:14Z
 
-Next: Await rollout authorization for 035. Keep the company suspended. The calculator assessment and the $30 warning belong to 034 and remain on hold.
+Next: Verify the retained employee payment method in 035 and review rollout scope. Keep the company suspended. The calculator assessment and the $30 warning belong to 034 and remain on hold.
 
 ## Active work
 

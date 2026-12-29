@@ -125,6 +125,7 @@ function checkProductGuidance(guidance) {
 function checkPurchaseGuidance(text,chief) {
   assert.match(text,/appointed CFO by DM or internal email.*total including fees, currency/);
   assert.match(text,/direct approval.*before accessing.*No self-approval.*payment\.request only asks the owner for enrollment/);
+  assert.match(text,/PEROTTINO_PAYMENT_SECRET_ARN only after approval.*never create a replacement/);
   assert.match(text,/Stop if unsafe or declined.*fresh approval.*reconcile uncertain charges/);
   assert.match(text,/If appointed CFO.*approve or decline.*track receipts.*owner’s direct approval instead/);
   assert.doesNotMatch(text,/A chat reply never grants approval/);

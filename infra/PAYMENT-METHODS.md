@@ -7,12 +7,20 @@ The CEO hires a CFO on the first real spending need if nobody holds the role. Em
 ### Owner setup
 
 1. Confirm the issuer and merchant permit the intended company use, including automated checkout. Prefer a restricted provider token or virtual card with issuer controls. A prepaid Visa may work for eligible purchases. Check restrictions on recurring charges, verification, fees and holds before relying on it. Keep it separate from personal or bank credentials and disable automatic replenishment if available.
-2. Start with a synthetic method and a test merchant. For employee use, designate a dedicated Secrets Manager secret in the existing shared project namespace. For example, append `finance/checkout` to the task's `PEROTTINO_PROJECT_SECRET_PREFIX` and use the deployment's `PEROTTINO_PROJECT_AWS_TAGS`. Omit application access tags. An employee can prepare the [empty slot](WORKSPACE.md#when-the-owner-needs-to-supply-a-credential). Only the owner enters the value. Never store the card security code. Do not copy an owner enrollment into this space.
-3. In **Settings → Guidance → Operating instructions**, give the company the approved method reference, scope and limits. Keep all values in Secrets Manager. Include any directions the CEO should pass to the CFO. After appointment, you can address additional guidance to that individual. Test-mode example follows.
+2. Once the hosted release is installed, open **Settings → Payment methods → Shared checkout**. The stack creates one empty secret for the company. No employee request or separate enrollment is required. If it shows **Not deployed** or **Status unavailable**, check the deployment before proceeding. Never create a substitute.
+3. Choose **Open in Secrets Manager** and use an authorized AWS identity to set a restricted token compatible with the checkout. Start with a test merchant and a synthetic method. Only the owner should set or rotate the value. Never store a card security code or copy a private enrollment into this space.
+4. Choose **Refresh status** in the portal. **Empty** means no current version. **Value stored** means a version has the `AWSCURRENT` stage. The portal cannot verify the value, balance, merchant compatibility or authorization to spend.
+5. In **Settings → Guidance → Operating instructions**, set scope and limits. Keep all credentials in Secrets Manager. Give the CEO guidance to pass to the CFO.
 
-> Use only the test merchant and the simulated method at the project secret suffix finance/checkout. CFO, approve a one-time order only if it is necessary for the brief, within the test budget and still unpaid. Send recurring charges and exceptions to me. Reconcile each receipt with its approval. No live purchases.
+> Use the shared test method at the test merchant only. CFO, approve a one-time order only if it is necessary for the brief, within the test budget and still unpaid. Send recurring charges and exceptions to me. Reconcile each receipt with its approval. No live purchases.
 
-**Shared access matters.** Every employee using the shared role, including code they run, can read or change a shared project method before approval. No title, chat message or revocation changes IAM. If sharing is unsuitable, keep the method private and complete checkout yourself. A token still needs a compatible merchant integration. Rotate or disable a method at its provider to withdraw spending power.
+**Shared access matters.** Every employee and code running under the worker role can read the method before CFO approval. An explicit deny prevents that role from changing this secret. CFO decisions guide behavior. To withdraw spending power, revoke the method at its provider. If sharing is unsuitable, keep the method private and complete checkout yourself.
+
+### Hosted lifecycle
+
+The [hosted stack](hosted.mjs) creates `EmployeeCheckout` at `/factory/<scope>/projects/finance/checkout` without a value or generator. The `EmployeeCheckoutSecretArn` output and `PEROTTINO_PAYMENT_SECRET_ARN` in the owner API and employee tasks contain only the exact ARN. The owner-only `payment.shared` operation calls `DescribeSecret` and checks that ARN, name, region, account, deletion state and tags. Both `factory:s` and `perottino:assessment` must match the scope. Require `perottino:purpose=project-workload` and `perottino:checkout=shared` and omit `perottino:application`.
+
+Ordinary releases preserve the owner's value. CloudFormation retains the secret on removal or replacement. Before reinstalling, reconcile any retained name and import the verified resource where needed. Creating the same name again fails. [Secrets Manager charges](https://aws.amazon.com/secrets-manager/pricing/) include storage from creation, even while empty or retained, plus API calls.
 
 ### Example handoff
 
@@ -22,12 +30,12 @@ The CEO hires a CFO on the first real spending need if nobody holds the role. Em
 
 ## Owner enrollment
 
-**Settings → Payment methods** tracks owner approval and enrollment metadata separately. It does not contact a CFO, grant the employee secret access or authorize a specific order. The portal and employee CLI have no checkout operation.
+**Settings → Payment methods → Payment method requests** tracks owner approval and enrollment metadata separately. It does not contact a CFO, grant the employee secret access or authorize a specific order. The portal and employee CLI have no checkout operation.
 
 ### Request and enrollment
 
 1. An employee calls `payment.request` with `reason` and, for a project expense, `projectId`. Credentials belong directly in Secrets Manager. The requester sees their own requests through `payment.list` and `payment.get`. Staff cannot approve requests or inspect someone else's payment metadata.
-2. The owner opens the request and chooses **Approve request** or **Decline request**. An approved request starts with an empty enrollment. **Create secret slot** creates a single tagged secret under the account and region of this deployment. Only this owner action can provision a slot.
+2. The owner opens the request and chooses **Approve request** or **Decline request**. An approved request starts with an empty enrollment. **Create secret slot** creates a single tagged secret under the account and region of this deployment. The optional template below can also provision this private enrollment.
 3. Choose **Open in Secrets Manager**, then set the current value using an appropriately scoped AWS operator identity. Use a provider-issued payment-method token. The owner can refresh the request to check enrollment. The platform checks for the **AWSCURRENT** version using `DescribeSecret`.
 4. **Revoke access** withdraws the platform's approval and removes the enrollment reference from the employee's response. A declined or revoked request is terminal. An owner who also wants to invalidate the payment method at its provider must do so there. The AWS secret is retained for owner-controlled rotation or cleanup.
 
@@ -41,7 +49,7 @@ A pre-provisioned installation can create the same empty slot with [payment-meth
 
 ## Local verification
 
-The scripted employee tests cover appointment, direct approval, simulated receipt and a second, declined request over both DM and internal email. Identity-policy tests distinguish the shared project secret from protected enrollment. These tests exercise no real model, merchant or credential. Before any live purchase, verify the intended checkout in test mode, including a decline, a changed total, an interrupted confirmation without a double charge and a review of evidence for leaks.
+The local portal shows **Local simulation** for shared checkout. The scripted employee tests cover appointment, direct approval, simulated receipt and a second, declined request over both DM and internal email. Identity-policy tests distinguish the shared project secret from protected enrollment. These tests exercise no real model, merchant or credential. Before any live purchase, verify the intended checkout in test mode, including a decline, a changed total, an interrupted confirmation without a double charge and a review of evidence for leaks.
 
 For owner enrollment, the regular local server uses an empty directory marker under `DATA_DIR/payment-enrollments`. The owner can approve a request and choose **Simulate enrollment**. The requester sees a simulated enrollment through their usual employee tools. Tests use dummy metadata and verify the broker sends only empty secret creation and metadata inspection commands.
 

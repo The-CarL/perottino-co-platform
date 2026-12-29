@@ -29,3 +29,9 @@ In a separate local rehearsal, a temporary version of each scripted handoff ran 
 Open checks include a hosted release, independent model decisions on a real brief and the selected provider's sandbox with issuer terms confirmed and a changed price. No live purchase is authorized. The shared role cannot limit access to the requester. The model may duplicate a hire or miss a decision. A script cannot establish reliable judgment.
 
 [034's calculator assessment](../034-employee-ownership/assessment.md) remains planned. No live charge, hire, email or deployment is part of this work.
+
+## 29 December 2026 · First-class payment method
+
+Carlo asked for a platform-managed slot that he can populate without waiting for an employee request. Continue feature 5 in this iteration. Reserve one empty retained Secrets Manager secret per installation at the previously suggested project path. An owner sees its setup status and opens Secrets Manager from the existing Payment methods screen. Keep old owner enrollments separate. No value, generated credential, purchase, new service or approval workflow belongs in the stack.
+
+The employee role already has read access to shared project methods. Once the slot belongs to the platform, restrict worker access to metadata and reading this method. Keep the owner in control of writes and rotation. Keep direct finance decisions in employee correspondence. Verify new and existing deployments, exact role permissions, protection against modification, owner-only status and preservation on upgrades. A verified deployment and a real purchase need separate evidence. The initial guidance-only build above did not provision this secret.

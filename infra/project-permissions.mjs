@@ -43,6 +43,7 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
   if (prefix.length >= 64) throw new Error('Choose a shorter project deployment namespace for Lambda.');
   const installation = digest([account, region, scope].join('/')).slice(0, 12);
   const bucketPrefix = names.label('app') + '-' + installation + '-';
+  const checkoutSecretName = '/factory/'+scope+'/projects/finance/checkout';
   const tags = { 'factory:s': scope, 'perottino:assessment': scope, 'perottino:purpose': 'project-workload' };
   const request = keyed('RequestTag', tags);
   const existing = keyed('ResourceTag', tags);
@@ -124,6 +125,10 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     const destinations = Map.groupBy(passes, s=>s.Condition.StringEquals['iam:PassedToService']);
     return [
       ...workerTagGuards(tags),
+      // The platform reserves one owner-maintained method. Match only the
+      // six-character suffix added by Secrets Manager, never other project names.
+      {Effect:'Deny',NotAction:['secretsmanager:DescribeSecret','secretsmanager:GetSecretValue'],
+        Resource:'arn:aws:secretsmanager:'+region+':'+account+':secret:'+checkoutSecretName+'-??????'},
       {Effect:'Deny',Action:'iam:PassRole',NotResource:passes.flatMap(s=>s.Resource)},
       ...Array.from(destinations, ([service, rules]) => ({
         Effect:'Deny',Action:'iam:PassRole',Resource:rules.flatMap(s=>s.Resource),
@@ -218,7 +223,7 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
       '*',{'ForAnyValue:StringEqualsIgnoreCase':{'aws:TagKeys':Object.keys(tags)}}),
     deny([...(projectDns?.nativeRecords || projectDns?.protectedRecords !== undefined ? [] : ['route53:Change*']),'route53:Delete*','route53:Create*','route53:Update*','route53domains:*','route53resolver:*'], '*'),
   ];
-  return { prefix, bucketPrefix, tags, runtimeData: [...ddbData, ...objects, ...messages], artifacts: objects, runtimeStatements, workerStatements, inspection, storage, services, publicApi };
+  return { prefix, bucketPrefix, tags, checkoutSecretName, runtimeData: [...ddbData, ...objects, ...messages], artifacts: objects, runtimeStatements, workerStatements, inspection, storage, services, publicApi };
 }
 
 // Merge only along one axis with every other field identical. Merging both

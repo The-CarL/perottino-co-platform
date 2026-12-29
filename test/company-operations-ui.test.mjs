@@ -36,6 +36,59 @@ async function ownerPortal(t,company) {
   return {origin,page,errors,button,fits};
 }
 
+test('Payment methods separates shared checkout metadata from private requests, including after a failed refresh',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const people=[{id:'ceo',name:'Lee',handle:'lee',role:'Chief',desiredState:'active'}];
+  const store={listEmployees:()=>people,employee:id=>people.find(person=>person.id===id)};
+  const name='/factory/'+'x'.repeat(60)+'/projects/finance/checkout';
+  const consoleUrl='https://us-east-1.console.aws.amazon.com/secretsmanager/secret?name='+encodeURIComponent(name)+'&region=us-east-1';
+  let state='awaiting_value';
+  const paymentSlots={shared:async()=>({state,name,consoleUrl})};
+  const company=createCompanyService({records,store,adapters:{paymentSlots}});
+  await company.execute('ceo','payment.request',{requestId:'office',reason:'Print supplies'});
+  const {page,origin,button,errors,fits}=await ownerPortal(t,company);
+  const calls=[];
+  await page.route('**/api/company/payment.shared',route=>{
+    calls.push(route.request().postDataJSON());
+    if (state==='error') return route.fulfill({status:503,json:{error:'Private diagnostic'}});
+    return route.fallback();
+  });
+  await page.goto(origin+'/chat#settings?tab=payments');
+  const shared=page.locator('section.panel').filter({hasText:'Shared checkout'});
+  const link=shared.getByRole('link',{name:'Open in Secrets Manager'});
+  await shared.getByText('Empty',{exact:true}).waitFor();
+  await shared.getByText(name,{exact:true}).waitFor();
+  assert.equal(await link.getAttribute('href'),consoleUrl);
+  assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
+  assert.match(await shared.innerText(),/Every employee can read this secret before CFO approval. Only the owner should set or rotate it/);
+  assert.equal(await shared.locator('input,textarea').count(),0);
+  await fits();
+  await page.setViewportSize({width:375,height:812});
+  for (const [step,label] of [['configured','Value stored'],['error','Status unavailable'],
+    ['unprovisioned','Not deployed'],['local','Local simulation']]) {
+    state=step;
+    await button('Refresh status').click();
+    await shared.getByText(label,{exact:true}).waitFor();
+    await fits();
+    if (step==='configured') {
+      await link.waitFor();
+      assert.match(await shared.innerText(),/does not verify the payment method or authorize a purchase/);
+    } else {
+      assert.equal(await link.count(),0);
+      assert.ok(!(await shared.innerText()).includes(name));
+    }
+    if (step==='error') {
+      assert.ok(!(await page.locator('body').innerText()).includes('Private diagnostic'));
+      await button(/Print supplies/).click();
+      await button('Approve request').waitFor();
+      await page.keyboard.press('Escape');
+    }
+  }
+  assert.deepEqual(calls,[{},{},{},{},{}]);
+  assert.deepEqual(errors,[]);
+});
+
 test('owner can explicitly enroll and revoke a trusted direct mailbox from Settings',async t=>{
   const records=makeSqliteRecords({filename:':memory:'});
   t.after(()=>records.close());

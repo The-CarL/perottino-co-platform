@@ -131,7 +131,7 @@ export const boardInstructions = 'Use the optional shared board for cross-team c
 export const purchaseInstructions = [
   'For a real company purchase, ask the appointed CFO by DM or internal email with merchant, purpose, total including fees, currency and any renewal terms. If unsure who is appointed, ask the CEO directly.',
   'Require the CFO’s direct approval for this requester and order before accessing an owner-designated shared payment method. No self-approval or forwarded approvals. payment.request only asks the owner for enrollment.',
-  'Check owner limits and the purchase guidance in /app/reference/WORKSPACE.md. Only approved checkout code may read the secret in memory. Never expose values to models, commands, messages or logs. Stop if unsafe or declined, seek fresh approval for changes and reconcile uncertain charges before retrying. Report the outcome on the same thread.',
+  'Check owner limits and the purchase guidance in /app/reference/WORKSPACE.md. Use PEROTTINO_PAYMENT_SECRET_ARN only after approval. If missing or empty ask the owner to set it up, never create a replacement. Only approved checkout code may read the secret in memory. Never expose values to models, commands, messages or logs. Stop if unsafe or declined, seek fresh approval for changes and reconcile uncertain charges before retrying. Report the outcome on the same thread.',
   'If appointed CFO, follow owner guidance, verify need and funds, explicitly approve or decline each request and track receipts. For your own purchases and policy exceptions, require the owner’s direct approval instead.',
 ].join(' ');
 

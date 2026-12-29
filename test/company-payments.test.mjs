@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {SecretsManagerClient} from '@aws-sdk/client-secrets-manager';
+import {hostedAdapters} from '../src/company-adapters.mjs';
 import {makeSqliteRecords} from '../src/foundation-records.mjs';
 import {createCompanyService} from '../src/company-service.mjs';
 import {createPayments} from '../src/company-payments.mjs';
@@ -47,6 +49,7 @@ test('employees request and track methods privately; owner decisions and local e
   const slots=localPaymentSlots(join(dir,'payment-enrollments'));
   const service=()=>createCompanyService({records,store:{employee:async id=>known.get(id)},adapters:{paymentSlots:slots}}).execute;
   let call=service();
+  assert.deepEqual(await call('owner','payment.shared'),{method:{state:'local'}});
   const reason='Subscription for bookkeeping reports.';
   const {request}=await call('cfo','payment.request',{reason,requestId:'books'});
   const paymentId=request.id;
@@ -123,4 +126,63 @@ test('hosted enrollment provisions an empty slot and reads only the expected tag
   foreign=true;await assert.rejects(provider.describe(row),{status:409});
   await assert.rejects(provider.prepare({...row,projectId:'../other'}),{status:400});
   assert.ok(calls.every(x=>['CreateSecretCommand','DescribeSecretCommand'].includes(x)));
+});
+
+const scope='example-dev', region='us-east-1', account='123456789012';
+const name='/factory/'+scope+'/projects/finance/checkout';
+const sharedArn='arn:aws:secretsmanager:'+region+':'+account+':secret:'+name+'-Ab12xy';
+const tags=[{Key:'factory:s',Value:scope},{Key:'perottino:assessment',Value:scope},
+  {Key:'perottino:purpose',Value:'project-workload'},{Key:'perottino:checkout',Value:'shared'}];
+
+test('owner checks the deployed shared method before any request, without handling the value',async t=>{
+  const records=makeSqliteRecords({filename:':memory:'});
+  t.after(()=>records.close());
+  const calls=[];
+  const result={Name:name,ARN:sharedArn,Tags:[...tags,{Key:'Name',Value:'internal-label'}],Description:'internal note'};
+  t.mock.method(SecretsManagerClient.prototype,'send',async command=>{
+    calls.push([command.constructor.name,command.input]);
+    return result;
+  });
+  const adapters=hostedAdapters({AWS_REGION:region,PEROTTINO_SCOPE:scope,PEROTTINO_COST_ACCOUNT:account,
+    PEROTTINO_PAYMENT_SECRET_ARN:sharedArn});
+  const {execute}=createCompanyService({records,store:{employee:id=>({id,desiredState:'active'})},adapters});
+  for (const actor of ['ceo','cfo']) await assert.rejects(execute(actor,'payment.shared'),{status:403});
+  assert.ok(!capabilitiesFor({kind:'task',agent:{id:'ceo'}}).includes('payment.shared'));
+  for (const input of [{secretArn:sharedArn},{paymentId:'other'},{requestId:'new'},{value:'test'}])
+    await assert.rejects(execute('owner','payment.shared',input),{status:400});
+  assert.equal(calls.length,0);
+  const consoleUrl='https://us-east-1.console.aws.amazon.com/secretsmanager/secret?name='+encodeURIComponent(name)+'&region=us-east-1';
+  for (const [state,stages] of [['awaiting_value',undefined],['awaiting_value',['AWSPENDING']],['configured',['AWSCURRENT']],['awaiting_value',['AWSPREVIOUS']]]) {
+    result.VersionIdsToStages=stages && {example:stages};
+    assert.deepEqual(await execute('owner','payment.shared'),{method:{state,name,consoleUrl}});
+  }
+  assert.deepEqual(calls,Array(4).fill(['DescribeSecretCommand',{SecretId:sharedArn}]));
+  assert.deepEqual((await execute('owner','payment.list')).requests,[]);
+  assert.deepEqual((await records.list('company-events')).items,[]);
+});
+
+test('shared method metadata fails closed for missing, foreign, deleted or replaced secrets',async()=>{
+  let reply,reads=0;
+  const client={async send(){
+    reads++;
+    if (reply instanceof Error) throw reply;
+    return reply;
+  }};
+  const lookup=(arn)=>hostedPaymentSlots({account,region,scope,sharedArn:arn,client}).shared();
+  assert.deepEqual(await lookup(undefined),{state:'unprovisioned'});
+  for (const arn of [sharedArn.replace(account,'000000000000'),sharedArn.replace(region,'us-west-2'),
+    sharedArn.replace(scope,'other'),sharedArn.replace(name,name+'-copy'),sharedArn+'x'])
+    assert.deepEqual(await lookup(arn),{state:'unavailable'});
+  assert.equal(reads,0);
+  const current={ARN:sharedArn,Name:name,Tags:tags,VersionIdsToStages:{example:['AWSCURRENT']}};
+  for (const patch of [{DeletedDate:new Date()},{ARN:sharedArn.slice(0,-6)+'XYZ987'},{Name:'other'},
+    ...tags.map(tag=>({Tags:tags.filter(t=>t!==tag)})),
+    {Tags:[...tags,{Key:'perottino:application',Value:'app'}]}]) {
+    reply={...current,...patch};
+    assert.deepEqual(await lookup(sharedArn),{state:'unavailable'});
+  }
+  reply=Object.assign(Error('private provider details'),{name:'ResourceNotFoundException'});
+  assert.deepEqual(await lookup(sharedArn),{state:'unprovisioned'});
+  reply.name='AccessDeniedException';
+  assert.deepEqual(await lookup(sharedArn),{state:'unavailable'});
 });

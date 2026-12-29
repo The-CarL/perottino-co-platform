@@ -8,7 +8,7 @@ const employeeRequests = actor => 'payment:employee#' + actor;
 const decisions = { 'payment.approve': 'approved', 'payment.decline': 'declined', 'payment.revoke': 'revoked' };
 const fields = {
   'payment.request': ['projectId', 'reason'], 'payment.list': ['limit', 'after'],
-  'payment.get': ['paymentId'], 'payment.setup': ['paymentId'],
+  'payment.get': ['paymentId'], 'payment.setup': ['paymentId'], 'payment.shared': [],
   'payment.approve': ['paymentId'], 'payment.decline': ['paymentId'], 'payment.revoke': ['paymentId'],
 };
 const clean = ({pk, sk, version, ...value}) => value;
@@ -37,7 +37,7 @@ export function createPayments({records, projects, slots}) {
   async function execute(actor,op,input) {
     const allowed = Object.hasOwn(fields,op) && fields[op];
     insist(allowed,404,'Unknown payment operation.');
-    insist(Object.keys(input).every(key => key==='requestId' || allowed.includes(key)),400,'Unsupported payment request field.');
+    insist(Object.keys(input).every(key => (key==='requestId' && op!=='payment.shared') || allowed.includes(key)),400,'Unsupported payment request field.');
     const owner = actor==='owner';
     if (op==='payment.request') return request(actor,input);
     if (op==='payment.list') {
@@ -49,6 +49,10 @@ export function createPayments({records, projects, slots}) {
     }
 
     if (op!=='payment.get') insist(owner,403,'Owner access required.');
+    if (op==='payment.shared') {
+      try { return {method:await slots.shared()}; }
+      catch { return {method:{state:'unavailable'}}; }
+    }
     const id = input.paymentId;
     insist(typeof id==='string' && paymentIdFormat.test(id),400,'Invalid payment request ID.');
     const row = await records.get(requests,id);

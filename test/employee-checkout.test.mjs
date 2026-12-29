@@ -20,6 +20,7 @@ function configure(t, values) {
 }
 
 const deploymentInputs = {
+  PEROTTINO_PAYMENT_SECRET_ARN:'fixture-shared-method-reference',
   PEROTTINO_PROJECT_RUNTIME_ROLE_ARN:'fixture-lambda',
   PEROTTINO_PROJECT_ROLE_POLICY_ARN:'fixture-role-policy',
   PEROTTINO_PROJECT_ROLE_BOUNDARY_ARN:'fixture-role-boundary',

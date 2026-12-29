@@ -66,7 +66,7 @@ test('one explicitly bootstrapped CEO uses standalone employee tasks with durabl
   assert.equal(table.StreamSpecification, undefined);
   for (const policy of ['DeletionPolicy', 'UpdateReplacePolicy']) {
     const retained = Object.keys(r).filter(id => r[id][policy] === 'Retain').sort();
-    assert.deepEqual(retained, ['CorporateFiles','Logs', 'State', 'WorkerTask']);
+    assert.deepEqual(retained, ['CorporateFiles', 'EmployeeCheckout', 'Logs', 'State', 'WorkerTask']);
   }
   assert.equal(r.WorkerTask.Properties.Family, 'perottino-co-example-employee-worker');
   const bootstrap = r.ResidentCompany;
@@ -527,6 +527,46 @@ test('browser authorization stays with the owner and employee broker across conf
   assert.ok(!actions(r,'FactoryRole').includes('bedrock-agentcore:StartBrowserSession'));
   for (const role of ['OwnerRole','ManagerRole']) assert.ok(actions(r,role).includes('bedrock-agentcore:StartBrowserSession'));
   for (const fn of ['OwnerFn','ManagerFn']) assert.equal(props(r,fn).Environment.Variables.PEROTTINO_BROWSER_MONTHLY_MINUTES,undefined);
+});
+
+test('employee checkout retains one empty slot and limits the worker and owner API to their respective reads',t=>{
+  const c=sample();
+  const {Resources:r,Outputs}=render(t,c).template;
+  const method=r.EmployeeCheckout;
+  assert.deepEqual(Object.values(r).filter(item=>item.Type==='AWS::SecretsManager::Secret'),[method]);
+  const {Name,Tags}=method.Properties;
+  assert.deepEqual(Object.keys(method.Properties).sort(),['Description','Name','Tags']);
+  const tags=Object.fromEntries(Tags.map(({Key,Value})=>[Key,Value]));
+  const scope=tags['factory:s'];
+  assert.equal(Name,'/factory/'+scope+'/projects/finance/checkout');
+  assert.equal(tags['perottino:assessment'],scope);
+  assert.equal(tags['perottino:purpose'],'project-workload');
+  assert.equal(tags['perottino:checkout'],'shared');
+  assert.ok(!Object.hasOwn(tags,'perottino:application'));
+  const binding={Ref:'EmployeeCheckout'};
+  assert.deepEqual(Outputs.EmployeeCheckoutSecretArn.Value,binding);
+  const [worker]=props(r,'WorkerTask').ContainerDefinitions;
+  assert.deepEqual(worker.Environment.find(v=>v.Name==='PEROTTINO_PAYMENT_SECRET_ARN').Value,binding);
+  assert.ok(!JSON.stringify(worker.Secrets??[]).includes('EmployeeCheckout'));
+  const {can}=employee(c,r);
+  const resource='arn:aws:secretsmanager:'+c.region+':'+c.account+':secret:'+Name+'-Ab12Cd';
+  const ctx=Object.fromEntries(Object.entries(tags).map(([key,value])=>['aws:ResourceTag/'+key,value]));
+  for (const action of ['GetSecretValue','DescribeSecret']) assert.ok(can('secretsmanager:'+action,resource,ctx),action);
+  for (const action of ['CreateSecret','PutSecretValue','UpdateSecretVersionStage','DeleteSecret','TagResource','PutResourcePolicy']) {
+    assert.ok(!can('secretsmanager:'+action,resource,ctx),action);
+  }
+  for (const [id,item] of Object.entries(r)) {
+    if (item.Type==='AWS::IAM::Role') {
+      const pinned=grants(r,id).filter(s=>JSON.stringify(s).includes('EmployeeCheckout'));
+      assert.deepEqual(pinned,id==='OwnerRole'?[{Effect:'Allow',Action:'secretsmanager:DescribeSecret',Resource:binding}]:[],id);
+    }
+    if (item.Type==='AWS::Lambda::Function') assert.deepEqual(item.Properties.Environment.Variables.PEROTTINO_PAYMENT_SECRET_ARN,
+      id==='OwnerFn'?binding:undefined,id);
+  }
+  // An image change, migration naming, or a bootstrap change must not create another slot.
+  const next=render(t,{...c,existingDeployment:true,workerImage:c.workerImage.slice(0,-64)+'c'.repeat(64),bootstrapCeo:false}).template;
+  assert.deepEqual(next.Resources.EmployeeCheckout,method);
+  assert.equal(JSON.stringify(next).includes('resolve:secretsmanager:'),false);
 });
 
 test('only the company broker can prepare scoped payment slots, with no credential value permissions',t=>{

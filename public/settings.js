@@ -629,13 +629,54 @@ async function effectiveSettingsDialog(employeeId) {
     })) : sectionNote('No additional operating instructions.'),
     el('h3',{},'Employee preferences'),preferenceList(own.preferences,'No employee preferences saved.'));
 }
+const sharedMethodStates = {
+  awaiting_value: ['Empty', 'waiting', 'Add a restricted provider token in AWS Secrets Manager. Never store a card security code.'],
+  configured: ['Value stored', 'running', 'This status confirms storage only. It does not verify the payment method or authorize a purchase.'],
+  unprovisioned: ['Not deployed', 'waiting', 'The shared secret is missing from this installation. Check the platform deployment.'],
+  unavailable: ['Status unavailable', 'blocked', 'Could not verify the shared secret. Refresh to check again.'],
+  local: ['Local simulation', 'standby', 'This local environment has no live payment credential.'],
+};
+
 async function paymentsPage(body, token) {
-  const requests = await collect('payment.list', 'requests');
-  if (revision !== token) return;
-  requests.sort((a, b) => (a.status !== 'requested') - (b.status !== 'requested') || b.createdAt.localeCompare(a.createdAt));
-  body.append(panel('Payment method requests', resourceList(requests, request =>
-    rowChoice(nameOf(request.employeeId), request.reason, () => paymentDialog(request.id), status(request.status)),
-    'No employees have requested a payment method.')));
+  const details = el('div', {'aria-live':'polite'});
+  const refresh = btn('Refresh status', loadMethod);
+  const requests = el('div', {}, empty('Loading requests…'));
+  body.append(
+    panel('Shared checkout', el('div', {class:'ops-body'}, details,
+      el('p', {}, el('strong', {}, 'Shared access. '),
+        'Every employee can read this secret before CFO approval. Only the owner should set or rotate it.')),
+      refresh),
+    panel('Payment method requests', el('div', {},
+      el('div', {class:'ops-body'}, 'Only the owner can access these credentials. Approval here covers enrollment only.'),
+      requests)),
+  );
+
+  async function loadMethod() {
+    refresh.disabled = true;
+    details.replaceChildren(sectionNote('Checking status…'));
+    const method = await api('payment.shared').then(result => result.method).catch(() => null);
+    if (revision !== token) return;
+    const [title, tone, note] = Object.hasOwn(sharedMethodStates, method?.state)
+      ? sharedMethodStates[method.state] : sharedMethodStates.unavailable;
+    const hosted = ['awaiting_value','configured'].includes(method?.state) && method.name && method.consoleUrl;
+    details.replaceChildren(
+      el('div', {class:'actions'}, el('span', {class:'badge '+tone}, title),
+        hosted ? webLink(method.consoleUrl, 'Open in Secrets Manager') : null),
+      ...(hosted ? [facts([['Secret name', el('code', {}, method.name)]])] : []),
+      sectionNote(note),
+    );
+    refresh.disabled = false;
+  }
+  async function loadRequests() {
+    const rows = await collect('payment.list', 'requests').catch(() => null);
+    if (revision !== token) return;
+    if (!rows) return requests.replaceChildren(empty('Payment method requests are unavailable.'));
+    rows.sort((a, b) => (a.status !== 'requested') - (b.status !== 'requested') || b.createdAt.localeCompare(a.createdAt));
+    requests.replaceChildren(resourceList(rows, request =>
+      rowChoice(nameOf(request.employeeId), request.reason, () => paymentDialog(request.id), status(request.status)),
+      'No employees have requested a payment method.'));
+  }
+  await Promise.all([loadMethod(), loadRequests()]);
 }
 
 const enrollmentLabels = {

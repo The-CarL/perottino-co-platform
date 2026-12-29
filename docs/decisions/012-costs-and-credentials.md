@@ -25,7 +25,9 @@ The owner clarified [feature 14](../FEATURES.md#feature-14). The employee prepar
 
 [035](../iterations/035-employee-spending/design.md) applies the [staffing decision](005-staffing.md) to finance. The first genuine need prompts the CEO to check for a finance owner and hire one if absent. The requester and CFO use a DM or internal mail for a specific decision and a sanitized receipt. The owner supplies the terms through operating instructions. This needs no predefined position, scheduled check, payment service or hiring trigger outside the employee session.
 
-This replaces the proposed requester-only secret release for the MVP. Every employee can read or change a [shared project method](../../infra/PAYMENT-METHODS.md#owner-setup) before any decision. A CFO reply guides behavior. Provider controls constrain actual use. Keep owner enrollment private. Where sharing is unsuitable the owner retains checkout. If exclusive retrieval becomes necessary, revisit the identity and credential design before claiming that guarantee.
+The owner wants [shared checkout](../../infra/PAYMENT-METHODS.md#owner-setup) available on installation. The hosted stack provisions one empty, retained secret. The owner sets or rotates it in Secrets Manager and checks version status in the portal. Employees never prepare a replacement. Private enrollment remains separate.
+
+Every employee can read this method before any decision. An explicit deny blocks worker changes to this one secret. A CFO reply guides behavior. Provider controls constrain actual use. Where sharing is unsuitable the owner retains checkout. If exclusive retrieval becomes necessary, revisit the identity and credential design before claiming that guarantee.
 
 ## Verification and open questions
 

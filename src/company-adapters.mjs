@@ -47,7 +47,10 @@ export function hostedAdapters(env=process.env) {
       ecs: aws + '/ecs/v2/clusters/' + encodeURIComponent(cluster) + '/tasks?region=' + region,
     };
   }
-  return {...config,nativeAuthoring:true,costReport:costExplorerReport({scope:env.PEROTTINO_SCOPE,account:env.PEROTTINO_COST_ACCOUNT}),paymentSlots:env.PEROTTINO_SCOPE && env.AWS_REGION ? hostedPaymentSlots({scope:env.PEROTTINO_SCOPE,region:env.AWS_REGION,label:env.PEROTTINO_PAYMENT_SLOT_LABEL}) : null,
+  const account=env.PEROTTINO_COST_ACCOUNT;
+  return {...config,nativeAuthoring:true,costReport:costExplorerReport({scope,account}),
+    paymentSlots:scope && region ? hostedPaymentSlots({scope,region,account,
+      label:env.PEROTTINO_PAYMENT_SLOT_LABEL,sharedArn:env.PEROTTINO_PAYMENT_SECRET_ARN}) : null,
     blobs:env.PEROTTINO_FILES_BUCKET && s3Blobs(env.PEROTTINO_FILES_BUCKET),
     git:createRemoteProjectGit({functionName:env.PEROTTINO_PROJECTS_GIT_ARN}),
     mail:{domain:env.PEROTTINO_MAIL_DOMAIN ?? 'company.invalid',externalEnabled:env.PEROTTINO_MAIL_OUTBOUND==='1'},

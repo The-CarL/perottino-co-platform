@@ -12,9 +12,30 @@ function slotKey(request) {
 }
 
 // Only these two AWS APIs are used. Enrollment is checked using version stages without retrieving a value.
-export function hostedPaymentSlots({scope,region,label,client=new SecretsManagerClient({region,maxAttempts:2})}) {
+export function hostedPaymentSlots({scope,region,label,account,sharedArn,client=new SecretsManagerClient({region,maxAttempts:2})}) {
   insist(/^[a-z0-9][a-z0-9-]{0,64}$/.test(scope) && /^[a-z]{2}-[a-z]+-\d+$/.test(region),500,'Invalid payment enrollment scope.');
   const prefix='/factory/'+scope+'/payment-methods/';
+  const consoleUrl=name=>'https://'+region+'.console.aws.amazon.com/secretsmanager/secret?name='+encodeURIComponent(name)+'&region='+region;
+  const current=result=>Object.values(result.VersionIdsToStages ?? {}).some(stages=>Array.isArray(stages) && stages.includes('AWSCURRENT'));
+
+  // The stack owns this slot. Never follow a name to a replacement secret or
+  // accept a caller-provided reference, including one from a payment request.
+  async function shared() {
+    if (!sharedArn) return {state:'unprovisioned'};
+    const name='/factory/'+scope+'/projects/finance/checkout';
+    const arnPrefix='arn:aws:secretsmanager:'+region+':'+account+':secret:'+name+'-';
+    if (!/^\d{12}$/.test(account) || !sharedArn.startsWith(arnPrefix) || !/^[A-Za-z0-9]{6}$/.test(sharedArn.slice(arnPrefix.length)))
+      return {state:'unavailable'};
+    let result;
+    try { result=await client.send(new DescribeSecretCommand({SecretId:sharedArn})); }
+    catch (error) { return {state:error.name==='ResourceNotFoundException' ? 'unprovisioned' : 'unavailable'}; }
+    const tags=Object.fromEntries((result.Tags ?? []).map(tag=>[tag.Key,tag.Value]));
+    if (result.ARN!==sharedArn || result.Name!==name || result.DeletedDate ||
+        tags['factory:s']!==scope || tags['perottino:assessment']!==scope ||
+        tags['perottino:purpose']!=='project-workload' || tags['perottino:checkout']!=='shared' ||
+        Object.keys(tags).some(key=>key.toLowerCase()==='perottino:application')) return {state:'unavailable'};
+    return {state:current(result) ? 'configured' : 'awaiting_value',name,consoleUrl:consoleUrl(name)};
+  }
   async function describe(request) {
     const name=prefix+slotKey(request);
     let result;
@@ -26,9 +47,7 @@ export function hostedPaymentSlots({scope,region,label,client=new SecretsManager
     const tags=Object.fromEntries((result.Tags ?? []).map(tag=>[tag.Key,tag.Value]));
     insist(result.Name===name && !result.DeletedDate && tags['factory:s']===scope && tags['perottino:assessment']===scope && tags['perottino:purpose']===purpose,
       409,'That payment slot is unavailable or has different ownership.');
-    const ready=Object.values(result.VersionIdsToStages ?? {}).some(stages=>stages.includes('AWSCURRENT'));
-    return {state:ready ? 'enrolled' : 'awaiting_value',name,provider:'aws',
-      consoleUrl:'https://'+region+'.console.aws.amazon.com/secretsmanager/secret?name='+encodeURIComponent(name)+'&region='+region};
+    return {state:current(result) ? 'enrolled' : 'awaiting_value',name,provider:'aws',consoleUrl:consoleUrl(name)};
   }
   async function prepare(request) {
     const name=prefix+slotKey(request);
@@ -40,7 +59,7 @@ export function hostedPaymentSlots({scope,region,label,client=new SecretsManager
     }
     return describe(request);
   }
-  return {describe,prepare};
+  return {describe,prepare,shared};
 }
 
 // A directory marker models the provider's current version. No credential material is accepted or read.
@@ -56,5 +75,5 @@ export function localPaymentSlots(directory) {
     await mkdir(join(directory,slotKey(request)),{recursive:true,mode:0o700});
     return describe(request);
   }
-  return {describe,prepare};
+  return {describe,prepare,shared:async()=>({state:'local'})};
 }

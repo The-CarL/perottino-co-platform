@@ -196,10 +196,17 @@ test('project secret decryption through the service cannot become direct key acc
 
 test('employee identity permits a shared project method and denies owner enrollment even with matching tags',()=>{
   const secret=path=>arn('secretsmanager','secret:/factory/'+scope+'/'+path+'-ABC123');
-  for (const action of ['secretsmanager:GetSecretValue','secretsmanager:PutSecretValue']) {
-    ok(action,secret('projects/finance/checkout'),owned);
+  const method=secret('projects/finance/checkout');
+  for (const action of ['secretsmanager:GetSecretValue','secretsmanager:DescribeSecret']) {
+    ok(action,method,owned);
     no(action,secret('payment-methods/company/pm-test'),owned);
   }
+  for (const operation of ['PutSecretValue','DeleteSecret','TagResource','UntagResource','PutResourcePolicy',
+    'UpdateSecretVersionStage','UpdateSecret','RotateSecret','ReplicateSecretToRegions']) {
+    no('secretsmanager:'+operation,method,owned);
+  }
+  ok('secretsmanager:PutSecretValue',secret('projects/finance/checkout-tools'),owned);
+  no('secretsmanager:PutSecretValue',secret('payment-methods/company/pm-test'),owned);
 });
 
 test('a creation request cannot claim another workgroup or its network dependencies',()=>{
