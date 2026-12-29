@@ -48,3 +48,7 @@ On 29 December 2026 [b32cce2](https://github.com/The-CarL/perottino-co-platform/
 - **Recovery.** Stack retention preserves the method across removal and replacement. Reverting an image alone does not revoke a method. Keep the employee mutation protection in place and revoke an exposed credential at the issuer. See [owner setup and recovery](../../../infra/PAYMENT-METHODS.md#hosted-lifecycle).
 
 All 48 additional access probes matched. The wider installed IAM suite returned 146 passes, 12 incomplete results and the existing [BUG-018](../../../BUGS.md#bug-018--first-tag-on-a-lambda-event-source-mapping-is-denied) mismatch for the first tag on a Lambda event source mapping. No hosted application or live purchase was created to test these permissions.
+
+## Checkout setup guide
+
+The owner found no indication of the expected format inside Secrets Manager. Put copyable empty JSON examples for a provider token and an eligible restricted card in the secret description. The description is visible metadata. Owners enter actual values only in the secret value editor. An example saved as a version would make the dashboard report setup before a method was supplied. Leave the value, the secret identity, both GitHub credentials and the suspended workforce untouched. Check the synthesized difference and the deployed metadata separately. The examples document a convention for trusted checkout code. They do not imply a working integration with a merchant.

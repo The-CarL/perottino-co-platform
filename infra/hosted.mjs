@@ -242,7 +242,17 @@ export function synthHosted(config, provenance, outdir) {
   // supplies a value and ordinary releases preserve any owner-managed version.
   Object.assign(tags.EmployeeCheckout, projects.tags, {'perottino:checkout':'shared'});
   const checkout = retain(resource('EmployeeCheckout','SecretsManager::Secret',{
-    Name:projects.checkoutSecretName, Description:'Owner-supplied payment method shared by company employees',
+    Name:projects.checkoutSecretName,
+    // A placeholder SecretString would create AWSCURRENT and falsely signal setup.
+    Description:[
+      'Shared checkout. All employees can read this method. CFO approval is required by company policy.',
+      'Copy ONE example into Secret value (Plaintext), then fill it there. Never put real values in this description.',
+      'Provider token (preferred)',
+      JSON.stringify({type:'token',provider:'',token:''}),
+      'Issuer-approved restricted card (MM, YYYY, two-letter country code)',
+      JSON.stringify({type:'card',cardholderName:'',cardNumber:'',expiryMonth:'',expiryYear:'',billingPostalCode:'',billingCountry:''}),
+      'Never store a CVV or PIN. Do not save a blank example.',
+    ].join('\n'),
   }));
   const guarded = grants => [...grants,...existingGuards(projectOptions,grants)];
   const projectRuntime = role('ProjectRuntimeRole', lambda, guarded(projects.runtimeStatements));

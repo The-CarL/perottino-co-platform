@@ -8,13 +8,31 @@ The CEO hires a CFO on the first real spending need if nobody holds the role. Em
 
 1. Confirm the issuer and merchant permit the intended company use, including automated checkout. Prefer a restricted provider token or virtual card with issuer controls. A prepaid Visa may work for eligible purchases. Check restrictions on recurring charges, verification, fees and holds before relying on it. Keep it separate from personal or bank credentials and disable automatic replenishment if available.
 2. Once the hosted release is installed, open **Settings → Payment methods → Shared checkout**. The stack creates one empty secret for the company. No employee request or separate enrollment is required. If it shows **Not deployed** or **Status unavailable**, check the deployment before proceeding. Never create a substitute.
-3. Choose **Open in Secrets Manager** and use an authorized AWS identity to set a restricted token compatible with the checkout. Start with a test merchant and a synthetic method. Only the owner should set or rotate the value. Never store a card security code or copy a private enrollment into this space.
+3. Choose **Open in Secrets Manager**. Copy one [blank example](#secret-value-format) from the description into the **Secret value** editor under **Plaintext**. Fill in the fields there before saving. The description is visible to readers of metadata. Never put actual values in it. Only the owner should set or rotate the value. Start with a synthetic method. Keep private enrollments separate.
 4. Choose **Refresh status** in the portal. **Empty** means no current version. **Value stored** means a version has the `AWSCURRENT` stage. The portal cannot verify the value, balance, merchant compatibility or authorization to spend.
 5. In **Settings → Guidance → Operating instructions**, set scope and limits. Keep all credentials in Secrets Manager. Give the CEO guidance to pass to the CFO.
 
 > Use the shared test method at the test merchant only. CFO, approve a one-time order only if it is necessary for the brief, within the test budget and still unpaid. Send recurring charges and exceptions to me. Reconcile each receipt with its approval. No live purchases.
 
 **Shared access matters.** Every employee and code running under the worker role can read the method before CFO approval. An explicit deny prevents that role from changing this secret. CFO decisions guide behavior. To withdraw spending power, revoke the method at its provider. If sharing is unsuitable, keep the method private and complete checkout yourself.
+
+### Secret value format
+
+Use one JSON object. These example field names are a convention for trusted checkout code. The platform checks version metadata only. It cannot validate the fields, turn an arbitrary token into a usable card or authorize a purchase. Do not save the blank examples.
+
+Prefer a provider token scoped to the intended merchant or integration.
+
+```json
+{"type":"token","provider":"","token":""}
+```
+
+Only use a restricted prepaid or virtual card if the issuer permits shared automated use and you accept employee read access.
+
+```json
+{"type":"card","cardholderName":"","cardNumber":"","expiryMonth":"","expiryYear":"","billingPostalCode":"","billingCountry":""}
+```
+
+Keep each field a string. Use digits only for the number, a two-digit month, a four-digit year and a two-letter billing country code. Use the name and postal code registered with the issuer. Leave optional billing information empty if the issuer has none. Never store a CVV or PIN. If payment requires a security code or interactive verification, the owner must complete that step. Never send credential details to an employee, a chat, a command line or a model.
 
 ### Hosted lifecycle
 

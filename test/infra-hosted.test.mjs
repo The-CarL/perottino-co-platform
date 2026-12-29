@@ -536,6 +536,17 @@ test('employee checkout retains one empty slot and limits the worker and owner A
   assert.deepEqual(Object.values(r).filter(item=>item.Type==='AWS::SecretsManager::Secret'),[method]);
   const {Name,Tags}=method.Properties;
   assert.deepEqual(Object.keys(method.Properties).sort(),['Description','Name','Tags']);
+  const guide=method.Properties.Description;
+  const examples=guide.split('\n').filter(line=>line.startsWith('{'));
+  assert.deepEqual(examples.map(line=>JSON.parse(line)),[
+    {type:'token',provider:'',token:''},
+    {type:'card',cardholderName:'',cardNumber:'',expiryMonth:'',expiryYear:'',billingPostalCode:'',billingCountry:''},
+  ]);
+  assert.match(guide,/Never put real values in this description/);
+  assert.match(guide,/Never store a CVV or PIN/);
+  assert.ok(guide.length<=2048);
+  const instructions=readFileSync(new URL('../infra/PAYMENT-METHODS.md',import.meta.url),'utf8');
+  for(const line of examples)assert.ok(instructions.includes(line));
   const tags=Object.fromEntries(Tags.map(({Key,Value})=>[Key,Value]));
   const scope=tags['factory:s'];
   assert.equal(Name,'/factory/'+scope+'/projects/finance/checkout');
