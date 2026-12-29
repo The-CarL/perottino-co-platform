@@ -4,13 +4,13 @@ Iteration: 035-employee-spending
 
 Phase: build
 
-Updated: 2026-12-29T03:11Z
+Updated: 2026-12-29T03:23Z
 
-Next: Verify the spending guidance locally. Keep the company suspended. The calculator assessment and the $30 warning belong to 034 and remain on hold.
+Next: Await rollout authorization for 035. Keep the company suspended. The calculator assessment and the $30 warning belong to 034 and remain on hold.
 
 ## Active work
 
-[035 · Employee spending](iterations/035-employee-spending/design.md) uses normal hiring and company correspondence for [feature 5](FEATURES.md#feature-5).
+[035 · Employee spending](iterations/035-employee-spending/design.md) uses normal hiring and company correspondence for [feature 5](FEATURES.md#feature-5). [bf86826](https://github.com/The-CarL/perottino-co-platform/commit/bf86826d14439c8d24d7f7d9bbe80cbbf434132f) passed local checks. No hosted rollout, autonomous buying trial or live payment.
 
 [034 · Employee ownership and delegation](iterations/034-employee-ownership/design.md) combines helper guidance, trusted sender enrollment, more responsive inboxes, linked Activity evidence and the optional shared board. The [assessment](iterations/034-employee-ownership/assessment.md) remains planned. Reset, commissioning and sending are separate actions.
 
