@@ -43,7 +43,7 @@ function digest(value) {
 
 // AWS CLI versions can return decoded documents or percent-encoded JSON.
 // Keep the document, the ARN and the resource names out of the report.
-function documentHash(value) {
+function documentInfo(value) {
   if (typeof value==='string') {
     try { value=JSON.parse(value.trimStart().startsWith('{') ? value : decodeURIComponent(value)); }
     catch { throw new CheckError('Invalid IAM policy document.'); }
@@ -51,7 +51,9 @@ function documentHash(value) {
   const statements = [value?.Statement].flat();
   check(statements.length>0 && statements.every(s=>s && ['Allow','Deny'].includes(s.Effect)
     && (s.Action || s.NotAction)),'Missing IAM policy document.');
-  return digest(value);
+  const denyOnly=statements.every(s=>s.Effect==='Deny');
+  const wildcard=isDeepStrictEqual(statements,[{Effect:'Allow',Action:'*',Resource:'*'}]);
+  return {sha256:digest(value),denyOnly,wildcard};
 }
 
 function completeList(data, field) {
@@ -73,7 +75,8 @@ function versionReader(call, account) {
         'Invalid default policy version.');
       const { PolicyVersion:v }=await call('iam','get-policy-version',{PolicyArn:arn,VersionId:p.DefaultVersionId});
       check(v?.VersionId===p.DefaultVersionId && v.IsDefaultVersion===true,'Policy version changed during inventory.');
-      versions.set(arn,{arnHash:hash(arn),versionId:v.VersionId,sha256:documentHash(v.Document)});
+      const {sha256,denyOnly,wildcard}=documentInfo(v.Document);
+      versions.set(arn,{summary:{arnHash:hash(arn),versionId:v.VersionId,sha256},denyOnly,wildcard});
     }
     return versions.get(arn);
   };
@@ -91,13 +94,24 @@ async function policySnapshot(call, version, role, key, issues) {
       return null;
     }
   }
-  const boundary=await read('boundary policy',()=>version(role.PermissionsBoundary.PermissionsBoundaryArn));
+  const boundary=await read('boundary policy',async()=>(await version(role.PermissionsBoundary.PermissionsBoundaryArn)).summary);
   const attached=await read('attached policies',async()=>{
     const policies=completeList(await call('iam','list-attached-role-policies',{RoleName}),'AttachedPolicies');
     const arns=policies.map(p=>p.PolicyArn).sort();
     check(new Set(arns).size===arns.length,'Duplicate attached policy.');
     const result=[];
-    for (const arn of arns) result.push(await version(arn));
+    // Check every installed policy, including out-of-band attachments. A
+    // simulator pass on selected actions cannot prove the role's grant shape.
+    let grants=0;
+    for (const arn of arns) {
+      const {summary,denyOnly,wildcard}=await version(arn);
+      if (key==='WorkerRole' && !denyOnly) {
+        check(wildcard,'WorkerRole managed policy must be a single unconditional wildcard grant or Deny only.');
+        grants++;
+      }
+      result.push(summary);
+    }
+    if (key==='WorkerRole') check(grants===1,'WorkerRole must have exactly one managed wildcard grant.');
     return result;
   });
   const inline=await read('inline policies',async()=>{
@@ -107,11 +121,13 @@ async function policySnapshot(call, version, role, key, issues) {
     for (const PolicyName of names) {
       const row=await call('iam','get-role-policy',{RoleName,PolicyName});
       check(row.RoleName===RoleName && row.PolicyName===PolicyName,'Inline policy identity mismatch.');
-      result.push({nameHash:hash(PolicyName),sha256:documentHash(row.PolicyDocument)});
+      const {sha256,denyOnly}=documentInfo(row.PolicyDocument);
+      if (key==='WorkerRole') check(denyOnly,'WorkerRole inline policy must be Deny only.');
+      result.push({nameHash:hash(PolicyName),sha256});
     }
     return result;
   });
-  return {roleIdHash:hash(role.RoleId),arnHash:hash(role.Arn),trustHash:documentHash(role.AssumeRolePolicyDocument),
+  return {roleIdHash:hash(role.RoleId),arnHash:hash(role.Arn),trustHash:documentInfo(role.AssumeRolePolicyDocument).sha256,
     boundary,attached,inline};
 }
 
@@ -146,8 +162,7 @@ async function binding(options, call) {
   check(!inventory.NextToken, 'Incomplete hosted resource inventory.');
   const roles = {}, snapshots={}, issues=[];
   const version=versionReader(call,account);
-  const boundaryOverrides={ WorkerRole:options.workerBoundaryArn, ManagerRole:options.apiBoundaryArn,
-    ProjectRuntimeRole:options.runtimeBoundaryArn };
+  const boundaryOverrides={ ManagerRole:options.apiBoundaryArn, ProjectRuntimeRole:options.runtimeBoundaryArn };
   for (const [key, purpose] of Object.entries(purposes)) {
     const rows = inventory.StackResourceSummaries.filter(r => r.LogicalResourceId === key);
     if (!rows.length && applications[key] && !out[outputs[key]]) {
@@ -161,7 +176,7 @@ async function binding(options, call) {
     const path = '/factory/' + scope + '/' + (applications[key] ? 'work/' : '');
     const tags = tagsOf(role?.Tags);
     const boundary = role?.PermissionsBoundary?.PermissionsBoundaryArn;
-    const expectedBoundary=boundaryOverrides[key] ?? options.boundaryArn;
+    const expectedBoundary=key==='WorkerRole' ? options.workerBoundaryArn : boundaryOverrides[key] ?? options.boundaryArn;
     if (!expectedBoundary) issues.push(unverified(key,'expected boundary','MissingExpectedBoundary'));
     else check(expectedBoundary===boundary,key+' unexpected permissions boundary.');
     check(role?.RoleName === name && role.Path === path && /^AROA[A-Z0-9]{12,124}$/.test(role.RoleId) &&
@@ -176,6 +191,8 @@ async function binding(options, call) {
     snapshots[key]=await policySnapshot(call,version,role,key,issues);
   }
   check(!snapshots.ManagerRole.attached?.length,'Employee API has obsolete managed policy attachments.');
+  check(roles.WorkerRole.boundary!==options.boundaryArn && Object.entries(roles).every(([key,r])=>
+    key==='WorkerRole' || r.boundary!==roles.WorkerRole.boundary),'WorkerRole requires a dedicated permissions boundary.');
   check(new Set(Object.values(roles).map(r => r.id)).size === Object.keys(roles).length, 'Unexpected role overlap.');
   const rows=inventory.StackResourceSummaries.filter(r=>r.LogicalResourceId==='WorkerTask');
   const arn=rows[0]?.PhysicalResourceId;

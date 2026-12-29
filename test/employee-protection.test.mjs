@@ -10,38 +10,43 @@ const domain = 'apps.example.test', zoneId = 'ZEXAMPLE';
 const options = {scope, account, region, factoryScopedNames:true,
   projectDns:{domain,zoneId,protectedRecords:['existing.'+domain]}};
 const arn = (service,path) => 'arn:aws:'+service+':'+region+':'+account+':'+path;
-const {prefix,tags,bucketPrefix,workerStatements} = projectDeploymentAccess(options);
+const {prefix,tags,bucketPrefix} = projectDeploymentAccess(options);
 const fn = arn('lambda','function:'+prefix+'original');
 const table = arn('dynamodb','table/'+prefix+'original');
 const cluster = arn('ecs','cluster/'+prefix+'original');
 const api = 'arn:aws:apigateway:'+region+'::/apis/existing';
 const bucket = 'arn:aws:s3:::'+bucketPrefix+'original';
-const owned = Object.fromEntries(Object.entries(tags).map(([k,v])=>['aws:ResourceTag/'+k,v]));
-const inline = workerStatements('arn:aws:iam::'+account+':role/factory/'+scope+'/runtime');
+const owned = {'aws:ResourceAccount':account,'aws:RequestedRegion':region,
+  ...Object.fromEntries(Object.entries(tags).map(([k,v])=>['aws:ResourceTag/'+k,v]))};
+const inline = config => projectDeploymentAccess(config).workerStatements(
+  'arn:aws:iam::'+account+':role/factory/'+scope+'/runtime');
 const managed = config => projectManagedPolicies(config).flatMap(p=>p.document.Statement);
 const configured = {...options,protectedResourceArns:[fn,table,cluster,api,bucket]};
-const worker = [...inline,...managed(configured)];
-// A separately attached identity grant must never override a resource denial.
-const extra = {Effect:'Allow',Action:'*',Resource:'*'};
+const identities = config => [...inline(config),...managed(config)];
+const worker = identities(configured);
+const wildcard = {Effect:'Allow',Action:'*',Resource:'*'};
 const explicit = (rules,action,target,context=owned) =>
-  assert.equal(decisionFor([...rules,extra],action,target,context),'explicitDeny',action);
+  assert.equal(decisionFor(rules,action,target,context),'explicitDeny',action+' on '+target);
 
-test('the four policy families separate broad workload grants and resource protections',()=>{
-  const policies=projectManagedPolicies(configured);
-  for (const family of ['broad-access','protect-existing','protect-dns','protect-platform']) {
-    const statements=policies.filter(p=>p.name.includes('-employee-'+family+'-')).flatMap(p=>p.document.Statement);
-    assert.ok(statements.length);
-    if (family==='broad-access') {
-      assert.ok(statements.every(s=>s.Effect==='Allow'));
-      for (const service of ['ecs','lambda','dynamodb','logs','cloudformation','ec2','codebuild','apigateway','elasticloadbalancing','rds']) {
-        assert.ok(statements.some(s=>[s.Action].flat().includes(service+':*') && s.Resource!=='*'),service);
-      }
-    } else if (family!=='protect-dns') assert.ok(statements.every(s=>s.Effect==='Deny'));
+test('the employee role has one managed unconditional wildcard Allow and only supplemental denies',()=>{
+  for (const config of [configured, options, {...options,projectDns:undefined}]) {
+    const policies=projectManagedPolicies(config);
+    const allowPolicies=policies.filter(p=>p.document.Statement.some(s=>s.Effect==='Allow'));
+    assert.equal(allowPolicies.length,1);
+    const [grant]=allowPolicies;
+    // Sids are labels. No extra action, resource, condition or service-specific
+    // statement belongs in the identity grant, even for discovery or DNS.
+    assert.deepEqual(grant.document.Statement.map(({Sid,...s})=>s),[wildcard]);
+    const guards=[...inline(config), ...policies.filter(p=>p!==grant).flatMap(p=>p.document.Statement)];
+    assert.ok(guards.length && guards.every(s=>s.Effect==='Deny'));
+    const resource=arn('newservice','resource/'+prefix+'example');
+    assert.equal(decisionFor(guards,'newservice:Operate',resource,owned),'implicitDeny');
+    assert.equal(decisionFor([...guards,...grant.document.Statement],'newservice:Operate',resource,owned),'allowed');
   }
 });
 
-test('exact protections override matching application namespaces, original tags and additional policies',()=>{
-  const unguarded=[...inline,...managed(options)];
+test('exact protections override the wildcard even on matching application names and tags',()=>{
+  const unguarded=identities(options);
   for (const [action,target] of [
     ['lambda:UpdateFunctionCode',fn],['lambda:InvokeFunction',fn+':prod'],
     ['dynamodb:UpdateTable',table],['dynamodb:Query',table+'/index/by-date'],
@@ -49,7 +54,7 @@ test('exact protections override matching application namespaces, original tags 
     ['ecs:DeleteService',arn('ecs','service/'+prefix+'original/'+prefix+'web')],
     ['s3:PutObject',bucket+'/new.txt'],
   ]) {
-    const context={...owned,'aws:RequestedRegion':region,'s3:ResourceAccount':account};
+    const context={...owned,'s3:ResourceAccount':account};
     assert.ok(allows(unguarded,action,target,context),action);
     explicit(worker,action,target,context);
     assert.ok(allows(worker,action,target.replace('original','new').replace('existing','new'),context),action);
@@ -69,8 +74,9 @@ test('exact protections override matching application namespaces, original tags 
 test('application runtime preserves its own data grants and the overlapping protected inventory',()=>{
   const destination={...options,protectedResourceArns:[fn,table]};
   const runtime=applicationRolePolicy(destination).document.Statement;
-  explicit(runtime,'lambda:InvokeFunction',fn+':latest');
-  explicit(runtime,'dynamodb:PutItem',table);
+  assert.ok(!runtime.some(s=>s.Effect==='Allow' && s.Action==='*' && s.Resource==='*'));
+  explicit([...runtime,wildcard],'lambda:InvokeFunction',fn+':latest');
+  explicit([...runtime,wildcard],'dynamodb:PutItem',table);
   assert.ok(allows(runtime,'lambda:InvokeFunction',fn+'2',owned));
   assert.ok(allows(runtime,'dynamodb:PutItem',table+'2',owned));
   assert.ok(!allows(runtime,'lambda:DeleteFunction',fn+'2',owned));
@@ -85,6 +91,8 @@ test('direct DNS denies other zones and reserved names even in mixed requests',(
   const name='stream.'+domain;
   assert.ok(allows(worker,action,zone+zoneId,batch([name])));
   explicit(worker,action,zone+'ZPARENT',batch([name]));
+  explicit(worker,action,zone+'ZOTHER',batch([name]));
+  explicit(identities({...options,projectDns:undefined}),action,zone+zoneId,batch([name]));
   for (const reserved of [domain,'existing.'+domain,'_acm.'+domain,'\\052.'+domain])
     explicit(worker,action,zone+zoneId,batch([name,reserved]));
   for (const type of ['NS','SOA','DS']) explicit(worker,action,zone+zoneId,batch([name],['A',type]));
@@ -97,10 +105,14 @@ test('large protected inventories remain intact across documents and reject unsa
   const arns=Array.from({length:125},(_,i)=>arn('dynamodb','table/existing-'+i));
   const inventory={...options,protectedResourceArns:arns};
   const policies=projectManagedPolicies(inventory);
-  const guards=policies.filter(p=>p.name.includes('-protect-existing-'));
-  assert.ok(guards.length>1);
+  const exact=new Set(arns.flatMap(arn=>[arn,arn+'/*']));
+  const protectsInventory=s=>s.Effect==='Deny' && [s.Resource].flat().some(arn=>exact.has(arn));
+  const guards=policies.filter(p=>p.document.Statement.some(protectsInventory));
+  assert.ok(guards.length>1,'the exact inventory spans multiple policies');
   assert.ok(policies.every(p=>JSON.stringify(p.document).length<=6144));
-  const rules=guards.flatMap(p=>p.document.Statement);
+  // Isolate the inventory guards so an unrelated namespace restriction
+  // cannot mask a missing entry or child ARN after packing.
+  const rules=[wildcard,...guards.flatMap(p=>p.document.Statement.filter(protectsInventory))];
   for (const name of arns) {
     explicit(rules,'dynamodb:DeleteTable',name);
     explicit(rules,'dynamodb:Query',name+'/index/by-id');

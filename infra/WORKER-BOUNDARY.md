@@ -1,6 +1,6 @@
 # Employee permissions boundary
 
-The Fargate employee uses `WorkerRole`. Its identity grants and the account permissions boundary must both allow an operation. A role passed to an application has its own identity and boundary. The owner's dashboard, launch role, employee API and application roles continue to use the installation's `permissionsBoundaryArn`. A new installation also uses that default for its worker. The [four employee policy families](EMPLOYEE-AWS-ACCESS.md#employee-policy-families) belong to the task role. Leave the factory roles and shared account boundary unchanged.
+Use a dedicated permissions boundary on the employee Fargate task role (`WorkerRole`). Its [one wildcard Allow](EMPLOYEE-AWS-ACCESS.md#ownership-default) requires the boundary and all necessary supplemental denies. Keep the shared boundary, execution role, application roles and factory roles unchanged. An offline bootstrap template alone is insufficient for a hosted release.
 
 ## Prepare a private review
 
@@ -47,16 +47,6 @@ Keep the active boundary in place during review. Never reuse an exported policy 
 
 ## Add missing reads to an existing worker
 
-If a hosted rollout would interrupt work, the optional `worker-discovery.mjs` builder renders a separate `AWS::IAM::Policy`. It adds only missing regional CloudFormation stack listing and ECS task metadata reads, the two service-linked role lookups and delegated zone discovery. The generated statements require the current worker ARN and scope tag. They grant no writes. IAM grants do not override a boundary denial. Inspect existing task definitions for plaintext secrets before authorizing regional visibility.
+This heading preserves the historical link. The [single-grant decision](../docs/decisions/008-employee-infrastructure.md) retires the standalone discovery procedure. Never add another Allow. Verify the action, resource, region, actual principal and effective denies.
 
-Create a private inventory from the live task role. Include `Role` from `GetRole`, `Inline` as a complete array of `GetRolePolicy` responses and `Managed` as a complete array of objects with `PolicyArn` and `Document` for each attached default policy version. Include every page. Compare names, versions, scope, role ID and boundary with the deployed stack and release receipt. Record the SHA-256 of the reviewed inventory.
-
-```sh
-umask 077
-node infra/worker-discovery.mjs --config "$CONFIG" --inventory "$INVENTORY" \
-  --sha256 "$REVIEWED_SHA256" --output "$DISCOVERY_TEMPLATE"
-```
-
-The builder checks aggregate inline size and rejects a duplicate standalone grant. Before applying through a separate, attributed stack, verify the original role and policy inventory have not changed. Record the stack ID, exact template digest, generated name, principal and release privately. No hosted stack replacement is needed.
-
-After installation, use the current configuration, fresh inventory and its reviewed digest, replacing `--output` with `--verify-installed "$DISCOVERY_TEMPLATE"`. This compares the exact policy document, principal and physical role ID. Test the real employee calls separately. After the permanent rollout, repeat with `--verify-removal "$DISCOVERY_TEMPLATE"`. That check also requires coverage from the remaining grants. Verify the original stack ID and template digest, remove only the standalone stack, then confirm the inline policy is gone and the employee reads still work. If the policy was applied directly, verify the same ownership evidence before removing only that named inline policy. The generator and both verification modes are offline.
+For an upgrade, preserve the previous deployment receipt and inventory. Check the standalone stack ID, exact template and physical policy, scope, worker role ID and inline policy document. Require a single worker-only resource, with no other roles, groups or users. Remove it only within the approved [protected transition](DELIVERY.md#policy-capacity-and-rollout) and verify its absence before enabling the wildcard. Confirm direct stack listing and task-definition discovery afterwards.

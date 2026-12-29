@@ -13,7 +13,14 @@ function requireTrue(ok,message) { if(!ok) throw new Error(message); }
 
 // Verify the actual set staged for attachment, including cross-policy denies.
 // No installed zone is an offline portability case, never a live DNS pass.
+export function assertWorkerShape(managed,inline=[]) {
+  const grants=managed.filter(s=>s.Effect==='Allow');
+  requireTrue(isDeepStrictEqual(grants,[{Effect:'Allow',Action:'*',Resource:'*'}]) &&
+    managed.every(s=>s===grants[0] || s.Effect==='Deny') && inline.every(s=>s.Effect==='Deny'),
+    'Employee authorization regression. Require one unconditional wildcard Allow and only supplemental Deny statements.');
+}
 export function assertWorkerAccess(target,statements) {
+  assertWorkerShape(statements);
   const {region,account,projectDns,scope}=target;
   const inspect = (id,resource='*',ok=true,requested=region)=>{
     const rule=obligations.find(r=>r.id===id);
@@ -45,7 +52,10 @@ export function assertWorkerAccess(target,statements) {
   const check=(op,arn,tags,expected)=>requireTrue(allows(statements,op,arn,tags)===expected,
     'Employee authorization regression for '+op);
   check('athena:UpdateWorkGroup',serviceArn,owned,true);
-  for (const key of Object.keys(owned)) check('athena:UpdateWorkGroup',serviceArn,{...owned,[key]:undefined},false);
+  check('athena:UpdateWorkGroup',serviceArn,{'aws:RequestedRegion':region},false);
+  // A service outside the generator's history is usable without a new grant.
+  check('example:FutureAction','arn:aws:example:'+region+':'+account+':resource/test',{},true);
+  check('athena:UpdateWorkGroup',serviceArn,{...owned,'aws:ResourceTag/factory:s':'other'},false);
   check('athena:UpdateWorkGroup',serviceArn,{...owned,'aws:ResourceTag/perottino:protected':'true'},false);
   // BUG-017 was invisible with partial tags. Verify the actual union with all
   // ownership keys present, including the same ECR case as the AWS smoke check.

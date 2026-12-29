@@ -5,7 +5,6 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { infrastructureNames } from './naming.mjs';
 import { projectDeploymentAccess, projectManagedPolicies } from './project-permissions.mjs';
-import { namedWorkloads } from './employee-ownership.mjs';
 import { projectDnsAccess } from './project-dns.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -32,24 +31,22 @@ function parameterGuard({account, region, scope}) {
     NotResource:'arn:aws:ssm:' + region + ':' + account + ':parameter/factory/' + scope + '/projects/*' };
 }
 
+// Route 53 is excluded from the general boundary ceiling. Include only its
+// child-zone rules here, never the legacy service role or publisher grants.
+export function workerDnsCeiling({statements}) {
+  return statements.filter(s => (s.Effect === 'Allow' || s.Sid==='ProtectDNS') &&
+    list(s.Action).every(a => a.startsWith('route53:')));
+}
+
 // A compacted policy denies these services everywhere except the parameter
 // namespace above. Preserve unknown SSM restrictions, including all restrictions
 // that might apply to parameter ARNs. Fail rather than discard a protection.
-function compactDenies(statements, grants, context, discovery) {
+function compactDenies(statements, context, discovery) {
   const services = ['autoscaling', 'servicecatalog'];
   const guard = parameterGuard(context);
   const outsideParameters = new Set(['ssm:StartSession','ssm:SendCommand','ssm:CreateAssociation*',
     'ssm:UpdateAssociation','ssm:StartAssociationsOnce','ssm:RegisterTaskWithMaintenanceWindow',
     'ssm:UpdateMaintenanceWindowTask','ssm:*teDocument*','ssm:ModifyDocumentPermission','ssm:StartAutomationExecution']);
-  const names=namedWorkloads({...context,...projectDeploymentAccess(context)});
-  for (const rule of grants.filter(s => s.Effect === 'Allow')) {
-    if (rule.Action==='*' && names.some(s=>isDeepStrictEqual(s,rule))) continue;
-    const safe = rule.NotAction
-      ? [...services,'ssm'].every(service=>list(rule.NotAction).includes(service + ':*'))
-      : list(rule.Action).every(a => typeof a === 'string' && a !== '*' && !services.includes(a.split(':')[0]) &&
-        (!a.startsWith('ssm:') || list(rule.Resource).every(r => r === guard.NotResource)));
-    requireSource(safe, 'quota compaction conflicts with an employee grant');
-  }
   const retained = [];
   for (const s of statements) {
     if (s.Effect !== 'Deny' || !s.Action) { retained.push(s); continue; }
@@ -137,8 +134,7 @@ export function workerParameterBoundaryCandidate(config, hosted, source, sha256)
 
   const rules = document.Statement;
   const dns = projectDnsAccess({ ...context, prefix, tags:ownership });
-  const child = dns.statements.filter(s => (s.Effect === 'Allow' || s.Sid==='ProtectDNS') &&
-    list(s.Action).every(a => a.startsWith('route53:')));
+  const child = workerDnsCeiling(dns);
   requireSource(isDeepStrictEqual(rules.filter(s => s.Effect === 'Allow' || s.Sid === 'ProtectDNS'),
     [{Effect:'Allow', NotAction:['route53:*','route53domains:*'], Resource:'*'}, ...child]),
   'unexpected DNS, scope or additional grants');
@@ -182,9 +178,14 @@ function proposal(config, hosted, Role, shared, sha256, installed) {
   const dns = projectDnsAccess({ ...context, ...project });
   const grants = [...project.workerStatements(path + scope + '/runtime'),
     ...projectManagedPolicies(context).flatMap(p => p.document.Statement)];
-  const serviceRoles = one(grants,s => s.Effect === 'Allow' && s.Action === 'iam:GetRole',
-    'service-linked role lookup grant').Resource;
+  // Rebuild the original, content-addressed boundary from today's identity
+  // controls. Only the source of the two lookup exceptions has changed.
+  requireSource(isDeepStrictEqual(grants.filter(s=>s.Effect!=='Deny'),
+    [{ Effect:'Allow',Action:'*',Resource:'*' }]), 'expected a single employee wildcard grant');
+  requireSource(grants.some(s=>isDeepStrictEqual(s,parameterGuard(context))), 'missing parameter namespace guard');
   const linked = 'arn:aws:iam::' + account + ':role/aws-service-role/';
+  const serviceRoles = one(grants,s => s.Effect === 'Deny' && s.Action === 'iam:GetRole' && !s.Condition &&
+    Array.isArray(s.NotResource),'service-linked role lookup guard').NotResource.filter(arn=>arn.startsWith(linked));
   requireSource(isDeepStrictEqual(serviceRoles, [
     linked + 'ecs.amazonaws.com/AWSServiceRoleForECS',
     linked + 'elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing',
@@ -217,14 +218,13 @@ function proposal(config, hosted, Role, shared, sha256, installed) {
   // deny also prevents passing either role to any service.
   namespace.NotResource.push(...serviceRoles);
   denies.push({Effect:'Deny',NotAction:'iam:GetRole',Resource:linked + '*'});
-  const child = dns.statements.filter(s => (s.Effect === 'Allow' || s.Sid==='ProtectDNS') &&
-    list(s.Action).every(a => a.startsWith('route53:')));
+  const child = workerDnsCeiling(dns);
   const baseline = [broad, ...child, ...denies];
   // Keep the original discovery-only policy reproducible while validating an
   // upgrade. Every new direct-DNS proposal includes the same SSM protection.
   const discovery = !projectDns.nativeRecords && projectDns.protectedRecords === undefined;
   document.Statement = discovery ? baseline : [...baseline, parameterGuard(context)];
-  if (size(document) > maxSize) document.Statement = compactDenies(baseline, grants, context, discovery);
+  if (size(document) > maxSize) document.Statement = compactDenies(baseline, context, discovery);
   return template({ config, scope, document, sha256, Role, Policy, installed });
 }
 

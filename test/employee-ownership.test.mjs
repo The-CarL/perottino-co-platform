@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { projectDeploymentAccess, projectManagedPolicies, managedPolicy } from '../infra/project-permissions.mjs';
+import { projectDeploymentAccess, projectManagedPolicies } from '../infra/project-permissions.mjs';
 import { decisionFor } from '../scripts/employee-policy-eval.mjs';
 import { verifyEdgeInventory } from '../scripts/stage-project-policies.mjs';
-import { namedWorkloads } from '../infra/employee-ownership.mjs';
 
 const account='111111111111', region='us-east-1', scope='11111111-1111-4111-8111-111111111111-dev';
 const domain='apps.co.example.org', zoneId='ZEXAMPLE';
@@ -11,8 +10,9 @@ const cf='arn:aws:cloudfront::'+account+':distribution/';
 const target={account,region,scope,factoryScopedNames:true,
   projectDns:{domain,zoneId,protectedRecords:['reserved.'+domain]},protectedResourceArns:[cf+'EEXISTING']};
 const access=projectDeploymentAccess(target);
-const statements=[...access.workerStatements('arn:aws:iam::'+account+':role/runtime'),
-  ...projectManagedPolicies(target).flatMap(p=>p.document.Statement)];
+const policies=config=>[...projectDeploymentAccess(config).workerStatements('arn:aws:iam::'+account+':role/runtime'),
+  ...projectManagedPolicies(config).flatMap(p=>p.document.Statement)];
+const statements=policies(target);
 const ctx={'aws:ResourceAccount':account,'aws:RequestedRegion':region};
 const tags=kind=>Object.fromEntries(Object.entries(access.tags).map(([k,v])=>['aws:'+kind+'Tag/'+k,v]));
 const owned={...ctx,...tags('Resource')};
@@ -20,32 +20,41 @@ const create={...ctx,...tags('Request'),'aws:TagKeys':Object.keys(access.tags)};
 const arn=(svc,path)=>'arn:aws:'+svc+':'+region+':'+account+':'+path;
 const decision=(action,resource,context)=>decisionFor(statements,action,resource,context);
 const ok=(...args)=>assert.equal(decision(...args),'allowed',args[0]);
-const no=(...args)=>assert.notEqual(decision(...args),'allowed',args[0]);
+// The unconditional worker grant removes any implicit denial. In these
+// identity checks an explicit deny must be doing the work.
+const no=(action,resource,context)=>assert.equal(decision(action,resource,context),
+  'explicitDeny',action+' on '+resource);
+// Replay the identical request after adding the target to the installation's
+// protected inventory. Missing context or matching tags cannot silence a deny.
+function checkInventory(action,resource) {
+  const guarded=policies({...target,protectedResourceArns:[...target.protectedResourceArns,resource]});
+  for (const context of [{},ctx,create,owned,{...owned,...create}])
+    assert.equal(decisionFor(guarded,action,resource,context),'explicitDeny',action+' on '+resource);
+  for (const key of Object.keys(owned))
+    assert.equal(decisionFor(guarded,action,resource,{...owned,[key]:undefined}),'explicitDeny',key);
+}
 
-test('default covers owned regional resources across services without a service entry',()=>{
-  const rule=statements.find(s=>s.NotAction);
-  for(const [action,resource] of [
-    ['athena:UpdateWorkGroup',arn('athena','workgroup/renamed')],
-    ['example:FutureAction',arn('example','resource/abc')],
-  ]) {
-    ok(action,resource,owned);
-    for(const key of Object.keys(owned)) {
-      no(action,resource,{...owned,[key]:undefined});
-      no(action,resource,{...owned,[key]:'other'});
-    }
-    no(action,resource,{...owned,'aws:ResourceTag/perottino:protected':'TRUE'});
-    no(action,resource,create);
-    no(action,resource,{...owned,'aws:TagKeys':['FACTORY:S']});
-  }
+for(const [action,resource] of [
+  ['athena:UpdateWorkGroup',arn('athena','workgroup/renamed')],
+  ['example:FutureAction',arn('example','resource/abc')],
+]) test('a wildcard covers '+action+' without a service grant and respects protected targets',()=>{
+  if(action==='athena:UpdateWorkGroup') no(action,resource,ctx);
+  else ok(action,resource,ctx);
+  ok(action,resource,owned);
+  checkInventory(action,resource);
+  for(const key of Object.keys(owned)) no(action,resource,{...owned,[key]:'other'});
+  no(action,resource,{...owned,'aws:ResourceTag/perottino:protected':'TRUE'});
+  no(action,resource,{...owned,'aws:TagKeys':['FACTORY:S']});
+});
+
+test('workload tags alone cannot authorize privileged operations',()=>{
   for(const op of ['iam:AttachRolePolicy','iam:PassRole','sts:AssumeRole','ssm:StartSession',
     'route53:ChangeResourceRecordSets','secretsmanager:GetSecretValue','kms:Decrypt','cloudformation:CreateStack'])
     no(op,'*',owned);
-  for(const unsafe of [{...rule,Condition:{}},{...rule,NotAction:['sts:*']},{...rule,Action:'*'}])
-    assert.throws(()=>managedPolicy(target,'unsafe',[unsafe]),/Invalid managed/);
 });
 
 // Exercise the complete policy union. Matching stored tags, account and
-// region must never let the ownership fallback bypass a reserved name.
+// region must never let the wildcard bypass a reserved name.
 for (const [service,path,provision,operate,retire] of [
   ['ecr','repository/','CreateRepository','PutImage','DeleteRepository'],
   ['dynamodb','table/','CreateTable','UpdateTable','DeleteTable'],
@@ -60,49 +69,53 @@ for (const [service,path,provision,operate,retire] of [
   for(const operation of [retire,operate]) {
     const action=service+':'+operation;
     ok(action,project,owned);
-    assert.equal(decision(action,unrelated,owned),'explicitDeny');
-    // Even if a future policy reintroduces a blanket Allow, the guard wins.
-    assert.equal(decisionFor([...statements,{Effect:'Allow',Action:'*',Resource:'*'}],
-      action,unrelated,owned),'explicitDeny');
+    no(action,unrelated,owned);
+    no(action,unrelated,ctx);
+    no(action,unrelated,create);
     no(action,project,ctx);
     no(action,project,{...owned,'aws:ResourceTag/factory:s':'other'});
     no(action,project,{...owned,'aws:ResourceTag/perottino:protected':'true'});
   }
 });
 
-test('specialized services cannot inherit broader operations from either generic grant',()=>{
-  const fallback=statements.find(s=>s.NotAction);
-  const specialized=new Set(statements.filter(s=>s.Effect==='Allow' && s.Action && s.Action!=='*')
-    .flatMap(s=>s.Action).map(a=>a.split(':')[0]));
-  for(const service of specialized)assert.ok(fallback.NotAction.includes(service+':*'),service);
-  for(const rule of namedWorkloads({...target,...access}))
-    for(const resource of rule.Resource)assert.ok(!specialized.has(resource.split(':')[2]),resource);
-  no('appsync:DeleteGraphqlApi',arn('appsync','apis/other'),owned);
+test('the wildcard preserves resource restrictions and registry authentication',()=>{
+  for (const [action,resource] of [
+    ['appsync:DeleteGraphqlApi',arn('appsync','apis/example')],
+    ['rds-db:connect',arn('rds-db','dbuser:cluster-test/app')],
+  ]) {
+    ok(action,resource,owned);
+    no(action,resource,ctx);
+    no(action,resource,create);
+    checkInventory(action,resource);
+  }
   no('apigateway:DELETE','arn:aws:apigateway:'+region+'::/domainnames/example.org',owned);
-  no('rds-db:connect',arn('rds-db','dbuser:cluster-test/other'),owned);
   ok('elasticfilesystem-endpoint:ClientMount',arn('elasticfilesystem','file-system/fs-123'),owned);
   no('elasticfilesystem-endpoint:ClientMount',arn('elasticfilesystem','file-system/fs-123'),ctx);
   ok('ecr:GetAuthorizationToken','*',ctx);
 });
 
-test('creation uses AWS name formats and rejects collisions, tag claims and other accounts',()=>{
-  const rules=namedWorkloads({...target,...access});
-  const names=rules.flatMap(s=>s.Resource);
-  assert.ok(new Set(names.map(arn=>arn.split(':')[2])).size>=45);
-  assert.ok(names.every(n=>!n.includes('arn:aws:*:') && n.endsWith(access.prefix+'*')));
-  for(const [action,service,path] of [['athena:CreateWorkGroup','athena','workgroup/'],
-    ['glue:CreateJob','glue','job/'],['codepipeline:CreatePipeline','codepipeline','']]) {
-    const resource=arn(service,path+access.prefix+'unit');
-    ok(action,resource,create);
-    no(action,resource.replace(access.prefix,'other-'),create);
-    no(action,resource.replace(account,'222222222222'),create);
-    no(action,resource,{...create,'aws:ResourceTag/perottino:purpose':'platform'});
-    no(action,resource,{...create,'aws:RequestTag/factory:s':'other'});
-    no(action,resource,{...create,'aws:RequestTag/factory:s':undefined});
-    no(action,resource,{});
-  }
+for(const [action,service,path] of [
+  ['athena:CreateWorkGroup','athena','workgroup/'],
+  ['glue:CreateJob','glue','job/'],
+  ['codepipeline:CreatePipeline','codepipeline',''],
+  ['newservice:CreateResource','newservice','resource/'],
+]) test(action+' accepts new names and rejects protected targets, conflicting tags and other accounts',()=>{
+  const resource=arn(service,path+access.prefix+'unit');
+  ok(action,resource,create);
+  // The wildcard is independent of the old pinned AWS service/name catalog.
+  const fresh=arn(service,path+'unlisted-name');
+  ok(action,fresh,create);
+  ok(action,fresh,ctx);
+  checkInventory(action,fresh);
+  no(action,resource.replace(account,'222222222222'),{...create,'aws:ResourceAccount':'222222222222'});
+  no(action,resource,{...create,'aws:ResourceTag/perottino:purpose':'platform'});
+  no(action,resource,{...create,'aws:RequestTag/factory:s':'other'});
+  no(action,resource,{...create,'aws:RequestTag/factory:s':undefined});
+});
+
+test('request tags cannot authorize adoption of an existing resource',()=>{
   no('tag:TagResources','*',create);
-  no('athena:UpdateWorkGroup',arn('athena','workgroup/'+access.prefix+'unit'),ctx);
+  checkInventory('athena:UpdateWorkGroup',arn('athena','workgroup/'+access.prefix+'unit'));
   no('iam:CreateRole','arn:aws:iam::'+account+':role/'+access.prefix+'unit',create);
   no('dynamodb:UpdateTable',arn('dynamodb','table/unrelated'),create);
 });
@@ -156,4 +169,39 @@ test('CloudFront creation needs all four tags and cannot adopt inventoried distr
     await assert.rejects(check(change),/CloudFront/);
   for(const change of [{Quantity:2},{NextMarker:'next'},{IsTruncated:true},{Items:[{ARN:dist,Id:'ENEW'}]}])
     await assert.rejects(verifyEdgeInventory(target,async()=>({DistributionList:{...list,...change}})),/CloudFront/);
+});
+
+test('worker can follow its own Bedrock profile and cannot invoke a remote model directly',()=>{
+  const model='arn:aws:bedrock:us-west-2::foundation-model/example';
+  const dest={'aws:RequestedRegion':'us-west-2','aws:ResourceAccount':'aws'};
+  const key='bedrock:InferenceProfileArn';
+  for (const action of ['bedrock:InvokeModel','bedrock:InvokeModelWithResponseStream']) {
+    ok(action,model.replace('us-west-2',region),ctx);
+    ok(action,model,{...dest,[key]:arn('bedrock','inference-profile/example')});
+    no(action,model,dest);
+    no(action,model,{...dest,[key]:arn('bedrock','inference-profile/example').replace(account,'222222222222')});
+  }
+});
+
+test('project secret decryption through the service cannot become direct key access',()=>{
+  const key=arn('kms','key/example');
+  const via={...ctx,'kms:ViaService':'secretsmanager.'+region+'.amazonaws.com'};
+  const name='kms:EncryptionContext:SecretARN';
+  const request={...via,[name]:arn('secretsmanager','secret:/factory/'+scope+'/projects/unit')};
+  ok('kms:Decrypt',key,request);
+  no('kms:Decrypt',key,{...request,'kms:ViaService':undefined});
+  no('kms:Decrypt',key,{...via,[name]:arn('secretsmanager','secret:/other')});
+  no('kms:PutKeyPolicy',key,request);
+});
+
+test('a creation request cannot claim another workgroup or its network dependencies',()=>{
+  for(const [action,resource] of [
+    ['athena:TagResource',arn('athena','workgroup/existing')],
+    ['ec2:CreateSecurityGroup',arn('ec2','vpc/existing')],
+    ['ec2:RunInstances',arn('ec2','subnet/existing')],
+    ['ec2:AuthorizeSecurityGroupIngress',arn('ec2','security-group/existing')],
+  ]) {
+    no(action,resource,create);
+    ok(action,resource,{...create,...owned});
+  }
 });

@@ -2,11 +2,21 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {projectDeploymentAccess,projectManagedPolicies} from '../infra/project-permissions.mjs';
 import {projectDnsAccess,verifyNativeDns} from '../infra/project-dns.mjs';
+import {workerDnsCeiling} from '../infra/worker-boundary.mjs';
 import {allows} from './project-lifecycle-iam.mjs';
 import {dnsAuthority} from '../infra/project-dns/authority.mjs';
 const target={scope:'12345678-1111-2222-3333-0123456789ab-dev',account:'123456789012',
   region:'us-east-1',factoryScopedNames:true,projectDns:{domain:'apps.co.example.org',zoneId:'ZEXAMPLE'}};
 const opts={...target,...projectDeploymentAccess(target)};
+function employee(config,grant) {
+  const project=projectDeploymentAccess(config);
+  const identity=[...projectManagedPolicies(config).flatMap(p=>p.document.Statement),
+    ...project.workerStatements('arn:aws:iam::'+config.account+':role/factory/'+config.scope+'/runtime')];
+  assert.deepEqual(identity.filter(s=>s.Effect!=='Deny'),[{Effect:'Allow',Action:'*',Resource:'*'}]);
+  const ceiling=workerDnsCeiling(grant);
+  return {identity,ceiling,dns:(action,resource,ctx)=>
+    allows(identity,action,resource,ctx)&&allows(ceiling,action,resource,ctx)};
+}
 test('a project can pass the dedicated DNS role only for tagged record stacks',()=>{
   const grant=projectDnsAccess(opts);
   const dns=dnsAuthority({...target,domain:target.projectDns.domain},target.projectDns.zoneId);
@@ -17,9 +27,9 @@ test('a project can pass the dedicated DNS role only for tagged record stacks',(
   const pass=grant.statements.find(s=>s.Action==='iam:PassRole');
   assert.equal(pass.Resource,dns.roleArn);
   assert.equal(pass.Condition.StringEquals['iam:PassedToService'],'cloudformation.amazonaws.com');
-  const policies=projectManagedPolicies(target).flatMap(p=>p.document.Statement);
+  const {identity:policies,ceiling}=employee(target,grant);
   for(const s of grant.statements) {
-    assert.ok(policies.some(v=>JSON.stringify(s)===JSON.stringify(v)));
+    if(s.Effect==='Deny') assert.ok(policies.some(v=>JSON.stringify(s)===JSON.stringify(v)));
     if(s!==pass&&!s.Action.includes('route53:GetHostedZone')) assert.equal(s.Resource,dns.stackArn);
   }
   const create=grant.statements.find(s=>s.Effect==='Allow'&&s.Action.includes('cloudformation:CreateStack'));
@@ -30,9 +40,15 @@ test('a project can pass the dedicated DNS role only for tagged record stacks',(
   assert.ok(grant.statements.some(s=>s.Effect==='Deny'&&s.Action.includes('cloudformation:UpdateStack')&&
     s.Condition.StringNotEquals['cloudformation:RoleArn']===dns.roleArn));
   assert.ok(grant.statements.some(s=>s.Effect==='Deny'&&s.Action.includes('cloudformation:ExecuteChangeSet')));
-  for(const s of policies.filter(s=>s.NotAction))assert.ok(s.NotAction.includes('route53:*'));
-  const reads=policies.filter(s=>s.Effect==='Allow'&&[s.Action??[]].flat().some(a=>a.startsWith('route53:')));
-  assert.deepEqual(reads,[{Effect:'Allow',Action:['route53:GetHostedZone','route53:ListResourceRecordSets'],
+  assert.ok(allows(policies,'iam:PassRole',dns.roleArn,{'iam:PassedToService':'cloudformation.amazonaws.com'}));
+  assert.ok(!allows(policies,'iam:PassRole',dns.roleArn,{'iam:PassedToService':'lambda.amazonaws.com'}));
+  const stack=dns.stackArn.replace('*','preview').replace('*','id');
+  const context={...create.Condition.StringEquals,'cloudformation:ResourceTypes':['AWS::Route53::RecordSet']};
+  assert.ok(allows(policies,'cloudformation:CreateStack',stack,context));
+  for (const patch of [{'aws:RequestTag/factory:s':undefined},{'cloudformation:RoleArn':undefined},
+    {'cloudformation:ResourceTypes':undefined},{'cloudformation:ResourceTypes':['AWS::Route53::RecordSet','AWS::IAM::Role']}])
+    assert.ok(!allows(policies,'cloudformation:CreateStack',stack,{...context,...patch}));
+  assert.deepEqual(ceiling,[{Effect:'Allow',Action:['route53:GetHostedZone','route53:ListResourceRecordSets'],
     Resource:'arn:aws:route53:::hostedzone/ZEXAMPLE'}]);
 });
 test('DNS exposure stays off without an operator installation and rejects malformed targets',()=>{
@@ -69,12 +85,12 @@ test('direct changes are confined to reserved names and every operation in the b
   assert.equal(grant.env.PEROTTINO_PROJECT_DNS_ROLE_ARN,undefined);
   assert.equal(grant.env.PEROTTINO_PROJECT_DNS_STACK_PREFIX,undefined);
   assert.equal(grant.env.PEROTTINO_PROJECT_DNS_CREATE_ONLY,'["game"]');
-  const worker = projectManagedPolicies(native).flatMap(p=>p.document.Statement);
+  const {identity:worker,dns}=employee(native,grant);
   const context = { [names]:[name], [types]:['A'], [actions]:['CREATE'] };
-  const change = (patch={},resource=zone) => allows(worker,'route53:ChangeResourceRecordSets',resource,{...context,...patch});
+  const change = (patch={},resource=zone) => dns('route53:ChangeResourceRecordSets',resource,{...context,...patch});
   const role=projectDnsAccess(opts).env.PEROTTINO_PROJECT_DNS_ROLE_ARN;
   assert.ok(!allows(worker,'iam:PassRole',role,{'iam:PassedToService':'cloudformation.amazonaws.com'}));
-  assert.ok(allows(worker,'route53:GetChange','arn:aws:route53:::change/C123',{}));
+  assert.ok(dns('route53:GetChange','arn:aws:route53:::change/C123',{}));
   assert.ok(change());
   assert.ok(change({[names]:[name,prefix+'second.'+domain],[types]:['AAAA','TXT','CNAME','CAA'],
     [actions]:['CREATE','UPSERT','DELETE']}));
@@ -117,14 +133,14 @@ test('reviewed child zone accepts ordinary native records, rejects every mixed o
   for(const key of ['DNS_CREATE_ONLY','DNS_ROLE_ARN','DNS_STACK_PREFIX']) assert.equal(env['PEROTTINO_PROJECT_'+key],undefined);
   assert.ok(statements.some(s=>s.Sid==='ProtectDNS' && s.Effect==='Deny'));
   assert.ok(!statements.some(s=>s.Effect==='Allow' && [s.Action].flat().includes('iam:PassRole')));
-  const worker=projectManagedPolicies(broad).flatMap(p=>p.document.Statement);
+  const {identity:worker,dns}=employee(broad,broadGrant);
   const fn='route53:ChangeResourceRecordSets', app='play.'+domain;
   const ctx={ [names]:[app],[types]:['A'],[actions]:['CREATE'] };
-  const change=(patch={},resource=zone)=>allows(worker,fn,resource,{...ctx,...patch});
+  const change=(patch={},resource=zone)=>dns(fn,resource,{...ctx,...patch});
   assert.ok(change());
   assert.ok(change({[names]:[app,'patch.play.'+domain],[types]:['MX','CNAME','HTTPS','TXT','AAAA'],
     [actions]:['UPSERT','DELETE','CREATE']}));
-  assert.ok(allows(worker,'route53:GetChange','arn:aws:route53:::change/C123',{}));
+  assert.ok(dns('route53:GetChange','arn:aws:route53:::change/C123',{}));
   assert.ok(!change({},zone+'OTHER'));
   const role=projectDnsAccess(opts).env.PEROTTINO_PROJECT_DNS_ROLE_ARN;
   assert.ok(!allows(worker,'iam:PassRole',role,{'iam:PassedToService':'cloudformation.amazonaws.com'}));

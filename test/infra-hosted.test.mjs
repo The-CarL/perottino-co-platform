@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { hostedAdapters } from '../src/company-adapters.mjs';
 import { synthHosted } from '../infra/hosted.mjs';
+import { allows } from '../scripts/employee-policy-eval.mjs';
 
 const fixture = name => JSON.parse(readFileSync(new URL('../infra/' + name, import.meta.url)));
 const sample = () => fixture('example-hosted.json');
@@ -18,6 +19,31 @@ const props = (r, key) => r[key].Properties;
 const grants = (r, role) => r[role].Properties.Policies[0].PolicyDocument.Statement;
 const actions = (r, role) => grants(r, role).filter(s=>s.Effect==='Allow').flatMap(statement => statement.Action);
 const att = (id, name) => ({ 'Fn::GetAtt': [id, name] });
+
+// Evaluate the complete task role after substituting local stack role ARNs.
+// The separately deployed permissions boundary can only narrow this identity.
+function employee(config,r) {
+  const role=props(r,'WorkerRole'), scope=role.Tags.find(t=>t.Key==='factory:s').Value;
+  const managed=projectManagedPolicies({...config,scope});
+  assert.deepEqual(role.ManagedPolicyArns,managed.map(p=>p.arn));
+  const arn=id=>'arn:aws:iam::'+config.account+':role'+props(r,id).Path+id;
+  const inline=JSON.parse(JSON.stringify(role.Policies.flatMap(p=>p.PolicyDocument.Statement),(_,v)=>{
+    if(!v?.['Fn::GetAtt'])return v;
+    const [id,attr]=v['Fn::GetAtt'];
+    assert.equal(attr,'Arn');
+    assert.equal(r[id].Type,'AWS::IAM::Role');
+    return arn(id);
+  }));
+  assert.ok(inline.length && inline.every(s=>s.Effect==='Deny'));
+  const statements=[...inline,...managed.flatMap(p=>p.document.Statement)];
+  assert.deepEqual(statements.filter(s=>s.Effect!=='Deny').map(({Sid,...s})=>s),[
+    {Effect:'Allow',Action:'*',Resource:'*'},
+  ]);
+  const can=(action,resource,context={})=>allows(statements,action,resource,{
+    'aws:RequestedRegion':config.region,'aws:ResourceAccount':config.account,...context,
+  });
+  return {arn,can};
+}
 
 test('one explicitly bootstrapped CEO uses standalone employee tasks with durable state', t => {
   const template = render(t).template;
@@ -163,8 +189,8 @@ test('existing installations preserve storage, cluster, IAM bindings and their s
   }
   assert.equal(r.FactoryFn.Properties.FunctionName, prefix + 'agent-factory');
   assert.equal(r.WebFn.Properties.FunctionName, prefix + 'owner-console');
-  assert.equal(r.WorkerRole.Properties.Policies[0].PolicyDocument.Statement.find(s => s.Action === 'lambda:InvokeFunction').Resource,
-    'arn:aws:lambda:us-east-1:111111111111:function:' + r.ManagerFn.Properties.FunctionName);
+  const {can}=employee({...sample(),factoryScopedNames:true,existingDeployment:true},r);
+  assert.ok(can('lambda:InvokeFunction','arn:aws:lambda:us-east-1:111111111111:function:' + r.ManagerFn.Properties.FunctionName));
 });
 
 test('direct placement fits the worker inline quota after rendering full role ARNs', t => {
@@ -187,7 +213,8 @@ test('direct placement fits the worker inline quota after rendering full role AR
       'arn:aws:bedrock:us-east-1::foundation-model/' + name,
     ] };
   });
-  assert.throws(() => render(t, { ...c, additionalBedrockModels }, provenance), /inline policy exceeds/);
+  const many=render(t, { ...c, additionalBedrockModels }, provenance).template.Resources;
+  assert.deepEqual(props(many,'WorkerRole').Policies,props(r,'WorkerRole').Policies);
 });
 
 test('application uses exact preinstalled roles through native AWS calls with separate service trust', t => {
@@ -195,6 +222,7 @@ test('application uses exact preinstalled roles through native AWS calls with se
   const { Resources:r, Outputs } = render(t, c).template;
   const worker = Object.fromEntries(props(r,'WorkerTask').ContainerDefinitions[0].Environment.map(({Name, Value}) => [Name, Value]));
   const manager = props(r,'ManagerFn').Environment.Variables;
+  const {can,arn}=employee(c,r);
   const serviceRoles = [
     ['ApplicationEcsExecutionRole','ECS_EXECUTION','ecs-tasks','ecs','*'],
     ['ApplicationEcsTaskRole','ECS_TASK','ecs-tasks','ecs','*'],
@@ -215,14 +243,20 @@ test('application uses exact preinstalled roles through native AWS calls with se
       ...(source && {Condition:{ StringEquals:{'aws:SourceAccount':c.account},
         ArnLike:{'aws:SourceArn':'arn:aws:' + type + ':' + c.region + ':' + c.account + ':' + source} }}),
     }]);
-    for (const actor of ['WorkerRole','ManagerRole','OwnerRole','FactoryRole']) {
+    assert.ok(can('iam:PassRole',arn(id),{'iam:PassedToService':principal}));
+    assert.ok(!can('iam:PassRole',arn(id),{}));
+    for (const [, ,other] of serviceRoles) if(other!==service)
+      assert.ok(!can('iam:PassRole',arn(id),{'iam:PassedToService':other+'.amazonaws.com'}));
+    for (const actor of ['ManagerRole','OwnerRole','FactoryRole']) {
       const matches = grants(r,actor).filter(s => s.Action === 'iam:PassRole' &&
         [s.Resource].flat().some(a => a['Fn::GetAtt']?.[0] === id));
-      const permitted = actor === 'WorkerRole';
-      assert.deepEqual(matches.map(s => s.Condition),permitted ? [{StringEquals:{'iam:PassedToService':principal}}] : []);
+      assert.deepEqual(matches,[]);
     }
     assert.ok(!actions(r,id).some(a => /^(iam|sts|secretsmanager|cloudformation):/.test(a)));
   }
+  for(const id of ['ManagerRole','OwnerRole','FactoryRole','WorkerRole','ExecutionRole'])
+    for (const [, ,service] of serviceRoles)
+      assert.ok(!can('iam:PassRole',arn(id),{'iam:PassedToService':service+'.amazonaws.com'}));
   assert.deepEqual(actions(r,'ApplicationEcsExecutionRole').sort(),[
     'ecr:BatchCheckLayerAvailability','ecr:BatchGetImage','ecr:GetAuthorizationToken','ecr:GetDownloadUrlForLayer',
     'logs:CreateLogStream','logs:PutLogEvents']);
@@ -347,7 +381,7 @@ test('the employee runtime switch updates the worker and the read-only owner run
   }
 });
 
-test('employees can inspect stack policies only for project stacks, with no stack policy writes', t => {
+test('employee project stack inspection does not permit changing a different stack', t => {
   const provenance = fixture('example-provenance.json');
   provenance.tags['factory:environment'] = 'dev';
   for (const factoryScopedNames of [false, true]) {
@@ -355,25 +389,15 @@ test('employees can inspect stack policies only for project stacks, with no stac
     const r = render(t, config, provenance).template.Resources;
     const [worker] = props(r, 'WorkerTask').ContainerDefinitions;
     const prefix = worker.Environment.find(v => v.Name === 'PEROTTINO_PROJECT_AWS_PREFIX').Value;
-    const stack = `arn:aws:cloudformation:${config.region}:${config.account}:stack/${prefix}*/*`;
-    const policyAccess = [];
+    const stack = `arn:aws:cloudformation:${config.region}:${config.account}:stack/${prefix}test/1234`;
+    const {can}=employee(config,r);
+    assert.ok(can('cloudformation:GetStackPolicy',stack));
+    for(const action of ['UpdateStack','DeleteStack','SetStackPolicy'])
+      assert.ok(!can('cloudformation:'+action,stack.replace(prefix,'other-')),action);
     for (const [id, resource] of Object.entries(r)) {
-      if (resource.Type !== 'AWS::IAM::Role') continue;
-      const statements=grants(r,id).slice();
-      if(id==='WorkerRole') {
-        const scope=worker.Environment.find(v=>v.Name==='PEROTTINO_SCOPE').Value;
-        const managed=projectManagedPolicies({...config,scope});
-        assert.deepEqual(props(r,id).ManagedPolicyArns,managed.map(p=>p.arn));
-        statements.push(...managed.flatMap(p=>p.document.Statement));
-      }
-      for (const statement of statements) {
-        if (statement.NotAction) assert.ok(statement.NotAction.includes('cloudformation:*'));
-        for (const action of [statement.Action ?? []].flat()) {
-          if (action.endsWith('StackPolicy')) policyAccess.push([id, statement.Effect, action, statement.Resource]);
-        }
-      }
+      if (resource.Type !== 'AWS::IAM::Role' || id==='WorkerRole') continue;
+      assert.ok(!actions(r,id).some(a=>a.endsWith('StackPolicy')));
     }
-    assert.deepEqual(policyAccess, [['WorkerRole', 'Allow', 'cloudformation:GetStackPolicy', stack]]);
   }
 });
 
@@ -390,6 +414,9 @@ test('ECS injects the writer when configured and only the Git Lambda can read th
     assert.deepEqual(grants(r,'GitRole').filter(s=>s.Action==='secretsmanager:GetSecretValue').map(s=>s.Resource),expected);
     assert.deepEqual(props(r,'WorkerTask').ContainerDefinitions[0].Secrets, options.projectsGitSecretArn ? [{Name:'GH_TOKEN',ValueFrom:writer}] : undefined);
     assert.deepEqual(grants(r,'ExecutionRole').filter(s=>s.Action==='secretsmanager:GetSecretValue').map(s=>s.Resource),options.projectsGitSecretArn ? [writer] : []);
+    const {can}=employee(options,r);
+    for(const secret of [writer,reviewer,config.ownerSecretArn])
+      assert.ok(!can('secretsmanager:GetSecretValue',secret));
     for (const [id,resource] of Object.entries(r)) {
       if (id !== 'GitRole' && id !== 'GitFn') {
         assert.ok(!JSON.stringify(resource).includes(reviewer),id);
@@ -421,29 +448,27 @@ test('the owner, employees and trusted control code have disjoint entry points a
     if (id !== 'ExecutionRole') assert.ok(!actions(r, id).includes('secretsmanager:GetSecretValue'));
     assert.equal(props(r, id).PermissionsBoundary, config.permissionsBoundaryArn);
   }
-  for (const [id, target] of [['WebRole', 'OwnerFn'], ['WorkerRole', 'ManagerFn']]) {
-    const invoke = grants(r, id).filter(g => g.Action === 'lambda:InvokeFunction');
-    assert.equal(invoke.length, 1);
-    assert.equal(invoke[0].Resource, 'arn:aws:lambda:us-east-1:111111111111:function:' + props(r, target).FunctionName);
-    if (id === 'WebRole') assert.ok(!actions(r, id).some(a => a.startsWith('ecs:')));
-    if (id === 'WebRole') assert.ok(!actions(r, id).some(a => a === 'iam:PassRole' || a.startsWith('dynamodb:')));
-    if (id === 'WorkerRole') {
-      const pass = grants(r, id).find(s => [s.Action].flat().includes('iam:PassRole'));
-      assert.ok([pass.Resource].flat().some(a=>a['Fn::GetAtt']?.[0] === 'ProjectRuntimeRole'));
-      const scope = props(r,id).Tags.find(t=>t.Key==='factory:s').Value;
-      const managed = projectManagedPolicies({...config,scope});
-      assert.deepEqual(props(r,id).ManagedPolicyArns,managed.map(p=>p.arn));
-      const launches = managed.flatMap(p=>p.document.Statement).filter(s=>s.Action==='ecs:RunTask');
-      assert.equal(launches.length,1);
-      assert.ok(launches[0].Resource.includes(':task-definition/'));
-      assert.ok(launches[0].Condition.ArnLike['ecs:cluster'].includes(':cluster/'));
-      assert.equal(pass.Condition.StringEquals['iam:PassedToService'], 'lambda.amazonaws.com');
-      assert.ok(!JSON.stringify(grants(r,id)).includes('"State"'));
+  const invoke = grants(r,'WebRole').filter(g=>g.Action==='lambda:InvokeFunction');
+  const lambda='arn:aws:lambda:us-east-1:111111111111:function:';
+  assert.deepEqual(invoke.map(g=>g.Resource),[lambda+props(r,'OwnerFn').FunctionName]);
+  assert.ok(!actions(r,'WebRole').some(a=>a.startsWith('ecs:') || a==='iam:PassRole' || a.startsWith('dynamodb:')));
+  const {can}=employee(config,r);
+  for(const id of ['WebFn','OwnerFn','FactoryFn','ManagerFn','GitFn']) {
+    const fn=lambda+props(r,id).FunctionName;
+    assert.equal(can('lambda:InvokeFunction',fn),id==='ManagerFn');
+    assert.ok(!can('lambda:InvokeFunction',fn+':prod'));
+    for(const action of ['GetFunction','UpdateFunctionCode','AddPermission','DeleteFunction']) {
+      assert.ok(!can('lambda:'+action,fn),id+' '+action);
+      assert.ok(!can('lambda:'+action,fn+':prod'));
     }
   }
+  const prefix=props(r,'WorkerTask').ContainerDefinitions[0].Environment.find(v=>v.Name==='PEROTTINO_PROJECT_AWS_PREFIX').Value;
+  assert.ok(can('lambda:InvokeFunction',lambda+prefix+'game'));
+  assert.ok(can('lambda:InvokeFunction',lambda+prefix+'game:prod'));
+  assert.ok(!can('lambda:InvokeFunction',lambda+'other-project'));
   const gate = id => grants(r, id).find(s => s.Condition?.['ForAllValues:StringLike']?.['dynamodb:LeadingKeys']?.includes('COMPANY#GATE'));
   assert.equal(gate('WorkerRole'), undefined);
-  assert.ok(!actions(r,'WorkerRole').some(action=>action.startsWith('ses:')));
+  assert.ok(!can('ses:SendEmail','*'));
   assert.equal(gate('WebRole'), undefined);
   assert.ok(gate('FactoryRole').Action.includes('dynamodb:PutItem'));
   const factory = grants(r, 'FactoryRole');
@@ -452,13 +477,11 @@ test('the owner, employees and trusted control code have disjoint entry points a
   const pass = factory.find(s => s.Action === 'iam:PassRole');
   assert.deepEqual(pass.Resource, [att('WorkerRole', 'Arn'), att('ExecutionRole', 'Arn')]);
   assert.equal(pass.Condition.StringEquals['iam:PassedToService'], 'ecs-tasks.amazonaws.com');
-  assert.ok(!actions(r, 'WorkerRole').includes('bedrock-agentcore:ConnectBrowserAutomationStream'));
-  const inferenceGrants = grants(r, 'WorkerRole').filter(s => [s.Action].flat().some(a => a.startsWith('bedrock:')));
-  assert.deepEqual(inferenceGrants, [
-    { Effect: 'Allow', Action: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'], Resource: config.bedrockResourceArns },
-    { Effect: 'Allow', Action: 'bedrock:InvokeModel', Resource: 'arn:aws:bedrock:us-east-1:111111111111:project/default',
-      Condition: { ArnEquals: { 'bedrock:ModelArn': 'arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.openai.gpt-6-sol' } } },
-  ]);
+  for(const action of ['InvokeModel','InvokeModelWithResponseStream'])
+    for (const model of config.bedrockResourceArns)
+      assert.ok(can('bedrock:'+action,model,{'bedrock:InferenceProfileArn':config.bedrockResourceArns[0]}));
+  assert.ok(can('bedrock:InvokeModel','arn:aws:bedrock:us-east-1:111111111111:project/default',
+    {'bedrock:ModelArn':config.bedrockResourceArns[0]}));
 });
 
 test('only trusted broker endpoints get company storage while every application role can emit scoped telemetry', t => {
@@ -479,7 +502,8 @@ test('only trusted broker endpoints get company storage while every application 
   assert.deepEqual(variable('ManagerFn').PEROTTINO_STATE_TABLE, {Ref:'State'});
   const brokerKeys = grants(r,'FactoryRole').flatMap(g => g.Condition?.['ForAllValues:StringLike']?.['dynamodb:LeadingKeys'] ?? []);
   assert.ok(brokerKeys.includes('V2#*') && !brokerKeys.includes('*'));
-  for (const id of ['WorkerRole','WebRole','FactoryRole']) {
+  assert.ok(employee(sample(),r).can('xray:PutTraceSegments','*'));
+  for (const id of ['WebRole','FactoryRole']) {
     assert.deepEqual(grants(r,id).filter(g => String(g.Action).includes('xray:')),
       [{Effect:'Allow',Action:'xray:PutTraceSegments',Resource:'*'}]);
   }
@@ -497,7 +521,8 @@ test('browser authorization stays with the owner and employee broker across conf
   const r=original.Resources;
   const env=props(r,'WorkerTask').ContainerDefinitions[0].Environment;
   assert.deepEqual(env.find(e=>e.Name==='PEROTTINO_BROWSER_VIA_BROKER'), {Name:'PEROTTINO_BROWSER_VIA_BROKER',Value:'1'});
-  assert.ok(!actions(r,'WorkerRole').some(a=>a.startsWith('bedrock-agentcore:')));
+  assert.ok(!employee(sample(),r).can('bedrock-agentcore:StartBrowserSession',
+    'arn:aws:bedrock-agentcore:us-east-1:aws:browser/aws.browser.v1'));
   assert.ok(!actions(r,'WebRole').includes('bedrock-agentcore:StartBrowserSession'));
   assert.ok(!actions(r,'FactoryRole').includes('bedrock-agentcore:StartBrowserSession'));
   for (const role of ['OwnerRole','ManagerRole']) assert.ok(actions(r,role).includes('bedrock-agentcore:StartBrowserSession'));
@@ -524,7 +549,12 @@ test('only the company broker can prepare scoped payment slots, with no credenti
       assert.deepEqual(grants(resources,key).filter(s=>JSON.stringify(s.Resource).includes('/payment-methods/')),[metadata]);
       continue;
     }
-    assert.ok(!grants(resources,key).some(s=>JSON.stringify(s.Resource).includes('/payment-methods/')));
+    if(key==='WorkerRole') {
+      const {can}=employee(c,resources);
+      for(const action of ['CreateSecret','GetSecretValue','PutSecretValue']) {
+        assert.ok(!can('secretsmanager:'+action,base+'company/pm-test-AbC123'));
+      }
+    } else assert.ok(!grants(resources,key).some(s=>JSON.stringify(s.Resource).includes('/payment-methods/')));
   }
 });
 
@@ -542,17 +572,17 @@ test('dynamic Bedrock discovery reaches the owner API while only employees can i
   assert.equal(env('WebFn').PEROTTINO_BEDROCK_CATALOG, undefined);
   assert.equal(env('GitFn').PEROTTINO_BEDROCK_CATALOG, undefined);
   const local = 'arn:aws:bedrock:us-east-1:111111111111:';
-  const profiles = [local+'inference-profile/*', local+'application-inference-profile/*'];
-  const sources = ['arn:aws:bedrock:us-east-1::foundation-model/*', ...profiles];
+  const profiles = [local+'inference-profile/active',local+'application-inference-profile/project'];
+  const sources = ['arn:aws:bedrock:us-east-1::foundation-model/test', ...profiles];
   const inference = ['bedrock:InvokeModel','bedrock:InvokeModelWithResponseStream'];
-  const bedrock = role => grants(r, role).filter(s=>[s.Action].flat().some(action=>action.startsWith('bedrock:')));
-  assert.deepEqual(bedrock('WorkerRole'), [
-    {Effect:'Allow', Action:inference, Resource:sources},
-    {Effect:'Allow', Action:inference, Resource:'arn:aws:bedrock:*::foundation-model/*',
-      Condition:{ArnLike:{'bedrock:InferenceProfileArn':profiles}}},
-    {Effect:'Allow', Action:'bedrock:InvokeModel', Resource:local+'project/default',
-      Condition:{ArnLike:{'bedrock:ModelArn':sources}}},
-  ]);
+  const bedrock = role => grants(r, role).filter(s=>[s.Action].flat().some(action=>action?.startsWith('bedrock:')));
+  const {can}=employee(config,r);
+  for(const action of inference) {
+    for (const model of sources) assert.ok(can(action,model));
+    for (const profile of profiles) assert.ok(can(action,'arn:aws:bedrock:us-west-2::foundation-model/test',
+      {'bedrock:InferenceProfileArn':profile}));
+  }
+  for (const model of sources) assert.ok(can('bedrock:InvokeModel',local+'project/default',{'bedrock:ModelArn':model}));
   assert.equal(env('WebFn').PEROTTINO_FACTORY_OWNER_ARN,
     'arn:aws:lambda:us-east-1:111111111111:function:'+props(r,'OwnerFn').FunctionName);
   assert.deepEqual(props(r, 'OwnerFn').Role,att('OwnerRole','Arn'));
@@ -568,7 +598,7 @@ test('dynamic Bedrock discovery reaches the owner API while only employees can i
   }
 });
 
-test('Bedrock catalog size never scales the template, static deployments keep explicit model grants', t => {
+test('Bedrock catalog size never scales the role and static deployments still validate configured models', t => {
   const dynamic = { ...sample(), bedrockCatalog:true, bedrockModel:'amazon.nova-lite-v1:0' };
   const expected = render(t,dynamic).template;
   const extra = Array.from({length:50},(_,i)=>({id:'us.openai.example-'+i,resourceArns:[]}));

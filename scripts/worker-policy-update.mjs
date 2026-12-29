@@ -1,5 +1,5 @@
-import { assertWorkerAccess } from './employee-access-gate.mjs';
-// Offline builder for a managed policy change on a running hosted installation.
+import { assertWorkerAccess, assertWorkerShape } from './employee-access-gate.mjs';
+// Offline builder for an employee policy change on a running hosted installation.
 // The caller supplies the verified CloudFormation template and the previous
 // deployment receipt. Staging and reviewing the change set are separate steps.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,14 +10,29 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { resourceTags } from '../infra/foundation.mjs';
 import { synthHosted } from '../infra/hosted.mjs';
 import { infrastructureNames } from '../infra/naming.mjs';
-import { projectManagedPolicies, WORKER_POLICY_LIMIT } from '../infra/project-permissions.mjs';
+import { projectDeploymentAccess, projectManagedPolicies, workerTagGuards, WORKER_POLICY_LIMIT } from '../infra/project-permissions.mjs';
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+// A verified release receipt can authorize replacing the old Workload grants.
+// Keep all existing denials and check every other role field independently.
+function verifyLegacyWorkload(target, policies, next) {
+  const doc = policies?.[0]?.PolicyDocument;
+  const rules = doc?.Statement;
+  const guards = workerTagGuards(projectDeploymentAccess(target).tags);
+  check(Array.isArray(policies) && policies.length === 1 && policies[0].PolicyName === 'Workload' &&
+    doc?.Version === '2012-10-17' && Array.isArray(rules) &&
+    rules.some(rule => rule.Effect === 'Allow') &&
+    guards.every(guard => rules.some(rule => isDeepStrictEqual(rule, guard))) &&
+    rules.every(rule => rule.Effect === 'Allow' ||
+      (rule.Effect === 'Deny' && next.some(deny => isDeepStrictEqual(deny, rule)))),
+  'Unexpected legacy Workload or missing ownership protection.');
+}
+
 export function buildWorkerPolicyUpdate({
-  template, config, scope, release, source, runId, branch, author, previousPolicyArns,
+  template, config, scope, release, source, runId, branch, author, previousPolicyArns, previousWorkerRole,
 }) {
   const role = template?.Resources?.WorkerRole;
   const task = template?.Resources?.WorkerTask;
@@ -34,6 +49,16 @@ export function buildWorkerPolicyUpdate({
     new Set(previousPolicyArns).size === previousPolicyArns.length &&
     isDeepStrictEqual(role.Properties.ManagedPolicyArns, previousPolicyArns),
   'Employee policy attachments differ from the scoped release receipt.');
+  // Never stage a wildcard rotation under the shared permissions boundary.
+  // synthHosted separately validates the worker policy path, name and digest.
+  check(typeof config.workerPermissionsBoundaryArn === 'string' &&
+    config.workerPermissionsBoundaryArn !== config.permissionsBoundaryArn &&
+    role.Properties.PermissionsBoundary === config.workerPermissionsBoundaryArn,
+  'Employee role binding requires the installed dedicated worker permissions boundary.');
+  if (previousWorkerRole !== undefined) {
+    check(isDeepStrictEqual(role, previousWorkerRole),
+      'Deployed role differs from the previous employee role receipt.');
+  }
 
   // Previous IAM releases can have their own attribution. Keep the task's
   // runtime provenance and validate both resources against the hosted stack.
@@ -49,7 +74,10 @@ export function buildWorkerPolicyUpdate({
     template.Resources.WebFn.Properties.Code.ImageUri === config.lambdaImage,
   'Wrong installation or runtime release.');
   const policies = projectManagedPolicies(target);
-  assertWorkerAccess(target,policies.flatMap(p=>p.document.Statement));
+  const managed = policies.flatMap(p => p.document.Statement);
+  assertWorkerAccess(target, managed);
+  const updated = structuredClone(template);
+  const worker = updated.Resources.WorkerRole.Properties;
   const outdir = mkdtempSync(join(tmpdir(), 'employee-policy-'));
   try {
     const provenance = { tags, overrides: { WorkerRole: prior } };
@@ -72,15 +100,22 @@ export function buildWorkerPolicyUpdate({
     check(isDeepStrictEqual(task, expected.WorkerTask), 'Employee task or configuration drifted.');
     check(isDeepStrictEqual(expected.WorkerRole.Properties.ManagedPolicyArns, policies.map(p => p.arn)),
       'Generated policies disagree with the hosted release.');
-    expected.WorkerRole.Properties.ManagedPolicyArns = previousPolicyArns;
-    check(isDeepStrictEqual(role, expected.WorkerRole),
+    const generated = expected.WorkerRole.Properties.Policies;
+    const inline = generated.flatMap(policy => policy.PolicyDocument.Statement);
+    assertWorkerShape(managed, inline);
+    const baseline = structuredClone(expected.WorkerRole);
+    baseline.Properties.ManagedPolicyArns = previousPolicyArns;
+    if (previousWorkerRole !== undefined && !isDeepStrictEqual(role.Properties.Policies, generated)) {
+      verifyLegacyWorkload(target, previousWorkerRole.Properties.Policies, inline);
+      baseline.Properties.Policies = previousWorkerRole.Properties.Policies;
+    }
+    check(isDeepStrictEqual(role, baseline),
       'Employee role binding, trust, boundary, tags or inline policy drifted.');
+    worker.Policies = generated;
   } finally {
     rmSync(outdir, { recursive: true, force: true });
   }
 
-  const updated = structuredClone(template);
-  const worker = updated.Resources.WorkerRole.Properties;
   worker.ManagedPolicyArns = policies.map(p => p.arn);
   for (const tag of worker.Tags) if (Object.hasOwn(changes, tag.Key)) tag.Value = next[tag.Key];
   return { template: updated, policies, release, source };

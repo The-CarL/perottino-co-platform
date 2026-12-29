@@ -73,7 +73,7 @@ function bind(snapshot) {
   const docs = [...worker.Policies.map(p => p.PolicyDocument),
     ...worker.ManagedPolicyArns.map(arn => snapshot.policies.find(p => p.arn === arn).document)];
   const statements = docs.flatMap(doc => doc.Statement).map(s => ({
-    ...s, ...(s.NotResource ? {} : {Resource:[s.Resource].flat().map(resolve)}),
+    ...s, ...(s.NotResource ? {NotResource:[s.NotResource].flat().map(resolve)} : {Resource:[s.Resource].flat().map(resolve)}),
   }));
   const principal = Object.fromEntries(worker.Tags.map(({ Key, Value }) => ['aws:PrincipalTag/' + Key, Value]));
   return { resources, env, account, scope, prefix, region, iam, role, statements, principal, tableName };

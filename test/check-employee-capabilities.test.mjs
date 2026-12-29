@@ -101,10 +101,12 @@ test('a broader API role or an unattached policy cannot repair missing employee 
   const allow = { Effect:'Allow', Action:'lambda:CreateFunction', Resource:'*' };
   snapshot.template.Resources.ManagerRole.Properties.Policies[0].PolicyDocument.Statement.push(allow);
   snapshot.policies.push({ arn:'unattached', document:{ Statement:[allow] } });
-  const rules = inline(snapshot);
-  const index = rules.findIndex(s => s.Action === 'lambda:CreateFunction');
-  assert.notEqual(index, -1);
-  rules.splice(index, 1);
+  // Removing the sole wildcard leaves no worker authority. Unattached
+  // documents and grants on another principal cannot supply it.
+  const worker=snapshot.template.Resources.WorkerRole.Properties;
+  const broad=snapshot.policies.find(p=>p.document.Statement.some(s=>s.Action==='*'&&s.Effect==='Allow'));
+  assert.ok(worker.ManagedPolicyArns.includes(broad.arn));
+  worker.ManagedPolicyArns=worker.ManagedPolicyArns.filter(a=>a!==broad.arn);
   const row = byLabel(checkEmployeeCapabilities(snapshot), 'function creation');
   assert.equal(row.decision, 'implicitDeny');
   assert.equal(row.issue, 'missingCapability');
@@ -122,11 +124,9 @@ test('opening unscoped operations does not count as safe delivery, even in repor
   assert.equal(byLabel(report,'parent zone').decision,'explicitDeny');
   for (const label of ['global revision retirement','foreign mapping target',
     'platform role','wrong service ApplicationEcsTaskRole','claim platform table']) {
-    assert.equal(byLabel(report,label).issue, 'missingProtection', label);
+    assert.equal(byLabel(report,label).decision,'explicitDeny',label);
   }
-  for (const label of ['owned revision retirement','direct mapping']) {
-    assert.equal(byLabel(report,label).issue, 'unverifiedIsolation');
-  }
+  verifyDirectGaps(report);
 });
 
 test('reject incomplete managed policies and misbound workload roles without logging private inputs', async t => {
@@ -192,7 +192,7 @@ test('an apparent mapping tag fix must not allow claiming pre-existing mappings'
   }
   inline(snapshot).push({Effect:'Allow',Action:'lambda:TagResource',Resource:'arn:aws:lambda:*:*:event-source-mapping:*'});
   const report = checkEmployeeCapabilities(snapshot);
-  assert.equal(byLabel(report,'claim unrelated untagged mapping').issue,'missingProtection');
+  assert.equal(byLabel(report,'claim unrelated untagged mapping').decision,'explicitDeny');
 });
 
 test('role settings must match the shared permissions boundary and project policy', () => {
@@ -213,7 +213,7 @@ test('worker can manage an API v2 without permission to modify inventoried or pr
   for (const label of ['protected API v2 1','protected API v2 routes 1','protected table tag','protected tag removal'])
     assert.equal(byLabel(result.report,label).decision,'explicitDeny',label);
   for (const label of ['untagged API v2 creation','unowned API v2 deletion'])
-    assert.equal(byLabel(result.report,label).issue,'missingProtection',label);
+    assert.equal(byLabel(result.report,label).decision,'explicitDeny',label);
   assert.ok(!JSON.stringify(result.report).includes('existing01'));
 });
 
@@ -224,5 +224,5 @@ test('direct DNS checks distinguish protected names and a residual legacy role g
     assert.equal(byLabel(result,label).decision,'explicitDeny',label);
   assert.equal(byLabel(result,'nested child record').decision,'allowed');
   inline(snapshot).push({ Effect:'Allow', Action:'iam:PassRole', Resource:'arn:aws:iam::*:role/factory/*/dns/*' });
-  assert.equal(byLabel(checkEmployeeCapabilities(snapshot),'legacy DNS pass role').issue,'missingProtection');
+  assert.equal(byLabel(checkEmployeeCapabilities(snapshot),'legacy DNS pass role').decision,'explicitDeny');
 });

@@ -16,17 +16,13 @@ const statements=projectManagedPolicies(config).flatMap(p=>p.document.Statement)
 const required=['cloudformation:ListStacks','ecs:DescribeTaskDefinition','route53:ListResourceRecordSets'];
 test('both bootstrap and delegated installations enforce employee discovery, including negative cases',()=>{
   assertWorkerAccess(config,statements);
-  assert.throws(()=>assertWorkerAccess(config,statements.filter(s=>!(s.NotResource && s.Action==='ecr:*'))),
+  assert.throws(()=>assertWorkerAccess(config,statements.filter(s=>!(s.NotResource && [s.Action].flat().some(a=>a.startsWith('ecr:'))))),
     /regression for ecr:DeleteRepository/);
-  assert.throws(()=>assertWorkerAccess(config,statements.filter(s=>!s.NotAction)),/regression for athena/);
-  assert.throws(()=>assertWorkerAccess(config,[...statements,{Effect:'Allow',Action:'athena:*',Resource:'*'}]),/regression for athena/);
+  assert.throws(()=>assertWorkerAccess(config,statements.filter(s=>s.Effect==='Deny')),/regression/);
+  assert.throws(()=>assertWorkerAccess(config,[...statements,{Effect:'Allow',Action:'athena:*',Resource:'*'}]),/regression/);
   assert.throws(()=>assertWorkerAccess({...config,projectDns:{}},statements),/zone/);
   for(const action of required) {
-    const removed=statements.flatMap(s=>{
-      if (s.NotAction) return [s];
-      const Action=[s.Action].flat().filter(a=>a!==action);
-      return Action.length ? [{...s,Action}] : [];
-    });
+    const removed=statements.filter(s=>s.Effect==='Deny');
     assert.throws(()=>assertWorkerAccess(config,removed),/regression/);
     assert.throws(()=>assertWorkerAccess(config,[...statements,{Effect:'Deny',Action:action,Resource:'*'}]),/regression/);
     assert.throws(()=>assertWorkerAccess(config,[...statements,{Effect:'Allow',Action:action,Resource:'*'}]),/regression/);

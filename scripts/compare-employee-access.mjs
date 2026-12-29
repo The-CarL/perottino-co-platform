@@ -44,7 +44,7 @@ function rules(documents) {
       const exclusion = record(s) && Object.hasOwn(s,'NotResource');
       requireValue(record(s) &&
         Object.keys(s).every(k => ['Effect', 'Action', 'NotAction', 'Resource', 'NotResource', 'Condition', 'Sid'].includes(k)) &&
-        (!exclusion || (s.Effect==='Deny' && !Object.hasOwn(s,'Resource') && typeof s.NotResource==='string')) &&
+        (!exclusion || (s.Effect==='Deny' && !Object.hasOwn(s,'Resource') && list(s.NotResource).every(t=>typeof t==='string' && t.length || record(t)))) &&
         list(s.Resource ?? s.NotResource).length, 'Unsupported employee IAM statement.');
       const { except, actions } = actionSelector(s);
       // Splitting a NotAction list creates independent complements that can
@@ -53,7 +53,9 @@ function rules(documents) {
         ? ['NotAction(' + [...new Set(actions.map(a => a.toLowerCase()))].sort().join(',') + ')']
         : actions;
       const condition = s.Condition === undefined ? null : digest(conditions(s.Condition));
-      for (const target of list(s.Resource ?? s.NotResource)) {
+      // A NotResource list is a single complement, just like NotAction.
+      const targets=exclusion ? [{ except:list(s.NotResource).map(json).sort() }] : list(s.Resource);
+      for (const target of targets) {
         requireValue((typeof target === 'string' && target.length) || record(target));
         const scope = exclusion ? 'except' : record(target) ? 'expression' : target === '*' ? 'all' : /[*?]/.test(target) ? 'pattern' : 'exact';
         const resource = digest(exclusion ? { NotResource:target } : target);

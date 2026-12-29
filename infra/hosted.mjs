@@ -3,11 +3,11 @@ import { bedrockAccess } from './bedrock.mjs';
 import { projectBalancerPrefix } from '../src/project-balancer-prefix.mjs';
 import { App, CfnOutput, CfnResource, LegacyStackSynthesizer, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import { projectDatabasePrefix } from './project-data.mjs';
-import { applicationRoleAccess, applicationRoles } from './project-roles.mjs';
+import { applicationRoleAccess, applicationRoles, roleServices } from './project-roles.mjs';
 import { productEnvironment } from './project-auth.mjs';
 import { projectDnsAccess } from './project-dns.mjs';
 import { projectDeploymentAccess, projectManagedPolicies, applicationRolePolicy } from './project-permissions.mjs';
-import { bucketName, infrastructureNames } from './naming.mjs';
+import { bucketName, infrastructureNames, lambdaPurposes } from './naming.mjs';
 import { resourceTags } from './foundation.mjs';
 import { isValidEmployeeLimit, maxCompanyEmployees } from '../src/headcount.mjs';
 
@@ -82,6 +82,44 @@ function validate(c) {
   return { repo: 'arn:aws:ecr:' + region + ':' + account + ':repository/' + repos[0], bedrock };
 }
 
+// Role ARNs only resolve when CloudFormation deploys the stack. Generate the
+// same exclusions for synthesis and for independent review of the staged JSON.
+export function workerInlineGuards(options, roleArn = id=>({'Fn::GetAtt':[id,'Arn']})) {
+  const names = infrastructureNames(options.scope,options);
+  const projects = projectDeploymentAccess(options);
+  const dns = projectDnsAccess({...options,...projects});
+  const roles = Object.entries(applicationRoles).map(([id,{service}])=>({
+    id, principal:roleServices[service].principal, arn:roleArn(id),
+  }));
+  const fn = 'arn:aws:lambda:' + options.region + ':' + options.account + ':function:';
+  const manager = fn + names.lambda('employee-api');
+  const endpoints = [manager];
+  if (dns.env.PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN) endpoints.push(dns.env.PEROTTINO_PROJECT_HTTPS_PUBLISHER_ARN);
+  const platform = lambdaPurposes.map(purpose=>fn + names.lambda(purpose));
+  return [
+    ...projects.workerStatements(roleArn('ProjectRuntimeRole'),roles),
+    // Employees can invoke their own functions and call the employee API.
+    // A platform function name never authorizes its aliases or revisions.
+    {Effect:'Deny',Action:'lambda:InvokeFunction',NotResource:[fn+projects.prefix+'*',...endpoints]},
+    {Effect:'Deny',NotAction:'lambda:InvokeFunction',Resource:endpoints},
+    {Effect:'Deny',Action:'*',Resource:[
+      ...platform.filter(arn=>!endpoints.includes(arn)),
+      ...new Set([...platform,...endpoints].map(arn=>arn+':*')),
+    ]},
+  ];
+}
+
+// The operator installs this ceiling outside the provisioner's editable
+// namespace. An offline bootstrap can still synthesize before that step.
+export function assertWorkerBoundary(options,boundary) {
+  const names=infrastructureNames(options.scope,options);
+  const prefix='arn:aws:iam::'+options.account+':policy/factory-boundaries/'+options.scope+'/'+
+    names.label('employee-boundary')+'-';
+  requireField(typeof boundary==='string' && boundary.startsWith(prefix) &&
+    /^[a-f0-9]{16}$/.test(boundary.slice(prefix.length)) &&
+    boundary!==options.permissionsBoundaryArn,'workerPermissionsBoundaryArn');
+}
+
 export function synthHosted(config, provenance, outdir) {
   const { repo, bedrock } = validate(config);
   const modelIds=bedrock.env.PEROTTINO_BEDROCK_MODELS.split(',');
@@ -92,15 +130,8 @@ export function synthHosted(config, provenance, outdir) {
   const tags = resourceTags({ ...provenance, overrides }, Object.keys(components));
   const scope = tags.Hosted['factory:s'];
   const names = infrastructureNames(scope, config);
-  if (config.workerPermissionsBoundaryArn !== undefined) {
-    // A ceiling must be outside the provisioner's editable IAM namespace.
-    const prefix = 'arn:aws:iam::' + config.account + ':policy/factory-boundaries/' + scope + '/' +
-      names.label('employee-boundary') + '-';
-    const boundary = config.workerPermissionsBoundaryArn;
-    requireField(typeof boundary === 'string' && boundary.startsWith(prefix) &&
-      /^[a-f0-9]{16}$/.test(boundary.slice(prefix.length)) &&
-      boundary !== config.permissionsBoundaryArn, 'workerPermissionsBoundaryArn');
-  }
+  if (config.workerPermissionsBoundaryArn !== undefined)
+    assertWorkerBoundary({...config,scope},config.workerPermissionsBoundaryArn);
   const existing = config.existingDeployment ?? false;
   requireField(typeof existing === 'boolean', 'boolean existingDeployment');
   const legacyPrefix = 'factory-' + scope + '-r-';
@@ -216,17 +247,18 @@ export function synthHosted(config, provenance, outdir) {
   });
   const roleEnv = entries => Object.fromEntries(entries.map(entry => [entry.env,entry.arn]));
   const runtimeArn = arn(projectRuntime);
-  const workerGrants = [traceWrite, ...projects.workerStatements(runtimeArn, applications),
-    allow('lambda:InvokeFunction', functionArn('ManagerFn')), ...bedrock.worker];
+  const references = new Map([['ProjectRuntimeRole',runtimeArn],...applications.map(a=>[a.id,a.arn])]);
+  const workerGuards = workerInlineGuards(projectOptions, id=>references.get(id));
+  requireField(workerGuards.every(s=>s.Effect==='Deny'),'worker inline protections must contain only Deny');
   {
     // Count the rendered role ARNs, including the longest CloudFormation name.
     // Any separately installed inline policies also consume this quota.
     const paths = new Map([[runtimeArn, '/factory/' + scope + '/'], ...applications.map(a => [a.arn, a.path])]);
-    const projected = JSON.stringify({ Version:'2012-10-17', Statement:workerGrants }, (_, value) =>
+    const projected = JSON.stringify({ Version:'2012-10-17', Statement:workerGuards }, (_, value) =>
       paths.has(value) ? 'arn:aws:iam::' + account + ':role' + paths.get(value) + 'x'.repeat(64) : value);
     requireField(projected.length <= 10240, 'worker inline policy exceeds 10,240 characters');
   }
-  const workerRole = role('WorkerRole', ecs, workerGrants, ecsArn + '*');
+  const workerRole = role('WorkerRole', ecs, workerGuards, ecsArn + '*');
   if (config.protectedResourceArns?.length) workerRole.cfnOptions.metadata = { ProtectedResourceArns:config.protectedResourceArns };
   workerRole.addPropertyOverride('ManagedPolicyArns', projectManagedPolicies(projectOptions).map(p => p.arn));
   const [cpu, memory] = workerSizes[config.workerSize ?? 'small'];

@@ -125,11 +125,17 @@ test('the hosted template grants cost reads only to the broker and fixes its lin
       '11111111-1111-4111-8111-111111111111-example');
   }
   for(const [name,role] of Object.entries(r).filter(([,item])=>item.Type==='AWS::IAM::Role')) {
-    const grants=role.Properties.Policies.flatMap(p=>p.PolicyDocument.Statement).filter(row=>[row.Action].flat().some(a=>a.startsWith('ce:')));
+    const grants=role.Properties.Policies.flatMap(p=>p.PolicyDocument.Statement).filter(row=>row.Effect==='Allow' && [row.Action].flat().some(a=>a.startsWith('ce:')));
     assert.deepEqual(grants,['OwnerRole','ManagerRole'].includes(name)?[{Effect:'Allow',Action:'ce:GetCostAndUsage',Resource:[
       'arn:aws:billing::'+config.account+':billingview/primary','arn:aws:ce:us-east-1:'+config.account+':/GetCostAndUsage']},
       {Effect:'Allow',Action:'ce:ListCostAllocationTags',Resource:'*'}]:[]);
   }
+  const {projectManagedPolicies}=await import('../infra/project-permissions.mjs');
+  const {decisionFor}=await import('../scripts/employee-policy-eval.mjs');
+  const policies=projectManagedPolicies({...config,scope:'11111111-1111-4111-8111-111111111111-example'});
+  assert.deepEqual(policies.map(p=>p.arn),r.WorkerRole.Properties.ManagedPolicyArns);
+  for (const op of ['ce:GetCostAndUsage','ce:ListCostAllocationTags'])
+    assert.equal(decisionFor(policies.flatMap(p=>p.document.Statement),op,'*',{}),'explicitDeny');
   for(const name of ['OwnerFn','ManagerFn']) assert.equal(r[name].Properties.Environment.Variables.PEROTTINO_COST_ACCOUNT,config.account);
 });
 

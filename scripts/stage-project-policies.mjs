@@ -1,6 +1,5 @@
-import { assertWorkerAccess } from './employee-access-gate.mjs';
-import { allows } from './employee-policy-eval.mjs';
-import { dnsAuthority } from '../infra/project-dns/authority.mjs';
+import { assertWorkerShape, assertWorkerAccess } from './employee-access-gate.mjs';
+import { assertWorkerBoundary, workerInlineGuards } from '../infra/hosted.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { resourceTags } from '../infra/foundation.mjs';
@@ -66,6 +65,7 @@ export async function stageProjectPolicies(target, worker, identity, request) {
     isDeepStrictEqual(worker.Properties.ManagedPolicyArns, policies.map(p => p.arn)) &&
     policies.every(p => p.path === path && p.arn === 'arn:aws:iam::' + account + ':policy' + path + p.name),
     'Employee policy references differ from the selected release.');
+  assertWorkerBoundary(target,worker.Properties.PermissionsBoundary);
   // The managed documents check for tag presence. The permanent inline role
   // policy must still reject each incorrect ownership value during rotations.
   const inline = worker.Properties.Policies?.flatMap(p=>p.PolicyDocument.Statement) ?? [];
@@ -73,22 +73,9 @@ export async function stageProjectPolicies(target, worker, identity, request) {
   check(guards.length === 3 && guards.every(guard=>inline.some(rule=>isDeepStrictEqual(rule,guard))),
     'Missing or altered inline employee ownership guards.');
   const managed=policies.flatMap(p=>p.document.Statement);
+  assertWorkerShape(managed,inline);
+  check(isDeepStrictEqual(inline,workerInlineGuards(target)),'Deployment differs from reviewed worker protections.');
   assertWorkerAccess(target,managed);
-  if (target.projectDns?.nativeRecords || target.projectDns?.protectedRecords!==undefined) {
-    const {roleArn}=dnsAuthority({...target,domain:target.projectDns.domain});
-    // Local stack role references are distinct from the old external DNS role.
-    // Keep all literal ARNs and wildcard grants, including those in inline rules.
-    const literals=inline.map(rule=>({...rule,Resource:[rule.Resource].flat().filter(resource=>{
-      if (typeof resource==='string') return true;
-      const [id,attr]=resource?.['Fn::GetAtt'] ?? [];
-      check(attr==='Arn' && ['ProjectRuntimeRole','ApplicationEcsExecutionRole','ApplicationEcsTaskRole',
-        'ApplicationCodeBuildRole','ApplicationStatesRole'].includes(id),'Unverified inline employee resource.');
-      return false;
-    })}));
-    check(!allows([...managed,...literals],'iam:PassRole',roleArn,{
-      'iam:PassedToService':'cloudformation.amazonaws.com','aws:RequestedRegion':target.region,
-    }),'Employee role retained CloudFormation DNS PassRole after direct activation.');
-  }
   if (target.projectDns?.protectedRecords!==undefined) await verifyEdgeInventory(target,request);
   const app = applicationRolePolicy(target);
   check(target.applicationRolePolicyArn === app.arn, 'Unexpected application runtime policy.');

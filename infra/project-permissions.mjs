@@ -1,8 +1,9 @@
-import { employeeOwnership, namedWorkloads, namespaceGuards } from './employee-ownership.mjs';
+import { ownershipKeyGuards, namespaceGuards } from './employee-ownership.mjs';
+import { locationGuards, workerGuards } from './worker-guards.mjs';
 import { existingGuards, platformGuards } from './employee-protection.mjs';
 import { projectBalancingStatements } from './project-balancing.mjs';
 import { projectServiceStatements, projectServiceRuntimeStatements } from './project-services.mjs';
-import { applicationRolePassGrants, projectPassRoleStatements, projectRoleStatements, projectBoundaryStatements } from './project-roles.mjs';
+import { applicationRolePassGrants, projectPassRoleStatements, projectBoundaryStatements } from './project-roles.mjs';
 import { projectDataStatements } from './project-data.mjs';
 import { projectComputeStatements } from './project-compute.mjs';
 import { projectDnsAccess } from './project-dns.mjs';
@@ -12,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Token } from 'aws-cdk-lib';
 import { infrastructureNames } from './naming.mjs';
-import { projectNetworkStatements, projectNetworkDiscovery } from './project-network.mjs';
+import { projectNetworkStatements } from './project-network.mjs';
 
 const allow = (Action, Resource, Condition) => ({ Effect: 'Allow', Action, Resource, ...(Condition && { Condition }) });
 const namespaced = (service, names) => names.split(/\s+/).map(name => service + ':' + name);
@@ -89,7 +90,7 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
     allow(['lambda:Get*','lambda:List*'], fn),
     allow(['dynamodb:Describe*','dynamodb:ListTagsOfResource','dynamodb:GetResourcePolicy'], table),
   ];
-  // Regional discovery always stays in the independently staged grants.
+  // Historical probes use these examples. Employee discovery now uses the wildcard.
   const inspection = [
     // Resource-free actions need their own grant. Workload ARN wildcards
     // alone cannot authorize these calls, even on an employee-owned stack.
@@ -106,38 +107,29 @@ export function projectDeploymentAccess({ account, region, scope, resourceNamePr
 
   function workerStatements(runtimeRoleArn, applications = []) {
     const localRole = new RegExp('^arn:aws:iam::' + account + ':role/[A-Za-z0-9/+=,.@_-]+$');
-    if (typeof runtimeRoleArn !== 'string' || !(Token.isUnresolved(runtimeRoleArn) || localRole.test(runtimeRoleArn))) {
+    const exactRole = (arn,id) => typeof arn === 'string'
+      ? Token.isUnresolved(arn) || localRole.test(arn)
+      : !!id && isDeepStrictEqual(arn, {'Fn::GetAtt':[id,'Arn']});
+    if (!exactRole(runtimeRoleArn,'ProjectRuntimeRole') || applications.some(role=>!exactRole(role.arn,role.id))) {
       throw new Error('Project functions require one exact execution role.');
     }
-    const statements = [
-      allow(['cloudformation:CreateStack', 'cloudformation:UpdateStack', 'cloudformation:CreateChangeSet'],
-        stack, { ...create, ...noRole }),
-      allow(['cloudformation:DeleteStack', 'cloudformation:CancelUpdateStack', 'cloudformation:ContinueUpdateRollback',
-        'cloudformation:RollbackStack'], stack, noRole),
-      allow('iam:PassRole', runtimeRoleArn, { StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' } }),
-      allow('lambda:CreateFunction', fn, create),
-      allow(namespaced('lambda', 'UpdateFunctionCode UpdateFunctionConfiguration PutFunctionConcurrency DeleteFunctionConcurrency ' +
-        'PutFunctionEventInvokeConfig UpdateFunctionEventInvokeConfig DeleteFunctionEventInvokeConfig PutRuntimeManagementConfig ' +
-        'PutFunctionRecursionConfig'), fn, owned),
-      // Aliases and versions do not have their own tags. Their ARNs include the parent function name.
-      allow(namespaced('lambda', 'DeleteFunction PublishVersion CreateAlias UpdateAlias DeleteAlias InvokeFunction ' +
-        'CreateFunctionUrlConfig UpdateFunctionUrlConfig DeleteFunctionUrlConfig InvokeFunctionUrl RemovePermission'), fn),
-      // StringEquals deliberately matches the literal public principal, not every AWS principal.
-      allow('lambda:AddPermission', fn, { StringEquals: { 'lambda:Principal': ['*', 'apigateway.amazonaws.com', 'events.amazonaws.com'] } }),
-      allow('dynamodb:CreateTable', table, create),
-      allow(namespaced('dynamodb', 'DeleteTable UpdateTable UpdateTimeToLive UpdateContinuousBackups'), table, owned),
-      ...ddbData,
-      tag(['cloudformation:TagResource', 'lambda:TagResource', 'dynamodb:TagResource'], [stack, fn, table]),
-      ...workerTagGuards(tags),
-      ...applicationRolePassGrants(applications),
+    // PassRole cannot rely on tags. Fixed role ARNs are CloudFormation tokens
+    // until deployment, so keep this protection on the task role itself.
+    const context = { account, region, scope, prefix, tags, projectDns };
+    const passes = [
+      ...applicationRolePassGrants([{arn:runtimeRoleArn, principal:'lambda.amazonaws.com'}, ...applications]),
+      ...projectPassRoleStatements(context),
+      ...projectDnsAccess(context).statements.filter(s=>s.Effect==='Allow' && s.Action==='iam:PassRole'),
     ];
-    // Keep CloudFormation references inline. The workload reads can share the
-    // same ARN as existing unconditioned access. Only equal PassedToService
-    // conditions can combine the fixed and workload-specific role ARNs.
-    const context = { account, region, scope, prefix, tags };
-    return combineIdentical(combineIdentical([
-      ...statements, ...workloadReads, ...projectPassRoleStatements(context),
-    ], 'Action'), 'Resource');
+    const destinations = Map.groupBy(passes, s=>s.Condition.StringEquals['iam:PassedToService']);
+    return [
+      ...workerTagGuards(tags),
+      {Effect:'Deny',Action:'iam:PassRole',NotResource:passes.flatMap(s=>s.Resource)},
+      ...Array.from(destinations, ([service, rules]) => ({
+        Effect:'Deny',Action:'iam:PassRole',Resource:rules.flatMap(s=>s.Resource),
+        Condition:{StringNotEquals:{'iam:PassedToService':service}},
+      })),
+    ];
   }
   // The wildcard also matches CreateBucket if S3 supplies an owner. Both
   // grants must enforce the same location, ownership and ACL constraints.
@@ -250,13 +242,9 @@ export function managedPolicy(options, purpose, Statement) {
   const {scope, account} = options;
   const document = { Version: '2012-10-17', Statement };
   if (!Array.isArray(Statement) || Statement.some(s=>!s || !['Allow','Deny'].includes(s.Effect) ||
-    (Object.hasOwn(s,'NotAction') && !isDeepStrictEqual(s,employeeOwnership({
-      ...options,tags:projectDeploymentAccess(options).tags,
-    }).find(rule=>rule.Sid==='EmployeeOwnedResources'))) ||
-    (Object.hasOwn(s,'NotResource') && !namespaceGuards({...options,...projectDeploymentAccess(options)})
-      .some(guard=>isDeepStrictEqual(guard,s)) && (s.Effect!=='Deny' || Object.hasOwn(s,'Resource') ||
-      s.Action!=='route53:ChangeResourceRecordSets' || typeof s.NotResource!=='string' ||
-      !/^arn:aws:route53:::hostedzone\/Z[A-Z0-9]{5,32}$/.test(s.NotResource))) ||
+    (Object.hasOwn(s,'Action')===Object.hasOwn(s,'NotAction')) ||
+    (Object.hasOwn(s,'Resource')===Object.hasOwn(s,'NotResource')) ||
+    ((s.NotResource || s.NotAction) && (s.Effect!=='Deny' || !purpose.startsWith('employee-protect-'))) ||
     ![s.NotAction?'NotAction':'Action',Object.hasOwn(s,'NotResource')?'NotResource':'Resource'].every(key=>[s[key]].flat().length && [s[key]].flat().every(value=>
       typeof value==='string' && value.trim() && !Token.isUnresolved(value)))))
     throw new Error('Invalid managed policy statement for ' + purpose);
@@ -323,73 +311,27 @@ export function packWorkloadStatements(groups, extra) {
   return Object.fromEntries([...bins].map(([key,bin])=>[key,bin.statements]));
 }
 
-// The worker's permanent inline denies reject a wrong value for each ownership
-// tag independently. StringEquals therefore needs only a presence check, while
-// StringEqualsIfExists needs no duplicate check. Preserve unrelated conditions,
-// stored ownership and all explicit denies. Never mutate shared condition maps.
-function compactRequestTags(tags) {
-  const request = keyed('RequestTag', tags);
-  return statement => {
-    if (statement.Effect !== 'Allow' || !statement.Condition) return statement;
-    const Condition = structuredClone(statement.Condition);
-    for (const op of ['StringEquals', 'StringEqualsIfExists']) {
-      const terms = Condition[op];
-      if (!terms) continue;
-      for (const [key,value] of Object.entries(request)) {
-        if (terms[key] !== value || Condition.Null?.[key] !== undefined) continue;
-        delete terms[key];
-        if (op === 'StringEquals') (Condition.Null ??= {})[key] = 'false';
-      }
-      if (!Object.keys(terms).length) delete Condition[op];
-    }
-    const result = { ...statement, Condition };
-    if (!Object.keys(Condition).length) delete result.Condition;
-    return result;
-  };
-}
-
 export function projectManagedPolicies(options) {
-  const { storage, services, publicApi, inspection, tags, prefix } = projectDeploymentAccess(options);
-  const context = {...options, tags, prefix};
+  const { storage, services, publicApi, tags, prefix, bucketPrefix } = projectDeploymentAccess(options);
+  const context = {...options, tags, prefix, bucketPrefix};
   const network = projectNetworkStatements(context);
   const dns = projectDnsAccess(context);
-  // Pack Lambda, CodeBuild and ECS log grants together. Identical actions
-  // and conditions can share a Resource list without mixing ownership rules.
-  const compute = projectComputeStatements(context);
-  const logGrant = s => [s.Action].flat().every(action => action.startsWith('logs:'));
-  const storageAndLogs = combineIdentical([...storage, ...compute.filter(logGrant)], 'Resource');
-  const extra = [
-    ...inspection,
-    projectNetworkDiscovery(context), ...compute.filter(s => !logGrant(s)), ...projectDataStatements(context),
-    ...projectEventStatements(context),
-    ...(options.permissionsBoundaryArn === undefined ? [] : projectRoleStatements({ ...context,
-      boundaryArn:options.permissionsBoundaryArn, policyArn:applicationRolePolicy(options).arn })),
-    ...projectEdgeStatements({...context,domain:dns.domain}),
-  ];
-  const families = { storage:storageAndLogs, services, api:publicApi, network,
-    balancing:projectBalancingStatements(context), integration:projectServiceStatements(context) };
-  const statements = [...Object.values(families).flat(), ...extra, ...employeeOwnership(context)];
-  // Keep the authorization layers separate. Attachment order has no meaning in IAM.
-  // Resource-free operations need their own grants, since a service wildcard
-  // on a resource ARN cannot cover APIs that authorize against '*'.
-  const dnsOnly=s=>[s.Action].flat().every(a=>a.startsWith('route53'));
-  const directDns = options.projectDns?.protectedRecords !== undefined || !!options.projectDns?.nativeRecords;
-  const zoneGuards = directDns ? [
-    { Effect:'Deny', Action:'route53:ChangeResourceRecordSets',
-      NotResource:'arn:aws:route53:::hostedzone/'+options.projectDns.zoneId },
-    { Effect:'Deny', Action:'route53:ChangeResourceRecordSets', Resource:'*', Condition:{
-      'ForAnyValue:StringEquals':{'route53:ChangeResourceRecordSetsRecordTypes':['NS','SOA','DS']},
-    } },
-  ] : [];
+  // Preserve independent restrictions on sensitive operations. The authority
+  // model is open by default. No service-specific Allow is attached here.
+  const priorDenies = [
+    ...storage, ...services, ...publicApi, ...network, ...projectComputeStatements(context),
+    ...projectDataStatements(context), ...projectEventStatements(context),
+    ...projectEdgeStatements({...context,domain:dns.domain}), ...projectBalancingStatements(context),
+    ...projectServiceStatements(context), ...ownershipKeyGuards(context), ...dns.statements,
+  ].filter(s=>s.Effect==='Deny');
   const groups = {
-    'broad-access': [...statements.filter(s=>s.Effect==='Allow').map(compactRequestTags(tags)),...namedWorkloads(context)],
-    'protect-existing': [...existingGuards(options),...namespaceGuards(context)],
-    'protect-dns': [...zoneGuards,...dns.statements,...statements.filter(s=>s.Effect==='Deny' && dnsOnly(s))],
+    'protect-existing': [...existingGuards(options),...namespaceGuards(context),...locationGuards(context)],
     'protect-platform': [...platformGuards(options,infrastructureNames(options.scope,options)),
-      ...statements.filter(s=>s.Effect==='Deny' && !dnsOnly(s))],
+      ...priorDenies, ...workerGuards(context,applicationRolePolicy(options).arn)],
   };
-  const result = [];
+  const result = [managedPolicy(options,'employee-access',[allow('*','*')])];
   for (const [purpose, rules] of Object.entries(groups)) {
+    if (!rules.every(r=>r.Effect==='Deny')) throw new Error('Supplemental worker permissions must only deny');
     const bins=Object.values(packWorkloadStatements({},rules));
     bins.forEach((statements,i)=>result.push(managedPolicy(options,
       'employee-'+purpose+(bins.length===1?'':'-'+(i+1)),statements)));

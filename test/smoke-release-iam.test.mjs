@@ -7,7 +7,8 @@ const account = '111111111111', region = 'eu-west-1', release = 'b'.repeat(40);
 const project = '11111111-1111-4111-8111-111111111111';
 const scope = project + '-staging';
 const boundaryArn='arn:aws:iam::'+account+':policy/release-boundary';
-const target = { account, region, scope, stack: 'example-company-runtime', release, zoneId:'ZEXAMPLE',boundaryArn };
+const workerBoundaryArn=boundaryArn+'-worker';
+const target = { account, region, scope, stack: 'example-company-runtime', release, zoneId:'ZEXAMPLE',boundaryArn,workerBoundaryArn };
 const purpose = { WorkerRole:'employee-runtime', ManagerRole:'employee-api', ProjectRuntimeRole:'project-runtime',
   ExecutionRole:'employee-task-launch', ApplicationEcsExecutionRole:'app-ecs-launch', ApplicationEcsTaskRole:'app-ecs-runtime',
   ApplicationCodeBuildRole:'app-build', ApplicationStatesRole:'app-workflow' };
@@ -17,6 +18,10 @@ const hash=s=>createHash('sha256').update(s).digest('hex');
 const domain='apps.example.test';
 const dnsPrefix='app-'+hash(JSON.stringify([account,region,scope,target.zoneId,domain])).slice(0,12)+'-';
 const mockPolicy={Version:'2012-10-17',Statement:[{Effect:'Allow',Action:'s3:ListBucket',Resource:'private-policy-fixture'}]};
+const grantArn='arn:aws:iam::'+account+':policy/private-employee-grant';
+const guardArn='arn:aws:iam::'+account+':policy/private-employee-guard';
+const grant={Statement:[{Action:'*',Effect:'Allow',Resource:'*'}],Version:'2012-10-17'};
+const guard={Statement:{Action:'s3:*',Effect:'Deny',Resource:'private-policy-fixture'},Version:'2012-10-17'};
 
 function fixture(guarded = false) {
   const calls = [], simulations = [];
@@ -30,7 +35,7 @@ function fixture(guarded = false) {
     const path='/factory/'+scope+'/'+(id in appRoles?'work/':'');
     return [id,{ RoleName:name, Path:path, Arn:'arn:aws:iam::'+account+':role'+path+name,
       RoleId:'AROA' + String(i).repeat(17), Tags:toTags({...tags,Name:'org-staging-'+label}),
-      AssumeRolePolicyDocument:mockPolicy, PermissionsBoundary:{PermissionsBoundaryArn:boundaryArn} }];
+      AssumeRolePolicyDocument:mockPolicy, PermissionsBoundary:{PermissionsBoundaryArn:id==='WorkerRole'?workerBoundaryArn:boundaryArn} }];
   }));
   const appOutputs=Object.fromEntries(Object.keys(appRoles).map(id=>[id+'Arn',roles[id].Arn]));
   const appEnv=Object.fromEntries(Object.entries(appRoles).map(([id,key])=>['PEROTTINO_PROJECT_'+key+'_ROLE_ARN',roles[id].Arn]));
@@ -69,15 +74,17 @@ function fixture(guarded = false) {
       case 'iam:get-role':
         return {Role:Object.values(roles).find(r=>r.RoleName===input.RoleName)};
       case 'iam:list-attached-role-policies':
+        if(input.RoleName===roles.WorkerRole.RoleName) return {AttachedPolicies:[{PolicyArn:grantArn},{PolicyArn:guardArn}]};
         return {AttachedPolicies:input.RoleName===roles.ManagerRole.RoleName?[]:[{PolicyArn:'arn:aws:iam::'+account+':policy/private-policy'}]};
       case 'iam:get-policy':
         return {Policy:{Arn:input.PolicyArn,DefaultVersionId:'v3'}};
       case 'iam:get-policy-version':
-        return {PolicyVersion:{VersionId:input.VersionId,IsDefaultVersion:true,Document:mockPolicy}};
+        return {PolicyVersion:{VersionId:input.VersionId,IsDefaultVersion:true,Document:
+          input.PolicyArn===grantArn?grant:input.PolicyArn===guardArn?guard:mockPolicy}};
       case 'iam:list-role-policies':
         return {PolicyNames:['private-inline']};
       case 'iam:get-role-policy':
-        return {...input,PolicyDocument:encodeURIComponent(JSON.stringify(mockPolicy))};
+        return {...input,PolicyDocument:encodeURIComponent(JSON.stringify(input.RoleName===roles.WorkerRole.RoleName?guard:mockPolicy))};
       case 'iam:simulate-principal-policy': break;
       default: assert.fail('Unexpected operation ' + operation);
     }
@@ -340,9 +347,7 @@ test('a positive result requires consistent evidence from the attached permissio
 
 test('worker and API boundaries are checked independently against external inputs',async()=>{
   const f=fixture();
-  const workerBoundaryArn=boundaryArn+'-worker';
-  f.roles.WorkerRole.PermissionsBoundary.PermissionsBoundaryArn=workerBoundaryArn;
-  await assert.rejects(smoke(target,f.aws),/WorkerRole unexpected permissions boundary/);
+  await assert.rejects(smoke({...target,workerBoundaryArn:boundaryArn},f.aws),/WorkerRole unexpected permissions boundary/);
   await assert.rejects(smoke({...target,workerBoundaryArn,apiBoundaryArn:workerBoundaryArn},f.aws),/ManagerRole unexpected/);
   await assert.rejects(smoke({...target,workerBoundaryArn,runtimeBoundaryArn:workerBoundaryArn},f.aws),/ProjectRuntimeRole unexpected/);
   assert.equal(f.simulations.length,0);
@@ -356,19 +361,87 @@ test('worker and API boundaries are checked independently against external input
     assert.equal(snap.arnHash,hash(f.roles[name].Arn));
     assert.deepEqual(snap.boundary,{arnHash:hash(name==='WorkerRole'?workerBoundaryArn:boundaryArn),
       versionId:'v3',sha256:snap.trustHash});
+    if (name==='WorkerRole') {
+      assert.deepEqual(snap.attached,[{arnHash:hash(grantArn),versionId:'v3',sha256:hash(JSON.stringify(grant))},
+        {arnHash:hash(guardArn),versionId:'v3',sha256:hash(JSON.stringify(guard))}]);
+      assert.deepEqual(snap.inline,[{nameHash:hash('private-inline'),sha256:hash(JSON.stringify(guard))}]);
+      continue;
+    }
     assert.deepEqual(snap.attached,name==='ManagerRole'?[]:[{arnHash:hash('arn:aws:iam::'+account+':policy/private-policy'),
       versionId:'v3',sha256:snap.trustHash}]);
     assert.deepEqual(snap.inline,[{nameHash:hash('private-inline'),sha256:snap.trustHash}]);
   }
   const rerun=await smoke({...options,expectedEvidenceDigest:report.evidenceDigest},async(...args)=>{
     const data=await f.aws(...args);
-    if(args[1]==='get-role-policy') data.PolicyDocument={Statement:mockPolicy.Statement,Version:mockPolicy.Version};
+    if(args[1]==='get-role-policy') {
+      const doc=args[2].RoleName===f.roles.WorkerRole.RoleName?guard:mockPolicy;
+      data.PolicyDocument={Statement:doc.Statement,Version:doc.Version};
+    }
+    if(args[1]==='get-policy-version' && args[2].PolicyArn===grantArn)
+      data.PolicyVersion.Document=encodeURIComponent(JSON.stringify(grant));
     return data;
   });
   assert.equal(rerun.evidenceDigest,report.evidenceDigest);
-  const noExpected=await smoke({...target,boundaryArn:undefined},f.aws);
+  const noExpected=await smoke({...target,boundaryArn:undefined,workerBoundaryArn:undefined},f.aws);
   assert.equal(noExpected.evidenceDigest,null);
   assert.equal(noExpected.results.filter(r=>r.unavailable==='MissingExpectedBoundary').length,Object.keys(purpose).length);
+});
+
+test('a proof requires an explicit, dedicated worker boundary even for matching role inputs',async()=>{
+  const omitted=await smoke({...target,workerBoundaryArn:undefined},fixture().aws);
+  assert.equal(omitted.evidenceDigest,null);
+  assert.ok(omitted.results.some(r=>r.role==='WorkerRole' && r.unavailable==='MissingExpectedBoundary'));
+  for(const other of ['WorkerRole','ProjectRuntimeRole']) {
+    const f=fixture();
+    const shared=other==='WorkerRole';
+    f.roles[other].PermissionsBoundary.PermissionsBoundaryArn=shared?boundaryArn:workerBoundaryArn;
+    const options=shared?{workerBoundaryArn:boundaryArn}:{runtimeBoundaryArn:workerBoundaryArn};
+    await assert.rejects(smoke({...target,...options},f.aws),/dedicated permissions boundary/);
+    assert.equal(f.simulations.length,0);
+  }
+});
+
+test('preflight and postflight reject missing, split, duplicate, conditional or inline worker grants',async()=>{
+  const changes=[
+    (op,data,input)=>{if(op==='list-attached-role-policies') data.AttachedPolicies=[{PolicyArn:guardArn}];},
+    (op,data,input)=>{if(input.PolicyArn===guardArn && data.PolicyVersion) data.PolicyVersion.Document=grant;},
+    (op,data,input)=>{if(input.PolicyArn===grantArn && data.PolicyVersion) data.PolicyVersion.Document=mockPolicy;},
+    (op,data,input)=>{if(input.PolicyArn===grantArn && data.PolicyVersion)
+      data.PolicyVersion.Document={Statement:[grant.Statement[0],guard.Statement]};},
+    (op,data,input)=>{if(input.PolicyArn===grantArn && data.PolicyVersion)
+      data.PolicyVersion.Document={Statement:{...grant.Statement[0],Condition:{Bool:{'aws:SecureTransport':'true'}}}};},
+    (op,data,input)=>{if(input.PolicyArn===guardArn && data.PolicyVersion)
+      data.PolicyVersion.Document={Statement:[guard.Statement,...mockPolicy.Statement]};},
+    (op,data)=>{if(op==='list-role-policies') data.PolicyNames.push('private-extra');},
+  ];
+  for (const change of changes) for (const postflight of [false,true]) {
+    const f=fixture();
+    await assert.rejects(smoke(target,async(...args)=>{
+      const [,op,input]=args;
+      const data=await f.aws(...args);
+      if ((!postflight || f.simulations.length) && (!input.RoleName || input.RoleName===f.roles.WorkerRole.RoleName)) {
+        change(op,data,input);
+        if(op==='get-role-policy' && input.PolicyName==='private-extra') data.PolicyDocument=mockPolicy;
+      }
+      return data;
+    }),/WorkerRole (?:managed policy|must have exactly one|inline policy)/);
+    assert.equal(f.simulations.length>0,postflight);
+  }
+});
+
+test('a dedicated wildcard grant needs no supplemental policies when the boundary suffices',async()=>{
+  const f=fixture();
+  const report=await smoke(target,async(...args)=>{
+    const data=await f.aws(...args);
+    if(args[2].RoleName===f.roles.WorkerRole.RoleName) {
+      if(data.AttachedPolicies) data.AttachedPolicies=[{PolicyArn:grantArn}];
+      if(data.PolicyNames) data.PolicyNames=[];
+    }
+    return data;
+  });
+  assert.match(report.evidenceDigest,/^[a-f0-9]{64}$/);
+  assert.equal(report.roles.WorkerRole.attached.length,1);
+  assert.deepEqual(report.roles.WorkerRole.inline,[]);
 });
 
 test('policy, trust, image and role drift invalidates a bound proof, including same-ARN changes',async()=>{
@@ -377,7 +450,7 @@ test('policy, trust, image and role drift invalidates a bound proof, including s
   const changes=[
     (f,op,data,params)=>{if(op==='get-policy' && params.PolicyArn===boundaryArn) data.Policy.DefaultVersionId='v4';},
     (f,op,data,params)=>{if(op==='get-policy' && params.PolicyArn!==boundaryArn) data.Policy.DefaultVersionId='v4';},
-    (f,op,data)=>{if(op==='get-policy-version') data.PolicyVersion.Document=changed;},
+    (f,op,data,params)=>{if(op==='get-policy-version' && params.PolicyArn===guardArn) data.PolicyVersion.Document=changed;},
     (f,op,data)=>{if(op==='get-role-policy') data.PolicyDocument=changed;},
     f=>{f.roles.ExecutionRole.AssumeRolePolicyDocument=changed;},
     f=>{f.roles.WorkerRole.RoleId='AROA'+'Y'.repeat(17);},
@@ -401,7 +474,7 @@ test('unreadable IAM evidence stays incomplete and never authorizes a live proof
     ['list-role-policies','inline policies']]) {
     const f=fixture();
     const report=await smoke(target,async(...args)=>{
-      if(args[1]===operation && (operation!=='get-policy'||args[2].PolicyArn===boundaryArn))
+      if(args[1]===operation && (operation!=='get-policy'||args[2].PolicyArn===workerBoundaryArn))
         throw Object.assign(new Error('private debugging data'),{code:'AccessDenied'});
       return f.aws(...args);
     });

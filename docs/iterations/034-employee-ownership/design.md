@@ -162,9 +162,17 @@ Carlo confirmed [one CLI for custom tools](../../decisions/003-employee-cli.md) 
 
 Keep mobile publishing, outbound first-contact policy, cross-service identity, purchases, shared addresses, model profiles and shared credentials in the backlog. Reopen them when an approved customer journey needs them. None is necessary for the proposed quote trial.
 
+### Single worker grant
+
+**Accepted 29 December 2026.** Carlo requested implementation and redeployment of [Decision 008](../../decisions/008-employee-infrastructure.md). The [BUG-017 correction](#bug-017-correction) preserved project names but left 13 broad access policies, six additional managed policies and two inline policies on the worker. That arrangement still required changes to grants when employees chose new infrastructure.
+
+Use **one unconditional wildcard Allow** across all identity policies on the employee task role. Make the dedicated worker permissions boundary the primary protection for existing infrastructure and DNS. Add only necessary supplemental denies and explain each group. This supersedes the previous grant structure. Keep employee choice, direct native AWS access, protected resources and the shared account. This IAM change requires no new service, CI workflow, employee or paid company trial.
+
+**Acceptance.** Compare both synthesized and installed policies against the [release checks](../../decisions/008-employee-infrastructure.md#release-checks). Verify the same worker can use a new service without adding grants. Pair project operations with protected targets, identical ownership tags and mixed DNS batches. Keep a recoverable prior configuration. A missing protection or unexpected grant blocks rollout. Record inconclusive simulation cases and live lifecycle evidence separately under [Feature 12](../../FEATURES.md#feature-12).
+
 ## Delivery evidence
 
-The release candidate keeps one parent turn per employee and makes the board optional. Employee workload IAM, the factory role, deployment choices, protected resources and DNS are unchanged. The four [AWS policy families](../../../infra/EMPLOYEE-AWS-ACCESS.md#employee-policy-families) remain on their existing paths. Validate the exact image delta and deployed boundary bindings separately.
+The initial runtime release kept one parent turn per employee and made the board optional. It left employee workload IAM, the factory role, deployment choices, protected resources and DNS unchanged. The later worker IAM changes have separate records below.
 
 - The [native CLI exercise](../../../test/subagent-sdk.test.mjs) kept a helper waiting until the parent checked its inbox and acknowledged a changed request. Local model responses were scripted. The [durable replay](../../../test/employee-direction.test.mjs) tests a change behind 33 messages, separate preview and processing, prior reply hints and return to older work. This tests mechanics. It cannot predict model choices, interrupt a running external operation or guarantee a two-minute response. Priority is bounded to the first 400 chat and 100 mail entries per lookup.
 - [Direct owner trust](../../../infra/INBOUND-EMAIL.md) starts empty and requires owner enrollment plus authenticated delivery. The authenticated DM path remains available. Roll back an enrollment by revoking it, then check any earlier in-flight effects. A new grant cannot reauthorize old mail.

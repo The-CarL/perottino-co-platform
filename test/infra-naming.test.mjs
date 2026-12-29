@@ -72,7 +72,10 @@ test('alternate commercial account and region fit Lambda, IAM and policy limits 
     assert.equal(resources.ManagerFn.Properties.FunctionName, names.lambda('employee-api'));
     const invocation = resources.WorkerRole.Properties.Policies[0].PolicyDocument.Statement
       .find(statement=>statement.Action==='lambda:InvokeFunction');
-    assert.equal(invocation.Resource,'arn:aws:lambda:'+region+':'+account+':function:'+names.lambda('employee-api'));
+    const base='arn:aws:lambda:'+region+':'+account+':function:';
+    assert.equal(invocation.Effect,'Deny');
+    assert.deepEqual(invocation.NotResource,[base+names.name(factoryScopedNames?'work':'app')+'-*',
+      base+names.lambda('employee-api')]);
     const roles = Object.values(resources).filter(r=>r.Type==='AWS::IAM::Role');
     for(const {Properties:{RoleName,ManagedPolicyArns=[]}} of roles) {
       if (!factoryScopedNames) assert.ok(RoleName.length <= 64 && RoleName.endsWith('-'+region));

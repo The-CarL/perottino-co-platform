@@ -75,8 +75,7 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
   requireValue(Array.isArray(policyArns),'Invalid employee managed policy references.');
   const api=resources.ManagerRole?.Properties;
   const apiVars=resources.ManagerFn?.Properties.Environment?.Variables ?? {};
-  requireValue(policyArns.length || !api && !worker.Environment.some(e=>e.Name.startsWith('PEROTTINO_PROJECT_ROLE_')),
-    'Missing employee managed policy references.');
+  requireValue(policyArns.length,'Missing employee managed policy references.');
   // Staffing is still a platform operation. Its ECS and PassRole grants must
   // match the factory's lifecycle grants exactly, with no app role or mapping grants.
   const lifecycle=resources.FactoryRole?.Properties.Policies?.flatMap(p=>p.PolicyDocument.Statement) ?? [];
@@ -88,7 +87,7 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
       isDeepStrictEqual(rule,{Effect:'Allow',Action:'lambda:InvokeFunction',Resource:{'Fn::GetAtt':['GitFn','Arn']}}) ||
       lifecycle.some(grant=>isDeepStrictEqual(rule,grant))))),
     'Employee API must not carry application provisioning grants or settings.');
-  if (policyArns.length) {
+  {
     const {stageProjectPolicies}=await import('./stage-project-policies.mjs');
     const vars=Object.fromEntries(worker.Environment.map(({Name,Value})=>[Name,Value]));
     const {PEROTTINO_PROJECT_DOMAIN:domain, PEROTTINO_PROJECT_ZONE_ID:zoneId,
@@ -155,8 +154,34 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
     // and application policy hashes must both bind to the same exclusions.
     const {ProtectedResourceArns:protectedResourceArns=[]}=role.Metadata ?? {};
     requireValue(Array.isArray(protectedResourceArns),'Invalid protected resource inventory.');
-    await stageProjectPolicies({account,region,scope,source,resourceNamePrefix,factoryScopedNames,projectDns,
-      permissionsBoundaryArn,applicationRolePolicyArn,protectedResourceArns},role,identity,request);
+    const options={account,region,scope,source,resourceNamePrefix,factoryScopedNames,projectDns,
+      permissionsBoundaryArn,applicationRolePolicyArn,protectedResourceArns};
+    // Recreate the role references from trusted logical IDs. An extra Allow,
+    // a missing Deny, or a different PassRole target must stop publication.
+    const {assertWorkerBoundary,workerInlineGuards}=await import('../infra/hosted.mjs');
+    assertWorkerBoundary(options,role.Properties.PermissionsBoundary);
+    requireValue(isDeepStrictEqual(role.Properties.AssumeRolePolicyDocument,{Version:'2012-10-17',Statement:[{
+      Effect:'Allow',Action:'sts:AssumeRole',Principal:{Service:'ecs-tasks.amazonaws.com'},
+      Condition:{StringEquals:{'aws:SourceAccount':account},ArnLike:{'aws:SourceArn':'arn:aws:ecs:'+region+':'+account+':*'}},
+    }]}),'Unexpected employee role trust.');
+    const guards=workerInlineGuards(options);
+    requireValue(guards.every(s=>s.Effect==='Deny') && isDeepStrictEqual(role.Properties.Policies,
+      [{PolicyName:'Workload',PolicyDocument:{Version:'2012-10-17',Statement:guards}}]),
+      'Missing or altered inline employee ownership guards or platform protections.');
+    // Reject an extra attachment to the worker and the wildcard policy on
+    // another principal. Accept only unambiguous references in this stack.
+    for (const item of Object.values(resources)) {
+      if (item!==role && ['AWS::IAM::Role','AWS::IAM::User','AWS::IAM::Group'].includes(item.Type)) {
+        const attached=item.Properties.ManagedPolicyArns ?? [];
+        requireValue(Array.isArray(attached) && attached.every(arn=>typeof arn==='string' && !policyArns.includes(arn)),
+          'Employee managed policy attached to a different principal.');
+      }
+      if (!['AWS::IAM::Policy','AWS::IAM::ManagedPolicy','AWS::IAM::RolePolicy'].includes(item.Type)) continue;
+      const roles=item.Type==='AWS::IAM::RolePolicy' ? [item.Properties.RoleName] : item.Properties.Roles ?? [];
+      requireValue(Array.isArray(roles) && roles.every(value=>value?.Ref && value.Ref!=='WorkerRole' &&
+        resources[value.Ref]?.Type==='AWS::IAM::Role'),'Unverified external employee policy attachment.');
+    }
+    await stageProjectPolicies(options,role,identity,request);
   }
   const checksum=createHash('sha256').update(bytes).digest(), sha256=checksum.toString('hex');
   const key='releases/'+source+'/'+sha256+'/Hosted.template.json';
@@ -183,7 +208,7 @@ export async function stageHostedTemplate({assembly,account,region,scope,source,
   requireValue(url.href.length<=1024,'Version URL exceeds the CloudFormation limit.');
   return {account,region,scope,source,stack:hostedStack,bootstrapStack,bucket,key,versionId:head.VersionId,sha256,bytes:bytes.length,
     workerImage:worker.Image,lambdaImage:app.Code.ImageUri,templateUrl:url.href,
-    ...(policyArns.length && {workerPolicyArns:policyArns})};
+    workerPolicyArns:policyArns};
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
   try {

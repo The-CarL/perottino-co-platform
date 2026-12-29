@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { workerBoundaryCandidate, workerParameterBoundaryCandidate } from '../infra/worker-boundary.mjs';
+import { projectManagedPolicies } from '../infra/project-permissions.mjs';
 import { allows } from '../scripts/employee-policy-eval.mjs';
 
 // Synthetic factory-shaped policy. No account exports belong in this repo.
@@ -142,6 +143,32 @@ function upgrade({ input, destination, stack }) {
   const b = Buffer.from(JSON.stringify(input));
   return workerBoundaryCandidate(destination, stack, b, digest(b));
 }
+
+test('one wildcard grant retains the prior discovery, native and protected-record boundary documents', () => {
+  // Captured from the previous generator using this synthetic factory input.
+  // A digest change also changes the boundary ARN and requires a new review.
+  const fixture = upgradeInput();
+  assert.equal(render().Metadata.PolicySHA256,'eeb0942121913ff94fd32c1887c426bf65599f615f4d644297df04b5caa08670');
+  assert.equal(upgrade(fixture).Metadata.PolicySHA256,'444d08eb35ff26e9e78901618c36516f055fb9b0cf921d0a64a66757792d8872');
+  fixture.destination.projectDns={...config.projectDns,protectedRecords:['game.'+config.projectDns.domain]};
+  const result=upgrade(fixture);
+  assert.equal(result.Metadata.PolicySHA256,'d36004faac7d0190b703c89b05c9b3f4d17652630a3002687d642877ce3ce2b2');
+  const identity=projectManagedPolicies({...fixture.destination,scope}).flatMap(p=>p.document.Statement);
+  assert.deepEqual(identity.filter(s=>s.Effect!=='Deny'),[{Effect:'Allow',Action:'*',Resource:'*'}]);
+  const boundary=result.Resources.WorkerBoundary.Properties.PolicyDocument.Statement;
+  const ctx={'aws:PrincipalArn':role.Arn,'aws:PrincipalTag/factory:s':scope,
+    'aws:PrincipalTag/factory:project-id':scope.slice(0,-4),'aws:PrincipalTag/factory:environment':'dev',
+    'aws:SecureTransport':'true'};
+  const effective=(action,resource)=>allows(identity,action,resource,ctx)&&allows(boundary,action,resource,ctx);
+  assert.ok(effective('cloudformation:ListStacks','*'));
+  assert.ok(!effective('s3:DeleteObject','arn:aws:s3:::unrelated/key'));
+  assert.ok(!effective('route53:ListResourceRecordSets',parent));
+  assert.ok(effective('route53:ListResourceRecordSets',child));
+  for (const arn of boundary.find(s=>Array.isArray(s.NotResource)).NotResource.filter(s=>s.includes('/aws-service-role/'))) {
+    assert.ok(effective('iam:GetRole',arn));
+    assert.ok(!effective('iam:PassRole',arn));
+  }
+});
 
 test('direct DNS upgrade independently reconstructs the installed worker boundary and preserves protections', () => {
   const fixture = upgradeInput(), before = structuredClone(fixture);

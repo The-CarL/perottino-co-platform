@@ -12,11 +12,15 @@ async function assembly(t, options = {}, environment) {
   const dir=await mkdtemp(join(tmpdir(),'perottino-release-test-'));t.after(()=>rm(dir,{recursive:true,force:true}));
   const c=await readExample('example-hosted.json'),p=await readExample('example-provenance.json');
   if(options.factoryScopedNames)p.tags['factory:environment']=environment ?? 'dev';
-  const stack=synthHosted({...c,...options},p,dir);
+  const scope=p.tags['factory:project-id']+'-'+p.tags['factory:environment'];
+  const prefix=options.resourceNamePrefix ?? 'perottino-co-'+p.tags['factory:environment'];
+  const workerPermissionsBoundaryArn='arn:aws:iam::'+c.account+':policy/factory-boundaries/'+scope+'/'+
+    prefix+'-employee-boundary-0123456789abcdef';
+  const stack=synthHosted({...c,workerPermissionsBoundaryArn,...options},p,dir);
   const content=JSON.stringify(stack.template)+'\n';
   await writeFile(stack.templateFullPath,content);
   const tags=p.tags;
-  return {...options,assembly:dir,account:c.account,region:c.region,scope:tags['factory:project-id']+'-'+tags['factory:environment'],
+  return {...options,assembly:dir,account:c.account,region:c.region,scope,
     source:tags['factory:last-source-commit'],content,registry:c.lambdaImage.split('@')[0]};
 }
 function provider(o,certificateOverrides={}) {
@@ -134,6 +138,12 @@ test('release stages only the exact employee policies with provenance and reuses
   assert.deepEqual([...s.policies.keys()],[...role.ManagedPolicyArns,appArn]);
   assert.ok(!role.ManagedPolicyArns.includes(appArn));
   assert.deepEqual(receipt.workerPolicyArns,role.ManagedPolicyArns);
+  const workerPolicies=role.ManagedPolicyArns.map(arn=>s.policies.get(arn).PolicyVersion.Document);
+  const inline=role.Policies.flatMap(p=>p.PolicyDocument.Statement);
+  assert.ok(inline.length && inline.every(s=>s.Effect==='Deny'));
+  const permissions=[...inline,...workerPolicies.flatMap(p=>p.Statement)];
+  assert.deepEqual(permissions.filter(s=>s.Effect!=='Deny').map(({Sid,...rule})=>rule),
+    [{Effect:'Allow',Action:'*',Resource:'*'}]);
   assert.ok(s.calls.indexOf('get-policy-version')<s.calls.indexOf('put-object'));
   for(const {Policy,Tags,PolicyVersion} of s.policies.values()){
     const labels=Object.fromEntries(Tags.map(t=>[t.Key,t.Value]));
@@ -174,6 +184,12 @@ test('release validates the template policy set and role provenance before IAM c
     [role=>delete role.ManagedPolicyArns,/policy references/],
     [role=>role.ManagedPolicyArns.push('arn:aws:iam::aws:policy/AdministratorAccess'),/policy references/],
     [role=>role.Path='/other/',/policy references/],
+    [role=>delete role.PermissionsBoundary,/workerPermissionsBoundaryArn/],
+    [role=>role.PermissionsBoundary='arn:aws:iam::'+o.account+':policy/ExampleBoundary',/workerPermissionsBoundaryArn/],
+    [role=>role.PermissionsBoundary=role.PermissionsBoundary.replace(o.scope,'other'),/workerPermissionsBoundaryArn/],
+    [role=>role.PermissionsBoundary+='-',/workerPermissionsBoundaryArn/],
+    [role=>role.AssumeRolePolicyDocument.Statement[0].Principal='*',/employee role trust/],
+    [role=>delete role.AssumeRolePolicyDocument.Statement[0].Condition,/employee role trust/],
     [role=>role.Tags.find(t=>t.Key==='factory:last-source-commit').Value='f'.repeat(40),/policy provenance/],
     [role=>role.Tags.push({Key:'factory:s',Value:o.scope}),/policy provenance/],
   ]){
@@ -197,6 +213,41 @@ test('staging rejects any missing or altered permanent ownership deny before IAM
     await assert.rejects(stageHostedTemplate(o,s.request),/inline employee ownership guards/);
   }
   assert.ok(!s.calls.includes('get-policy') && !s.calls.includes('create-policy') && !s.calls.includes('put-object'));
+});
+
+test('staging rejects stale inline Allows and changes to employee service or role exceptions',async t=>{
+  const o=await assembly(t),s=provider(o);
+  const extra={Effect:'Allow',Action:'ec2:DescribeInstances',Resource:'*'};
+  for (const mutate of [
+    rules=>rules.push(extra),
+    rules=>rules.splice(rules.findIndex(r=>r.Action==='iam:PassRole' && r.Condition),1),
+    rules=>rules.find(r=>r.Action==='iam:PassRole' && r.NotResource).NotResource.push({'Fn::GetAtt':['OwnerRole','Arn']}),
+    rules=>rules.find(r=>r.Action==='lambda:InvokeFunction').NotResource.push('*'),
+    (_,policies)=>policies.push({PolicyName:'Discovery',PolicyDocument:{Version:'2012-10-17',Statement:[extra]}}),
+  ]) {
+    const template=JSON.parse(o.content), policies=template.Resources.WorkerRole.Properties.Policies;
+    mutate(policies[0].PolicyDocument.Statement,policies);
+    await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
+    await assert.rejects(stageHostedTemplate(o,s.request),/inline employee ownership guards/);
+  }
+  assert.ok(!s.calls.includes('get-policy') && !s.calls.includes('create-policy') && !s.calls.includes('put-object'));
+});
+
+test('staging rejects a separate policy targeting the worker outside its declared attachments',async t=>{
+  const o=await assembly(t),s=provider(o);
+  for(const Type of ['AWS::IAM::ManagedPolicy','AWS::IAM::Policy','AWS::IAM::RolePolicy']) {
+    const template=JSON.parse(o.content);
+    const target=Type==='AWS::IAM::RolePolicy' ? {RoleName:{Ref:'WorkerRole'}} : {Roles:[{Ref:'WorkerRole'}]};
+    template.Resources.ExtraGrant={Type,Properties:{...target,PolicyName:'AnotherGrant',
+      PolicyDocument:{Version:'2012-10-17',Statement:[{Effect:'Allow',Action:'s3:*',Resource:'*'}]}}};
+    await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
+    await assert.rejects(stageHostedTemplate(o,s.request),/external employee policy attachment/);
+  }
+  const copy=JSON.parse(o.content);
+  copy.Resources.ExecutionRole.Properties.ManagedPolicyArns=copy.Resources.WorkerRole.Properties.ManagedPolicyArns;
+  await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(copy));
+  await assert.rejects(stageHostedTemplate(o,s.request),/different principal/);
+  assert.ok(!s.calls.includes('create-policy') && !s.calls.includes('put-object'));
 });
 
 test('release stops on an unapproved caller or an IAM read error and reconciles a concurrent create',async t=>{
@@ -224,7 +275,7 @@ test('release stops on an unapproved caller or an IAM read error and reconciles 
   assert.equal(s.calls.filter(op=>op==='create-policy').length,receipt.workerPolicyArns.length+1);
 });
 
-test('older assemblies without managed employee policies do not provision IAM resources',async t=>{
+test('an older assembly cannot skip mandatory employee policy and boundary checks',async t=>{
   const o=await assembly(t),s=provider(o);
   const template=JSON.parse(o.content);
   delete template.Resources.WorkerRole.Properties.ManagedPolicyArns;
@@ -233,9 +284,8 @@ test('older assemblies without managed employee policies do not provision IAM re
   worker.Environment=worker.Environment.filter(e=>!e.Name.startsWith('PEROTTINO_PROJECT_ROLE_'));
   o.content=JSON.stringify(template);
   await writeFile(join(o.assembly,'Hosted.template.json'),o.content);
-  const receipt=await stageHostedTemplate(o,s.request);
-  assert.equal(receipt.workerPolicyArns,undefined);
-  assert.ok(!s.calls.includes('get-policy') && !s.calls.includes('create-policy'));
+  await assert.rejects(stageHostedTemplate(o,s.request),/Missing employee managed policy references/);
+  assert.ok(!s.calls.includes('get-policy') && !s.calls.includes('create-policy') && !s.calls.includes('put-object'));
 });
 
 test('the worker receives the configured application certificate and staging checks its exact ARN',async t=>{
@@ -411,7 +461,7 @@ test('broad DNS staging honors private reservations and refuses stale CloudForma
   inline.push({Effect:'Allow',Action:'iam:PassRole',Resource:'arn:aws:iam::*:role/factory/*/dns/*',
     Condition:{StringEquals:{'iam:PassedToService':'cloudformation.amazonaws.com'}}});
   await writeFile(join(o.assembly,'Hosted.template.json'),JSON.stringify(template));
-  await assert.rejects(stageHostedTemplate(o,request),/retained CloudFormation DNS PassRole/);
+  await assert.rejects(stageHostedTemplate(o,request),/inline employee ownership guards/);
   inline.pop();
   const env=template.Resources.WorkerTask.Properties.ContainerDefinitions[0].Environment;
   for(const Name of ['PEROTTINO_PROJECT_DNS_ROLE_ARN','PEROTTINO_PROJECT_DNS_STACK_PREFIX','PEROTTINO_PROJECT_DNS_CREATE_ONLY']){

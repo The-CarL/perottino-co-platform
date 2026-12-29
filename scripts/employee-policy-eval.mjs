@@ -15,7 +15,7 @@ function matches(pattern, value) {
 function condition(operator, actual, required) {
   const [set, op] = operator.includes(':') ? operator.split(':') : [null, operator];
   const check = op.replace(/IfExists$/, '');
-  assert.match(operator, /^(?:(?:ForAllValues|ForAnyValue):)?(?:String(?:Not)?(?:Like|Equals(?:IgnoreCase)?)|Bool|ArnLike|ArnEquals|NumericLessThanEquals|Null)(?:IfExists)?$/);
+  assert.match(operator, /^(?:(?:ForAllValues|ForAnyValue):)?(?:String(?:Not)?(?:Like|Equals(?:IgnoreCase)?)|Bool|Arn(?:Not)?Like|Arn(?:Not)?Equals|NumericLessThanEquals|Null)(?:IfExists)?$/);
   const absent = actual === undefined || actual?.length === 0;
   if (check === 'Null') return absent === (required === 'true');
   const negative = check.includes('Not');
@@ -24,8 +24,8 @@ function condition(operator, actual, required) {
   return list(actual)[method](value => {
     const found = list(required).some(expected => {
       switch (check) {
-        case 'StringLike': case 'StringNotLike': case 'ArnLike': return matches(expected, value);
-        case 'StringEquals': case 'StringNotEquals': case 'ArnEquals': case 'Bool': return String(value) === expected;
+        case 'StringLike': case 'StringNotLike': case 'ArnLike': case 'ArnNotLike': return matches(expected, value);
+        case 'StringEquals': case 'StringNotEquals': case 'ArnEquals': case 'ArnNotEquals': case 'Bool': return String(value) === expected;
         case 'StringEqualsIgnoreCase': case 'StringNotEqualsIgnoreCase': return value.toLowerCase() === expected.toLowerCase();
         case 'NumericLessThanEquals': return Number(value) <= Number(expected);
         default: assert.fail('Unhandled IAM operator ' + operator);
@@ -58,11 +58,11 @@ export function decisionFor(policy, action, resource, context) {
     const { except, actions } = actionSelector(rule);
     const exclusion = Object.hasOwn(rule,'NotResource');
     if (exclusion) assert.ok(rule.Effect==='Deny' && !Object.hasOwn(rule,'Resource') &&
-      typeof rule.NotResource==='string' && rule.NotResource.length);
+      list(rule.NotResource).length && list(rule.NotResource).every(r=>typeof r==='string' && r.length));
     else assert.ok(rule.Resource);
     // Complement the entire list before testing resources and conditions.
     if (actions.some(pattern => matches(pattern.toLowerCase(), operation)) === except) continue;
-    if (exclusion ? matches(rule.NotResource,resource) : !list(rule.Resource).some(pattern=>matches(pattern,resource))) continue;
+    if (exclusion ? list(rule.NotResource).some(pattern=>matches(pattern,resource)) : !list(rule.Resource).some(pattern=>matches(pattern,resource))) continue;
     if (!Object.entries(rule.Condition ?? {}).every(([op, checks]) => Object.entries(checks).every(([key, expected]) => {
       const resolve = value => typeof value === 'string' ? value.replace(/\$\{([^}]+)\}/g,
         (_, variable) => values.get(variable.toLowerCase()) ?? '<missing>') : value;

@@ -1,12 +1,12 @@
 # Employee access to AWS
 
-**Feature 12 · Implementation design · 18 December 2026**
+**Feature 12 · Implementation design · updated 29 December 2026**
 
 **Status** — This design assigns project provisioning to the Fargate task role. A hosted installation requires a release and separate verification. See the [verification procedure](#verification-procedure-for-the-implementation) and the [feature tracker](../docs/FEATURES.md) for release status. The failure analysis below describes the original deployment.
 
 ## Decision
 
-Employees choose their architecture and use ordinary AWS CLI, SDK and infrastructure as code from their own Fargate tasks. They can discover infrastructure and create, operate, publish, update, roll back and retire company applications, including public services. Use broad service-level permissions such as `ecs:*` on resources AWS can scope to employee workloads. Protect the company platform, existing personal and unrelated project resources, other DNS records, credentials and account administration.
+Employees choose their architecture and use ordinary AWS CLI, SDK and infrastructure as code from their own Fargate tasks. They can discover infrastructure and create, operate, publish, update, roll back and retire company applications, including public services. Use the [single wildcard grant](../docs/decisions/008-employee-infrastructure.md) on the employee task role. Protect the company platform, existing personal and unrelated project resources, other DNS records, credentials and account administration.
 
 The employee task role is the principal for project provisioning. The employee API handles company operations. It cannot place project services, create application roles or connect queues on an employee’s behalf. Record a denial against the actual caller and operation. Operator access and application service roles do not establish employee rights.
 
@@ -14,15 +14,17 @@ An operator can test permissions separately on a disposable Fargate task with th
 
 ## Ownership default
 
-Use the worker task role directly. The [ownership rules](employee-ownership.mjs) address two different IAM decisions.
+The complete employee identity has **exactly one Allow**. It has no conditions. It is the only statement in the `employee-access` managed policy.
 
-- **Operating a resource.** The cross-service Allow uses `NotAction` with resource `*`. It requires the target account, requested region and three stored ownership tags. Unknown services inherit this rule where AWS supplies all the keys. Identity, DNS, credentials, delegation, networking and other services with special requirements keep their separate controls. Missing context never satisfies the general rule.
-- **Creating a resource.** Stored tags do not exist yet. IAM forbids a wildcard in the service segment of an ARN. The [pinned AWS name formats](employee-resource-names.json) let the worker use `Action: "*"` on reserved regional names with all three request tags. Conflicting stored ownership fails. The namespace must be reserved exclusively for the installation. The grant covers tagged requests for that namespace, including dependent tagging. Never treat an untagged resource outside that namespace as available. Generated IDs, parent references, name length limits, untaggable calls and resource-free discovery still need service-specific checks.
-- **Preserving protections.** Explicit denials and the dedicated boundary remain in force across both paths. A global allowance on arbitrary untagged targets would remove implicit protections. Keep the account, platform, DNS, credential and protected-resource rules even when the worker needs a new AWS capability. The broad grants apply only to employees. Application roles have their own permissions.
+```json
+{"Effect":"Allow","Action":"*","Resource":"*"}
+```
 
-Keep services with their own ownership rules out of both general grants. In ECR, DynamoDB, SQS, Kinesis and S3 Vectors, the project name must match even when all three ownership tags match. An explicit denial covers tagged resources outside the reserved name when AWS supplies the scope tag. Discovery and registry authentication can still use their separate grants. For each service, simulate the same operation with the same ownership tags on both sides of the name boundary. Require an explicit denial outside it. See [BUG-017](../BUGS.md#bug-017--worker-ownership-fallback-bypasses-a-reserved-name).
+The dedicated worker permissions boundary is the ceiling. Keep its account and principal restrictions, protections for existing resources, and the exclusion of Route 53 from its general ceiling. Only the delegated zone and permitted names, record types and operations can pass its DNS checks. This boundary is never shared with the deployment runner or application roles.
 
-The name formats are data derived from the [AWS Service Authorization Reference](https://servicereference.us-east-1.amazonaws.com/v1/service-list.json). For a refresh, place the index as `service-list.json` and each listed service as `<service>.json` in one local directory. Run `node scripts/employee-resource-names.mjs DIRECTORY`, compare the result with the pinned file and review the new scopes alongside the protected inventory. The build itself needs no network. Check [positive and negative cases](../test/employee-ownership.test.mjs) and run the existing release check. The AWS catalog describes IAM support. It gives no assurance that a service accepts the project name length, has all dependencies or has been exercised.
+A new service or action inherits the grant. Do not add grants for discovery, individual services, tools, regions, tag combinations or exceptions. Investigate the actual deny, missing context or service prerequisite and test that the proposed correction preserves protected targets. Old name catalogs and discovery templates are historical evidence only.
+
+The grant can reach an unlisted resource when IAM does not expose a useful condition and no deny matches. Keep inventories current. A wildcard in this shared account cannot guarantee isolation of every future service or untagged resource. Treat additional unrelated infrastructure as a reason to review the exclusions. Do not claim that IAM can detect resource age.
 
 ### Shared account checks
 
@@ -34,14 +36,15 @@ The name formats are data derived from the [AWS Service Authorization Reference]
 
 ## Employee policy families
 
-The employee task role uses four logical policy families. [The generator](project-permissions.mjs) packs each family into one or more managed policies. IAM evaluates all inline and attached statements together with the effective permissions boundary. Attachment order has no effect.
+The [generator](project-permissions.mjs) separates the one grant from all supplemental protections. The boundary has a 6,144-character limit. It cannot also fit the inventory of exact resources, their children and the service-specific controls. Pack the remaining protections into deny-only documents. Use an inline deny only where references must resolve inside the stack or ownership guards must remain bound during rotation.
 
-| Family | What to verify on each change |
-| --- | --- |
-| `EmployeeBroadAccess` (`employee-broad-access`) | Broad discovery and service wildcards on employee workloads. Check creation, dependencies, public delivery, updates, rollback and retirement. Use service-specific conditions where AWS requires them. |
-| `ProtectExistingInfrastructure` (`employee-protect-existing`) | Preserve existing and unrelated resources with ownership checks, reserved namespaces and explicit denies for protected targets. A matching workload tag must never override a protection. |
-| `ProtectDNS` (`employee-protect-dns`) | Confine record writes to the delegated application zone. Block reserved and existing protected names and protect parent DNS and zone authority. |
-| `ProtectPlatform` (`employee-protect-platform`) | Keep the workforce, account controls, privileged roles and credentials outside employee workload authority. Preserve only intended access to shared services. |
+| Protection | Why it is needed | Regression check |
+| --- | --- | --- |
+| [Existing infrastructure](employee-protection.mjs) and [namespaces](employee-ownership.mjs) | Exact targets and child ARNs, protected tags, cross-account and regional limits. Request tags must never override existing ownership. | Replay identical fully tagged requests inside and outside protected names. See [BUG-017](../BUGS.md#bug-017--worker-ownership-fallback-bypasses-a-reserved-name). |
+| [Platform and dependencies](worker-guards.mjs) | Restrict privileged operations, shared credentials, network parents, DNS delegation, resource policies and service references that can affect unrelated targets. | Compare owned, missing, mixed and conflicting contexts, including a local inference profile with remote model destinations and service-mediated project secrets. |
+| [Inline Workload](hosted.mjs) | Restrict role passing and access to platform functions with CloudFormation references. Retain ownership protections during rotation. | Check the resolved role and employee API, reject other platform functions, unauthorized services and any inline Allow. |
+
+Use the [release gate](../scripts/employee-access-gate.mjs) and [deployed check](../scripts/smoke-release-iam.mjs). Check the whole identity, including out-of-stack policies, before and after simulations. A temporary discovery grant, a second wildcard or a narrower extra Allow fails the contract. The count of managed documents depends on the inventory and IAM size limits.
 
 Set `protectedResourceArns` in the private hosted config to unique, exact ARNs of existing or platform resources that employees must never access. Match the account and region where applicable. Wildcards and duplicate entries are invalid. [The guard generator](employee-protection.mjs) expands supported children, including S3 objects, DynamoDB indexes, API Gateway routes and ECS services under a protected cluster. Check each remaining dependency separately.
 
@@ -71,8 +74,8 @@ node --test --test-isolation=none test/project-{permissions,compute,lifecycle}.t
 ## 1. Change the authorization model across services
 
 1. **Inventory the actual roles and restrictions.** Resolve the employee task role from the running task definition. Separately identify the ECS execution role, employee API, application runtime and any CloudFormation service roles. Record inline and attached policies, default versions and document hashes, boundaries, session restrictions, applicable organization policies, resource policies and endpoint policies. Mark unavailable evidence explicitly. Check policy size and attachment limits before rollout.
-2. **Keep employee permissions independent of other projects.** Prefer an installation-specific employee boundary under platform IaC if the account permits it. Preserve the existing account safeguards. Check the deployment role and account rules for permission to attach it. When the shared boundary is mandatory, propose the smallest scoped change at its authoritative source and verify the effect on all attached roles. Never remove the boundary to make a check pass. Verify the expected boundary for each role independently.
-3. **Start with broad service grants.** In [project-permissions.mjs](project-permissions.mjs) and the service modules, use service wildcards such as `ecs:*`, `lambda:*`, `dynamodb:*`, `s3:*` and `cloudformation:*` on employee-owned resource types where IAM enforces the complete ownership rule. Split discovery, creation and changes to existing resources. Add the region-wide discovery and tag-on-create dependencies each service actually requires. Do not grant unrestricted account-wide writes. Review actions with side effects on other resources, permissions management, sharing, deletion of protections and global settings separately. A supported-services list is a test inventory. Employees remain free to select their stack.
+2. **Keep the boundary dedicated.** Require the reviewed installation-specific boundary on the employee task role. Verify other roles and the shared boundary are unchanged. Never remove a boundary to make a check pass.
+3. **Keep one grant.** The test inventory is evidence of coverage. It never defines which AWS services an employee may choose. Check the boundary and necessary supplemental denies, including side effects on referenced resources.
 4. **Protect ownership at every stage.** Reserve workload names and ARNs after checking for existing collisions. Reuse `factory:s`, `perottino:assessment` and `perottino:purpose=project-workload`. Require request tags at creation and existing ownership for changes wherever supported. Protect those keys against removal, replacement and case variants. An employee cannot claim a pre-existing object by adding tags. Where tags are unavailable, prove isolation through an exclusive ARN, parent or delegated namespace. Never use an absent tag as ownership evidence. Inventory legacy exceptions instead of bulk retagging the account.
 5. **Protect delegated authority.** Restrict role passing to bounded application roles and the matching service. Check persistent CloudFormation service roles on existing stacks, resource policies and downstream service identities. A workload must remain unable to change the platform, worker policy, trust, boundaries, unrelated credentials or out-of-scope resources. Evaluate every referenced resource as well as the primary target.
 
@@ -168,6 +171,8 @@ Employees can pass installation-provided workload roles directly. When using sep
 Direct DNS requires a reviewed child zone and effective worker boundary. Check active legacy stacks, reserve all pre-existing names and remove the worker’s legacy DNS pass-role grant when enabling direct writes. The discovery migration changes no record. A protected account or an active company never gets reset as a response to a failed check.
 
 ## Live discovery migration
+
+Historical record of the earlier installation. The wildcard supersedes this separate grant.
 
 On 18 December 2026 the installation kept runtime `cf0ea2b`. The scoped migration from `0106034` installed a separate employee-only permissions boundary and a standalone CloudFormation policy with six missing regional reads. The existing account boundary retained its exact default version and document. Only the employee role was attached to the reviewed new boundary. All ten previous managed policies, the original inline policy and the role trust were compared with the pre-change inventory. No employee task was replaced. DNS records were read only.
 

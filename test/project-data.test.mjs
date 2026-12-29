@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { projectDataStatements, projectDatabasePrefix } from '../infra/project-data.mjs';
-import { projectDeploymentAccess } from '../infra/project-permissions.mjs';
+import { projectDeploymentAccess, projectManagedPolicies } from '../infra/project-permissions.mjs';
+import { workerInlineGuards } from '../infra/hosted.mjs';
 import { allows } from './project-lifecycle-iam.mjs';
 
 const config = { account:'111111111111', region:'us-east-1', scope:'11111111-1111-4111-8111-111111111111-dev', factoryScopedNames:true };
 const deployment = projectDeploymentAccess(config);
 const options = { ...config, tags:deployment.tags };
+// Retain the service-specific module tests below as fixtures. Only the combined
+// managed and inline policies establish what the employee identity can do.
 const statements = projectDataStatements(options);
+const worker = [
+  ...workerInlineGuards(config, id => 'arn:aws:iam::'+config.account+':role/'+id),
+  ...projectManagedPolicies(config).flatMap(p=>p.document.Statement),
+];
 const name = projectDatabasePrefix(config.scope) + 'demo';
 const arn = (service, path) => 'arn:aws:' + service + ':' + config.region + ':' + config.account + ':' + path;
 const tags = kind => Object.fromEntries(Object.entries(options.tags).map(([k,v])=>['aws:'+kind+'Tag/'+k,v]));
@@ -46,14 +53,42 @@ test('regional discovery does not grant access to customer data or secrets', () 
   }
 });
 
-test('both worker and runtime DynamoDB grants include indexes of namespaced tables', () => {
-  const role = 'arn:aws:iam::111111111111:role/workload';
-  for (const rules of [deployment.runtimeStatements, deployment.workerStatements(role)]) {
+test('worker and runtime can query their own DynamoDB indexes without accessing platform data', () => {
+  const context = { ...owned, 'aws:RequestedRegion':config.region,'aws:ResourceAccount':config.account };
+  for (const rules of [deployment.runtimeStatements, worker]) {
     for (const op of ['dynamodb:Query','dynamodb:Scan']) {
-      assert.ok(allowed(op,arn('dynamodb','table/'+deployment.prefix+'sample/index/email'),{},rules));
-      assert.ok(!allowed(op,arn('dynamodb','table/State/index/email'),{},rules));
+      assert.ok(allowed(op,arn('dynamodb','table/'+deployment.prefix+'sample/index/email'),context,rules));
+      assert.ok(!allowed(op,arn('dynamodb','table/State/index/email'),context,rules));
     }
   }
+});
+
+test('the worker grant supports app data services and protects existing data, identities and secrets', () => {
+  const regional = { 'aws:RequestedRegion':config.region, 'aws:ResourceAccount':config.account };
+  const current = { ...regional,...owned };
+  for (const action of ['cognito-idp:ListUserPools','rds:DescribeDBEngineVersions','rds:DescribeOrderableDBInstanceOptions'])
+    assert.ok(allows(worker,action,'*',regional),action);
+  for (const [action, resource] of [
+    ['cognito-idp:CreateUserPoolClient',arn('cognito-idp','userpool/us-east-1_Example')],
+    ['cognito-idp:DeleteUserPool',arn('cognito-idp','userpool/us-east-1_Example')],
+    ['elasticfilesystem:UpdateFileSystem',arn('elasticfilesystem','file-system/fs-123')],
+    ['elasticfilesystem:DeleteFileSystem',arn('elasticfilesystem','file-system/fs-123')],
+    ['rds:ModifyDBCluster',arn('rds','cluster:'+name)],
+    ['rds:DeleteDBInstance',arn('rds','db:'+name)],
+    ['secretsmanager:GetSecretValue',arn('secretsmanager','secret:/factory/'+config.scope+'/projects/db-123456')],
+  ]) {
+    assert.ok(allows(worker,action,resource,current),action);
+    if (action.startsWith('elasticfilesystem:'))
+      assert.ok(!allows(worker,action,resource,{...regional,...request}),action);
+    for (const extra of [{'aws:ResourceTag/factory:s':'foreign'},{'aws:ResourceTag/perottino:protected':'true'}])
+      assert.ok(!allows(worker,action,resource,{...current,...extra}),action);
+  }
+  const outside = arn('secretsmanager','secret:/factory/'+config.scope+'/credentials/owner-123456');
+  for (const op of ['GetSecretValue','PutSecretValue','DeleteSecret','TagResource','PutResourcePolicy'])
+    assert.ok(!allows(worker,'secretsmanager:'+op,outside,{...current,...request}),op);
+  const pool = arn('cognito-idp','userpool/us-east-1_Existing');
+  for (const action of ['TagResource','UpdateUserPool','DeleteUserPool'])
+    assert.ok(!allows(worker,'cognito-idp:'+action,pool,{...regional,...request}),action);
 });
 
 test('Cognito clients require an owned pool and replacement tags cannot change ownership', () => {
