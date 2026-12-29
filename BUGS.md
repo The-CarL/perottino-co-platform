@@ -6,6 +6,38 @@ Record each new bug here when discovered. Give it a stable ID and capture the ob
 
 **Stop after recording.** Wait for the owner's explicit direction on that bug before designing or implementing a fix. Record any authorization and subsequent verification under the same ID.
 
+## BUG-019 · The deployment runner cannot inspect release protections
+
+**Open · 29 December 2026 · Platform delivery**
+
+**Observed behavior**
+
+During [035](docs/iterations/035-employee-spending/design.md#hosted-verification), AWS explicitly denied the deployment runner access to both permissions boundary policies. It also reported no identity grant for reading the delegated application zone or listing its records. The runner could read the employee role itself and simulate its access.
+
+**Expected behavior**
+
+The deployment operator can verify the installed protections without permission to modify them. Verify both versions and the full application record inventory.
+
+**Evidence and impact**
+
+The release required a separately authorized operator to inspect the two policies and the delegated zone. Those readbacks matched the prior inventory. The deployment runner performed the writes. No employee turn was involved.
+
+## BUG-020 · Local reset integration can exceed the test timeout
+
+**Open · 29 December 2026 · Local release checks**
+
+**Observed behavior**
+
+The [reset integration](test/assessment-reset.test.mjs) repeatedly reached its 120-second subprocess limit during the full suite and in isolation. The same [integration body](test/support/assessment-reset.py) finished successfully in 142 seconds against fresh local stores outside that limit.
+
+**Expected behavior**
+
+The full local suite should produce a reliable result for the reset assertions.
+
+**Evidence and impact**
+
+Both complete runs passed the other 977 tests with no skips. The timeout prevented the combined command from finishing the release checks. The underlying integration, template synthesis and portal smoke checks passed separately. No hosted assessment was reset.
+
 ## BUG-018 · First tag on a Lambda event source mapping is denied
 
 **Open · 29 December 2026 · IAM simulation**

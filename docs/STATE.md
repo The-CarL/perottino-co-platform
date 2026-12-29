@@ -2,15 +2,15 @@
 
 Iteration: 035-employee-spending
 
-Phase: build
+Phase: deploy
 
-Updated: 2026-12-29T13:14Z
+Updated: 2026-12-29T13:45Z
 
-Next: Verify the retained employee payment method in 035 and review rollout scope. Keep the company suspended. The calculator assessment and the $30 warning belong to 034 and remain on hold.
+Next: Keep the company suspended. Confirm an eligible test method and agree on a synthetic purchase assessment before commissioning employees. The calculator assessment and the $30 warning belong to 034 and remain on hold.
 
 ## Active work
 
-[035 · Employee spending](iterations/035-employee-spending/design.md) uses normal hiring and company correspondence for [feature 5](FEATURES.md#feature-5). [bf86826](https://github.com/The-CarL/perottino-co-platform/commit/bf86826d14439c8d24d7f7d9bbe80cbbf434132f) passed local checks. No hosted rollout, autonomous buying trial or live payment.
+[035 · Employee spending](iterations/035-employee-spending/design.md) uses normal hiring and company correspondence for [feature 5](FEATURES.md#feature-5). [b32cce2](https://github.com/The-CarL/perottino-co-platform/commit/b32cce25dca327f05f45b9725b0177290505f240) provisions the retained shared checkout method. The owner can [supply a method in AWS](../infra/PAYMENT-METHODS.md#owner-setup) and refresh its status. No autonomous purchase or live charge has been tested.
 
 [034 · Employee ownership and delegation](iterations/034-employee-ownership/design.md) combines helper guidance, trusted sender enrollment, more responsive inboxes, linked Activity evidence and the optional shared board. The [assessment](iterations/034-employee-ownership/assessment.md) remains planned. Reset, commissioning and sending are separate actions.
 
@@ -21,11 +21,11 @@ Next: Verify the retained employee payment method in 035 and review rollout scop
 | Item | Last recorded evidence |
 | --- | --- |
 | Platform source | Cumulative [feature/reproducible-ceo](https://github.com/The-CarL/perottino-co-platform/pull/1). Use Git to verify the current head independently of the deployed revision. |
-| Employee access | [852f11f](https://github.com/The-CarL/perottino-co-platform/commit/852f11ff4a8b772ed74cbd3c57470aae9ce2f181) deployed in us-east-1. [One wildcard Allow](iterations/034-employee-ownership/design.md#single-worker-grant) with the dedicated boundary, ten managed deny-only policies and one deny-only inline policy. See [BUG-018](../BUGS.md#bug-018--first-tag-on-a-lambda-event-source-mapping-is-denied). AWS regression simulations returned 146 passes, 12 incomplete results and 1 mismatch. |
+| Employee access | [b32cce2](https://github.com/The-CarL/perottino-co-platform/commit/b32cce25dca327f05f45b9725b0177290505f240) preserves the [single wildcard grant](iterations/034-employee-ownership/design.md#single-worker-grant), dedicated boundary, ten managed deny-only policies and one deny-only inline policy. All 13 checkout simulations matched. Wider regressions returned 146 passes, 12 incomplete results and the existing [BUG-018](../BUGS.md#bug-018--first-tag-on-a-lambda-event-source-mapping-is-denied) mismatch. |
 | Branch update | [edfd635](https://github.com/The-CarL/perottino-co-platform/commit/edfd6353a5fbebb99932062364ddf8e495863e26) records the [custom CLI principle](decisions/003-employee-cli.md) and marks generated board and reorganization notices. Verified locally. |
-| Current platform | [386abe9](https://github.com/The-CarL/perottino-co-platform/commit/386abe9159bfc86693cf7f4b13eb4ed9ddfc32c1) in us-east-1. Verified platform and mail rollout on 27 December 2026. |
+| Current platform | [b32cce2](https://github.com/The-CarL/perottino-co-platform/commit/b32cce25dca327f05f45b9725b0177290505f240) deployed in us-east-1 on 29 December 2026. The separate mail stack remains on the [27 December release](https://github.com/The-CarL/perottino-co-platform/commit/386abe9159bfc86693cf7f4b13eb4ed9ddfc32c1). |
 | Last assessment release | `71a93c03568a093b02889f6a7a3b90a452bdc42f` in us-east-1 on 19 December 2026 |
-| Company | Empty and suspended on 28 December. No active or pending employee tasks. The dashboard authentication challenge, mail controls and retained settings were verified after reset. |
+| Company | Verified empty and suspended after the 29 December update. Zero running and pending employee tasks. |
 | Previous product | The Iron Meridian service and its game infrastructure were taken down on 28 December. See the [cleanup record](iterations/034-employee-ownership/assessment.md#timeline) for the ECS deletion status. |
 | Last assessment | [033 · Iron Meridian](iterations/033-iron-meridian/assessment.md) · [Retrospective and scorecard](iterations/033-iron-meridian/retrospective.md) |
 
