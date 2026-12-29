@@ -45,6 +45,7 @@ The [feature list](../FEATURES.md) and [bug tracker](../../BUGS.md) own status a
 | Coordinate without a central work dispatcher | [15 Shared board](../FEATURES.md#feature-15) · [17 Notice attribution](../FEATURES.md#feature-17) | — | [002](002-employee-ownership.md) · [007](007-work-and-memory.md) |
 | Use one interface for custom tools | [16 Reserved as a principle](../FEATURES.md#feature-16) | — | [003](003-employee-cli.md) · [008](008-employee-infrastructure.md) · [010](010-workspaces-and-review.md) |
 | Collect revenue from company products | [18 Customer payments](../FEATURES.md#feature-18) | — | [009](009-product-delivery.md) · [012](012-costs-and-credentials.md) |
+| Evaluate single-use cards for employee purchases | [19 Stripe Link for Agents](../FEATURES.md#feature-19) | — | [012](012-costs-and-credentials.md) |
 
 ## Maintaining the record
 
