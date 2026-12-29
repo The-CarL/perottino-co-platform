@@ -4,7 +4,7 @@ Iteration: 035-employee-spending
 
 Phase: deploy
 
-Updated: 2026-12-29T13:45Z
+Updated: 2026-12-29T14:47Z
 
 Next: Keep the company suspended. Confirm an eligible test method and agree on a synthetic purchase assessment before commissioning employees. The calculator assessment and the $30 warning belong to 034 and remain on hold.
 
@@ -23,7 +23,7 @@ Next: Keep the company suspended. Confirm an eligible test method and agree on a
 | Platform source | Cumulative [feature/reproducible-ceo](https://github.com/The-CarL/perottino-co-platform/pull/1). Use Git to verify the current head independently of the deployed revision. |
 | Employee access | [b32cce2](https://github.com/The-CarL/perottino-co-platform/commit/b32cce25dca327f05f45b9725b0177290505f240) preserves the [single wildcard grant](iterations/034-employee-ownership/design.md#single-worker-grant), dedicated boundary, ten managed deny-only policies and one deny-only inline policy. All 13 checkout simulations matched. Wider regressions returned 146 passes, 12 incomplete results and the existing [BUG-018](../BUGS.md#bug-018--first-tag-on-a-lambda-event-source-mapping-is-denied) mismatch. |
 | Branch update | [edfd635](https://github.com/The-CarL/perottino-co-platform/commit/edfd6353a5fbebb99932062364ddf8e495863e26) records the [custom CLI principle](decisions/003-employee-cli.md) and marks generated board and reorganization notices. Verified locally. |
-| Current platform | [b32cce2](https://github.com/The-CarL/perottino-co-platform/commit/b32cce25dca327f05f45b9725b0177290505f240) deployed in us-east-1 on 29 December 2026. The separate mail stack remains on the [27 December release](https://github.com/The-CarL/perottino-co-platform/commit/386abe9159bfc86693cf7f4b13eb4ed9ddfc32c1). |
+| Current platform | [b32cce2](https://github.com/The-CarL/perottino-co-platform/commit/b32cce25dca327f05f45b9725b0177290505f240) deployed in us-east-1 on 29 December 2026. The separate mail stack remains on the [27 December release](https://github.com/The-CarL/perottino-co-platform/commit/386abe9159bfc86693cf7f4b13eb4ed9ddfc32c1). [1a82fd5](https://github.com/The-CarL/perottino-co-platform/commit/1a82fd5db52b2566ec30afba6ae688bf32976c27) updated the [checkout description](iterations/035-employee-spending/design.md#checkout-setup-guide) only. |
 | Last assessment release | `71a93c03568a093b02889f6a7a3b90a452bdc42f` in us-east-1 on 19 December 2026 |
 | Company | Verified empty and suspended after the 29 December update. Zero running and pending employee tasks. |
 | Previous product | The Iron Meridian service and its game infrastructure were taken down on 28 December. See the [cleanup record](iterations/034-employee-ownership/assessment.md#timeline) for the ECS deletion status. |
