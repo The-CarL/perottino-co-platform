@@ -86,3 +86,9 @@ See [current state](STATE.md) for the active iteration and [tracker coverage](de
 <a id="feature-16"></a>The owner adopted discussion item 16 as a [design principle for custom employee tools](decisions/003-employee-cli.md). Its number stays reserved.
 
 17. [x] <a id="feature-17"></a>**Identify automated chat notices.** The dashboard labels generated board and reorganization notices. Employees receive the source, event and record reference alongside the sender. Replies stay in the same thread. See [034](iterations/034-employee-ownership/design.md#28-december-clarification--automated-chat-notices) for scope and release status.
+
+18. [ ] <a id="feature-18"></a>**Accept customer payments for company products.** Let a team sell a product and deliver it automatically. The owner controls the merchant account, business verification and payout bank account. Employees can connect a product to checkout and track its sales without access to bank settings. Keep customer revenue separate from [employee purchases](#feature-5).
+
+   **Proposed first release.** Start with a one-time purchase on the web using a provider-hosted checkout. A payment link can be enough for a fixed price. The product verifies payment with the provider before fulfilling the order. Use the provider's dashboard for sales, fees, refunds and payouts. Choose the provider when designing the first sale.
+
+   **Acceptance scenario.** In test mode, a customer pays for a digital product and receives it exactly once, even if the browser closes or the provider sends the same confirmation twice. A canceled payment, an invalid notification or visiting the success URL alone delivers nothing. Trace the order through a simulated refund. Verify a real deposit separately after an authorized live sale by matching the payment and fees to a payout received in the owner's bank account.
