@@ -1,0 +1,337 @@
+{
+  "access-analyzer": [
+    "analyzer/"
+  ],
+  "aidevops": [
+    "private-connection/"
+  ],
+  "airflow": [
+    "environment/"
+  ],
+  "amplifygen3": [
+    "app/",
+    "integration-configuration/",
+    "network-connector/"
+  ],
+  "app-integrations": [
+    "event-integration/"
+  ],
+  "appmesh": [
+    "mesh/"
+  ],
+  "appstream": [
+    "app-block-builder/",
+    "app-block/",
+    "image/",
+    "stack/"
+  ],
+  "appsync": [
+    "domainnames/"
+  ],
+  "athena": [
+    "capacity-reservation/",
+    "datacatalog/",
+    "system-table/",
+    "workgroup/"
+  ],
+  "backup": [
+    "backup-vault:"
+  ],
+  "batch": [
+    "compute-environment/",
+    "consumable-resource/",
+    "scheduling-policy/",
+    "service-environment/"
+  ],
+  "cloudhsm": [
+    "backup/"
+  ],
+  "cloudtrail": [
+    "dashboard/",
+    "trail/"
+  ],
+  "codebuild": [
+    "project/",
+    "report-group/"
+  ],
+  "codecommit": [
+    ""
+  ],
+  "codedeploy": [
+    "application:"
+  ],
+  "codeguru-security": [
+    "scans/"
+  ],
+  "codepipeline": [
+    ""
+  ],
+  "comprehend": [
+    "document-classifier/",
+    "entity-recognizer/",
+    "flywheel/"
+  ],
+  "dynamodb": [
+    "table/"
+  ],
+  "ecr": [
+    "repository/"
+  ],
+  "ecs": [
+    "capacity-provider/",
+    "cluster/"
+  ],
+  "eks": [
+    "cluster/"
+  ],
+  "elasticache": [
+    "parametergroup:",
+    "securitygroup:",
+    "subnetgroup:"
+  ],
+  "elasticbeanstalk": [
+    "application/"
+  ],
+  "es": [
+    "domain/"
+  ],
+  "firehose": [
+    "deliverystream/"
+  ],
+  "freertos": [
+    "configuration/"
+  ],
+  "geo": [
+    "api-key/",
+    "geofence-collection/",
+    "map/",
+    "place-index/",
+    "route-calculator/",
+    "tracker/"
+  ],
+  "glue": [
+    "blueprint/",
+    "dataQualityEvaluationConfig/",
+    "job/",
+    "registry/",
+    "trigger/",
+    "workflow/"
+  ],
+  "greengrass": [
+    "components:"
+  ],
+  "imagebuilder": [
+    "distribution-configuration/",
+    "image-pipeline/",
+    "lifecycle-policy/"
+  ],
+  "internetmonitor": [
+    "monitor/"
+  ],
+  "iot": [
+    "authorizer/",
+    "billinggroup/",
+    "certificateprovider/",
+    "custommetric/",
+    "dimension/",
+    "mitigationaction/",
+    "package/",
+    "rule/",
+    "scheduledaudit/",
+    "thinggroup/",
+    "thingtype/"
+  ],
+  "iotfleetwise": [
+    "signal-catalog/"
+  ],
+  "iotsitewise": [
+    "workspace/"
+  ],
+  "kinesisanalytics": [
+    "application/"
+  ],
+  "lambda": [
+    "capacity-provider:",
+    "function:",
+    "layer:",
+    "runtime/",
+    "web-function/"
+  ],
+  "logs": [
+    "log-group:",
+    "lookup-table:"
+  ],
+  "lookoutmetrics": [
+    "AnomalyDetector:"
+  ],
+  "mediapackagev2": [
+    "channelGroup/"
+  ],
+  "memorydb": [
+    "cluster/",
+    "user/"
+  ],
+  "network-firewall": [
+    "container-association/",
+    "proxy-rule-group/",
+    "tls-configuration/"
+  ],
+  "networkflowmonitor": [
+    "monitor/",
+    "performancemonitor/"
+  ],
+  "networkmonitor": [
+    "monitor/"
+  ],
+  "observabilityadmin": [
+    "organization-centralization-rule/",
+    "organization-telemetry-rule/",
+    "telemetry-rule/"
+  ],
+  "omics": [
+    "annotationStore/"
+  ],
+  "osis": [
+    "pipeline/"
+  ],
+  "pipes": [
+    "pipe/"
+  ],
+  "private-networks": [
+    "network/"
+  ],
+  "proton": [
+    "environment-template/",
+    "environment/",
+    "service-template/",
+    "service/"
+  ],
+  "qldb": [
+    "ledger/"
+  ],
+  "rbin": [
+    "rule/"
+  ],
+  "rds": [
+    "cluster-pg:",
+    "cluster:",
+    "es:",
+    "og:",
+    "pg:",
+    "secgrp:",
+    "subgrp:"
+  ],
+  "redshift": [
+    "cluster:",
+    "eventsubscription:",
+    "parametergroup:",
+    "subnetgroup:"
+  ],
+  "rum": [
+    "appmonitor/"
+  ],
+  "s3": [
+    "accesspoint/"
+  ],
+  "s3express": [
+    "accesspoint/",
+    "bucket/"
+  ],
+  "s3tables": [
+    "bucket/"
+  ],
+  "s3vectors": [
+    "bucket/"
+  ],
+  "sagemaker": [
+    "action/",
+    "ai-benchmark-job/",
+    "ai-recommendation-job/",
+    "ai-workload-config/",
+    "algorithm/",
+    "app-image-config/",
+    "automl-job/",
+    "code-repository/",
+    "compilation-job/",
+    "context/",
+    "data-quality-job-definition/",
+    "device-fleet/",
+    "edge-deployment/",
+    "edge-packaging-job/",
+    "endpoint-config/",
+    "experiment-trial-component/",
+    "experiment/",
+    "feature-group/",
+    "flow-definition/",
+    "hub/",
+    "human-task-ui/",
+    "hyper-parameter-tuning-job/",
+    "image/",
+    "inference-experiment/",
+    "inference-recommendations-job/",
+    "inference-router/",
+    "labeling-job/",
+    "leaderboard/",
+    "mlflow-tracking-server/",
+    "model-bias-job-definition/",
+    "model-card/",
+    "model-explainability-job-definition/",
+    "model-monitor-config/",
+    "model-package-group/",
+    "model-package/",
+    "model-quality-job-definition/",
+    "model/",
+    "monitoring-schedule/",
+    "notebook-instance-lifecycle-config/",
+    "notebook-instance/",
+    "optimization-job/",
+    "pipeline/",
+    "processing-job/",
+    "project/",
+    "studio-lifecycle-config/",
+    "training-plan/",
+    "training-session/",
+    "transform-job/",
+    "workforce/",
+    "workteam/"
+  ],
+  "scheduler": [
+    "schedule-group/"
+  ],
+  "schemas": [
+    "registry/"
+  ],
+  "ses": [
+    "contact-list/",
+    "custom-verification-email-template/",
+    "identity/",
+    "template/"
+  ],
+  "sns": [
+    ""
+  ],
+  "sqs": [
+    ""
+  ],
+  "ssm": [
+    "document/"
+  ],
+  "states": [
+    "activity:",
+    "stateMachine:"
+  ],
+  "timestream": [
+    "database/"
+  ],
+  "transform-custom": [
+    "campaign/",
+    "package/",
+    "source/"
+  ],
+  "translate": [
+    "parallel-data/"
+  ],
+  "xray": [
+    "sampling-rule/"
+  ]
+}

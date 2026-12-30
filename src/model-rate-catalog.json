@@ -1,0 +1,11 @@
+{
+  "version": "standard-2026-12-17",
+  "unit": "USD per million tokens",
+  "rates": [
+    {"modelId":"us.openai.gpt-6.2-sol","effectiveFrom":"1970-01-01","input":2.2,"cachedInput":0.11,"cacheWrite":2.2,"output":11,"source":"Legacy pilot assumption. Cache writes used the regular input rate.","provisional":true},
+    {"modelId":"us.openai.gpt-6.2-sol","effectiveFrom":"2026-12-17","input":2.2,"cachedInput":0.11,"cacheWrite":2.75,"output":11,"source":"AWS regional standard, 30-minute cache write. Other context lengths and service tiers may differ.","provisional":true},
+    {"modelId":"us.openai.gpt-6.3-astra","effectiveFrom":"2026-12-17","input":8.8,"cachedInput":0.44,"cacheWrite":11,"output":44,"source":"AWS regional standard, 30-minute cache write. Other context lengths and service tiers may differ.","provisional":true},
+    {"modelId":"global.openai.gpt-6.2-sol","effectiveFrom":"2026-12-17","input":2,"cachedInput":0.1,"cacheWrite":2.5,"output":10,"source":"AWS global standard, 30-minute cache write. Other context lengths and service tiers may differ.","provisional":true},
+    {"modelId":"global.openai.gpt-6.3-astra","effectiveFrom":"2026-12-17","input":8,"cachedInput":0.4,"cacheWrite":10,"output":40,"source":"AWS global standard, 30-minute cache write. Other context lengths and service tiers may differ.","provisional":true}
+  ]
+}
