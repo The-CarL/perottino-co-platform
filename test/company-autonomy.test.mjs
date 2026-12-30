@@ -127,9 +127,12 @@ function checkPurchaseGuidance(text,chief) {
   assert.match(text,/direct approval.*before accessing.*No self-approval.*payment\.request only asks the owner for enrollment/);
   assert.match(text,/PEROTTINO_PAYMENT_SECRET_ARN only after approval.*never create a replacement/);
   assert.match(text,/Stop if unsafe or declined.*fresh approval.*reconcile uncertain charges/);
-  assert.match(text,/If appointed CFO.*approve or decline.*track receipts.*owner’s direct approval instead/);
+  assert.match(text,/every completed purchase.*sanitized copy of the merchant receipt.*shared drive.*files\.write.*files\.fromWorkspace/);
+  assert.match(text,/Remove personal data, payment details and private links.*path and version to the CFO.*owner approved/);
+  assert.match(text,/receipt is missing.*tell the CFO.*without buying again/);
+  assert.match(text,/If appointed CFO.*approve or decline.*owner’s direct approval instead.*specified version.*match it to the approval.*organize it in the shared drive/);
   assert.doesNotMatch(text,/A chat reply never grants approval/);
-  const appoint=/first genuine purchase request.*pending hires.*hire one persistent CFO.*employee\.hire.*finance guidance.*Reuse that appointment/;
+  const appoint=/first genuine purchase request.*pending hires.*hire one persistent CFO.*employee\.hire.*finance guidance.*receipt filing.*Reuse that appointment/;
   if (chief) assert.match(text,appoint);
   else assert.doesNotMatch(text,/hire one persistent CFO/);
 }

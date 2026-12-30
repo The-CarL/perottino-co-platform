@@ -4,7 +4,7 @@ Iteration: 035-employee-spending
 
 Phase: deploy
 
-Updated: 2026-12-29T15:45Z
+Updated: 2026-12-30T14:14Z
 
 Next: Keep the company suspended. Confirm an eligible test method and agree on a synthetic purchase assessment before commissioning employees. The calculator assessment and the $30 warning belong to 034 and remain on hold.
 
@@ -25,7 +25,7 @@ Next: Keep the company suspended. Confirm an eligible test method and agree on a
 | Branch update | [edfd635](https://github.com/The-CarL/perottino-co-platform/commit/edfd6353a5fbebb99932062364ddf8e495863e26) records the [custom CLI principle](decisions/003-employee-cli.md) and marks generated board and reorganization notices. Verified locally. |
 | Current platform | [bf0eb18](https://github.com/The-CarL/perottino-co-platform/commit/bf0eb186c0f043b94baa70eabb9f9c8cb4b972b7) deployed to us-east-1 on 29 December 2026. The [deployment replay](iterations/035-employee-spending/design.md#editable-credentials-on-install-and-rebuild) made zero additional credential writes. The separate mail stack remains on the [27 December release](https://github.com/The-CarL/perottino-co-platform/commit/386abe9159bfc86693cf7f4b13eb4ed9ddfc32c1). |
 | Last assessment release | `71a93c03568a093b02889f6a7a3b90a452bdc42f` in us-east-1 on 19 December 2026 |
-| Company | Verified empty and suspended after the 29 December update. Zero running and pending employee tasks. |
+| Company | On 30 December the owner API confirmed company guidance revision 4 with the [receipt handoff](decisions/012-costs-and-credentials.md#30-december-2026--receipt-ownership). The company remained suspended with zero employees and zero running or pending employee tasks. The worker image is unchanged. |
 | Previous product | The Iron Meridian service and its game infrastructure were taken down on 28 December. See the [cleanup record](iterations/034-employee-ownership/assessment.md#timeline) for the ECS deletion status. |
 | Last assessment | [033 · Iron Meridian](iterations/033-iron-meridian/assessment.md) · [Retrospective and scorecard](iterations/033-iron-meridian/retrospective.md) |
 

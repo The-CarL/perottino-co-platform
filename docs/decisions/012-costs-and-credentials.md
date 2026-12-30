@@ -35,6 +35,10 @@ An installation must be reproducible from the platform branch and its private de
 
 [Iteration 035](../iterations/035-employee-spending/design.md#editable-credentials-on-install-and-rebuild) records the change from examples in a description to editable values. Retention permits a platform rebuild without deleting live credentials. After intentional deletion or a move to another account the owner must supply actual credentials again.
 
+## 30 December 2026 · Receipt ownership
+
+For [every completed purchase](../iterations/035-employee-spending/design.md#scope-and-decisions), the buyer saves a sanitized merchant receipt in the company drive and shares its path and version with the CFO. The CFO verifies the receipt against its approval and organizes the files. Keep missing evidence outstanding without repeating the purchase. The [shared drive](007-work-and-memory.md) is company-wide, so remove personal and payment data before upload.
+
 ## Verification and open questions
 
 Check [metering coverage](../../infra/TELEMETRY.md#employee-model-usage) alongside the actual [model selection](011-model-routing.md). [Features 5, 11 and 14](../FEATURES.md) distinguish a CFO decision by chat or email, fuller attribution and an employee requesting a shared integration credential. Keep secret values in Secrets Manager and out of correspondence and public records.

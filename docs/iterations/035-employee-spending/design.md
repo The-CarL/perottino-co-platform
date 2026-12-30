@@ -14,6 +14,8 @@ On 29 December 2026 Carlo prioritized [employee spending](../../FEATURES.md#feat
 
 ## Scope and decisions
 
+**30 December 2026 · Purchase receipts.** Every completed purchase requires a sanitized copy of the merchant receipt in the shared drive. The buyer sends the exact path and version to the CFO. The CFO verifies that version against the approval and chooses how to organize the receipts. A missing receipt stays outstanding without a second purchase. Apply this through ordinary employee guidance and existing file tools. Verify the handoff in both DM and internal mail.
+
 The initial scope below covers the guidance build. The [hosted extension](#29-december-2026--first-class-payment-method) adds a retained secret and changes two IAM statements.
 
 Use [operating guidance](../../decisions/012-costs-and-credentials.md) with existing owner settings, native hiring, direct messages, internal mail, shared files and native AWS tools. Preserve [organic staffing](../../decisions/005-staffing.md). A model follows the CEO instruction on a real request. No listener, forced hire, per-charge approval service, wallet, IAM change or new infrastructure. Owner setup and issuer eligibility remain prerequisites for live use. Trial costs are limited to local testing in this change. A future finance hire incurs normal worker and inference charges.

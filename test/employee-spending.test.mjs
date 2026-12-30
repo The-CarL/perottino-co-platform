@@ -3,6 +3,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
+import {localBlobs} from '../src/company-files.mjs';
 import {createCompanyService} from '../src/company-service.mjs';
 import {runCompanyPulse} from '../src/company-worker.mjs';
 import {makeSqliteRecords} from '../src/foundation-records.mjs';
@@ -15,7 +16,7 @@ for (const channel of ['DM','internal email']) test('scripted spending via '+cha
   const store=createStore(dir);
   const records=makeSqliteRecords({filename:join(dir,'company.sqlite')});
   t.after(()=>{records.close();store.close();rmSync(dir,{recursive:true,force:true});});
-  const {execute}=createCompanyService({store,records,control(actor,op,input,permit){
+  const {execute}=createCompanyService({store,records,adapters:{blobs:localBlobs(join(dir,'files'))},control(actor,op,input,permit){
     assert.equal(op,'employee.hire');
     return {employee:store.hireCompanyEmployee(actor,1,input,permit)};
   }});
@@ -37,7 +38,7 @@ for (const channel of ['DM','internal email']) test('scripted spending via '+cha
   const brief='Prepare a print proof for the launch.';
   const {employee:{id:buyer}}=await execute('ceo','employee.hire',{role:'Designer',assignment:brief,requestId:'design'});
   const request='One proof from Sample Press for USD 8 including tax. Please approve.';
-  const mandate='Own purchase reviews as CFO. Verify costs and purpose, reply directly and track receipts.';
+  const mandate='Own purchase reviews as CFO. Verify costs and purpose, reply directly and organize shared receipts.';
   let finance,appointment;
   await turn(buyer,'ceo',brief,async tool=>{
     const {employees}=await tool('directory.list');
@@ -65,10 +66,26 @@ for (const channel of ['DM','internal email']) test('scripted spending via '+cha
     : tool('mail.reply',{threadId:message.threadId,messageId:message.messageId,text});
   await turn(buyer,'ceo',appointment,tool=>ask(tool,request));
   const approval='Approved once for one proof from Sample Press up to USD 8.';
-  const outcome='Simulated receipt PROOF-A. Sample Press, USD 8, completed.';
+  const receipt='Sample Press receipt PROOF-A\n2026-12-30\nOne print proof\nPaid USD 8';
+  const path='projects/launch/receipts/proof-a.txt';
+  const outcome='Sample Press, 2026-12-30, paid USD 8. Receipt: '+path+' version 1';
+  const index='finance/2026-12/receipts.md';
   await turn(finance,buyer,request,respond(approval));
-  await turn(buyer,finance,approval,respond(outcome));
-  await turn(finance,buyer,outcome);
+  await turn(buyer,finance,approval,async (tool,message)=>{
+    const {file}=await tool('files.write',{path,text:receipt,expectedVersion:0});
+    await respond('Sample Press, 2026-12-30, paid USD 8. Receipt: '+file.path+' version '+file.version)(tool,message);
+  });
+  // A later edit must not change the evidence that finance opens.
+  await execute(buyer,'files.write',{path,text:'Later revision',expectedVersion:1,requestId:'revise'});
+  await turn(finance,buyer,outcome,async (tool,message)=>{
+    const [,shared,version]=message.text.match(/Receipt: (.+) version (\d+)$/);
+    const {file}=await tool('files.read',{path:shared,version:Number(version)});
+    assert.equal(file.text,receipt);
+    await tool('files.write',{path:index,text:'PROOF-A | '+approval+' | '+message.text,expectedVersion:0});
+  });
+  const {file:ledger}=await execute('owner','files.read',{path:index});
+  assert.equal(ledger.authorId,finance);
+  assert.equal(ledger.text,'PROOF-A | '+approval+' | '+outcome);
 
   if (channel==='internal email') {
     const {messages}=await execute(buyer,'mail.get',{threadId});
@@ -84,6 +101,7 @@ for (const channel of ['DM','internal email']) test('scripted spending via '+cha
   await turn(finance,buyer,extra,respond(decline));
   await turn(buyer,finance,decline);
   assert.equal(store.listEmployees().length,3);
+  assert.equal((await execute('owner','files.read',{path:index})).file.version,1);
   if (channel==='internal email') {
     const {messages}=await execute(buyer,'mail.get',{threadId});
     assert.deepEqual(messages.map(m=>m.text),[extra,decline]);

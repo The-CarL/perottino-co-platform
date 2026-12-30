@@ -12,7 +12,7 @@ The CEO hires a CFO on the first real spending need if nobody holds the role. Em
 4. Choose **Refresh status** in the portal. **Setup required** covers an empty secret and the original editable placeholder. **Value stored** means a different version is current. Even a newly saved blank copy can produce that status. The portal cannot verify the fields, balance, merchant compatibility or authorization to spend.
 5. In **Settings → Guidance → Operating instructions**, set scope and limits. Keep all credentials in Secrets Manager. Give the CEO guidance to pass to the CFO.
 
-> Use the shared test method at the test merchant only. CFO, approve a one-time order only if it is necessary for the brief, within the test budget and still unpaid. Send recurring charges and exceptions to me. Reconcile each receipt with its approval. No live purchases.
+> Use the shared test method at the test merchant only. CFO, approve a one-time order only if it is necessary for the brief, within the test budget and still unpaid. Send recurring charges and exceptions to me. For every purchase, save a sanitized merchant receipt in the shared drive and send its path and version to the CFO. The CFO checks each receipt against the approval and organizes it in the drive. No live purchases.
 
 **Shared access matters.** Every employee and code running under the worker role can read the method before CFO approval. An explicit deny prevents that role from changing this secret. CFO decisions guide behavior. To withdraw spending power, revoke the method at its provider. If sharing is unsuitable, keep the method private and complete checkout yourself.
 
@@ -48,7 +48,7 @@ CloudFormation retains the secret on removal or replacement. On reinstall, rerun
 
 - A designer asks the CEO for one print proof from Sample Press at USD 8 including fees. The CEO checks for a current appointment or pending hire. If needed, the CEO hires a finance lead, gives them the owner's terms and introduces them to the designer.
 - The designer asks that person directly. The CFO approves that single proof or declines with a reason. The designer checks the terms before use. A price change requires a new decision.
-- The designer reports a sanitized receipt reference and final total on that thread. After a timeout, check for the existing order first. The CFO closes the item once reconciled. Future requests go to the same person.
+- The designer saves the sanitized merchant receipt in the company drive and replies on that thread with its path, version, merchant, date, final total and currency. The CFO opens that version, reconciles it with the approval and files it. If the receipt is missing, the designer alerts the CFO and requests a copy from the merchant without placing another order. Future requests go to the same person.
 
 ## Owner enrollment
 
@@ -71,7 +71,7 @@ A pre-provisioned installation can create the same empty slot with [payment-meth
 
 ## Local verification
 
-The local portal shows **Local simulation** for shared checkout. The scripted employee tests cover appointment, direct approval, simulated receipt and a second, declined request over both DM and internal email. Identity-policy tests distinguish the shared project secret from protected enrollment. These tests exercise no real model, merchant or credential. Before any live purchase, verify the intended checkout in test mode, including a decline, a changed total, an interrupted confirmation without a double charge and a review of evidence for leaks.
+The local portal shows **Local simulation** for shared checkout. The scripted employee tests cover appointment, direct approval, a simulated receipt shared by path and version, CFO filing and a second, declined request over both DM and internal email. Identity-policy tests distinguish the shared project secret from protected enrollment. These tests exercise no real model, merchant or credential. Before any live purchase, verify the intended checkout in test mode, including a decline, a changed total, an interrupted confirmation without a double charge and a review of evidence for leaks.
 
 For owner enrollment, the regular local server uses an empty directory marker under `DATA_DIR/payment-enrollments`. The owner can approve a request and choose **Simulate enrollment**. The requester sees a simulated enrollment through their usual employee tools. Tests use dummy metadata and verify the broker sends only empty secret creation and metadata inspection commands.
 
