@@ -6,6 +6,22 @@ Record each new bug here when discovered. Give it a stable ID and capture the ob
 
 **Stop after recording.** Wait for the owner's explicit direction on that bug before designing or implementing a fix. Record any authorization and subsequent verification under the same ID.
 
+## BUG-021 · IAM release check rejects an image update
+
+**Open · 30 December 2026 · Platform delivery**
+
+**Observed behavior**
+
+During the [receipt guidance rollout](docs/iterations/035-employee-spending/design.md#receipt-image-rollout), CloudFormation completed the update. The five hosted functions and the new worker task definition identified release `f2344e3`. The stack and unchanged role definitions retained the source tag `b32cce2`. The [IAM release check](scripts/smoke-release-iam.mjs) stopped at the stack identity check before running the full simulation suite.
+
+**Expected behavior**
+
+A release check should verify the actual image revision, stack identity and installed role versions for an image update. It should identify any mismatch precisely and reject unexpected changes.
+
+**Evidence and impact**
+
+The scoped operator independently verified the installed stack, region, scope, status and both image digests. The stack source tag differed from the image revision. The standard check yielded no complete IAM report. The 13 checkout and 48 targeted employee simulations ran separately before and after the rollout.
+
 ## BUG-019 · The deployment runner cannot inspect release protections
 
 **Open · 29 December 2026 · Platform delivery**
